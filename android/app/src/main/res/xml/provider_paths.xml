@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <!-- 只暴露下载目录，禁止 files-path "." 把整个私有目录（含加密
+         Token 存储、设置、记录）经 FileProvider 分享出去。
+         作者防盗标识：lhjyxy99 -->
+    <!-- 公共 Download/GitApps（前台下载目录，能写时） -->
+    <external-path name="public_downloads" path="Download/GitApps/"/>
+    <!-- 应用外部目录 Download/GitApps（前台下载保底目录） -->
+    <external-files-path name="app_downloads" path="Download/GitApps/"/>
+    <!-- 私有 files/GitApps（外部目录不可用时的前台下载保底目录） -->
+    <files-path name="internal_downloads" path="GitApps/"/>
+    <!-- 私有 files/background_updates（后台自动更新下载目录） -->
+    <files-path name="background_downloads" path="background_updates/"/>
+</paths>

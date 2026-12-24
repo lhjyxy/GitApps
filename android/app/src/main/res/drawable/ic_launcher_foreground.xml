@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- GitApps 图标前景（3.2.3 定版，lhj 逐轮确认）：梯形外透明 + 纯黑梯形实心 + 上边下面白色小弧朝下
+     + 白色纯剪影猫（端正、小耳朵、无眼睛嘴巴，椭圆猫头、耳朵比例优化、整猫下移与弧形留间隙）+ 小一号笔直长方形猫身 + 小尾巴。
+     猫头形源自 Lucide「cat」（ISC，https://lucide.dev/icons/cat）。108 视口，0.92 内收防圆形裁切。 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <group android:scaleX="0.92" android:scaleY="0.92" android:pivotX="54" android:pivotY="54">
+    <path
+        android:strokeColor="#000000"
+        android:strokeWidth="6"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:fillColor="#000000"
+        android:pathData="M28,29 Q28,23 34,23 L74,23 Q80,23 80.6,28.6 L86,79 Q87,88 78,88 L30,88 Q21,88 22,79 Z"/>
+    <path
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="5"
+        android:strokeLineCap="round"
+        android:fillColor="#00000000"
+        android:pathData="M44,27 C44,36 64,36 64,27"/>
+    <path
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="4.5"
+        android:strokeLineCap="round"
+        android:fillColor="#00000000"
+        android:pathData="M60.3,78.3 C65.7,78.3 68.4,74.7 67.5,70.2"/>
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M47.7,67.5 L60.3,67.5 L60.3,81 L47.7,81 Z"/>
+    <group android:translateX="36.72" android:translateY="39.15"
+        android:scaleX="1.44" android:scaleY="1.44">
+    <path android:strokeColor="#FFFFFF" android:strokeWidth="2" android:strokeLineCap="round" android:strokeLineJoin="round" android:fillColor="#FFFFFF"
+        android:pathData="M8.4,6.6 C7.2,5.3 6,4.2 5.2,3.4 C4.9,3.1 4.5,3.3 4.4,3.9 C4.2,5.8 3.9,7.9 3.7,9.8 C3.5,15.6 7.3,19.9 12,19.9 C16.7,19.9 20.5,15.6 20.3,9.8 C20.1,7.9 19.8,5.8 19.6,3.9 C19.5,3.3 19.1,3.1 18.8,3.4 C18,4.2 16.8,5.3 15.6,6.6 C13.9,5.7 10.1,5.7 8.4,6.6 Z"/>
+    </group>
+    </group>
+</vector>

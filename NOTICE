@@ -1,0 +1,24 @@
+GitApps
+Copyright (C) 2026 lhjyxy99
+
+GitApps is free software: you can redistribute it and/or modify it under
+the terms of the GNU General Public License as published by the Free
+Software Foundation, either version 3 of the License, or (at your
+option) any later version. See LICENSE for the full text.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+
+Third-party components:
+- prism_ui v0.2.0 by chen08209 (https://github.com/chen08209/prism_ui),
+  licensed under GPL-3.0. Source included in third_party/prism_ui.
+  GitApps uses prism_ui as its UI library; this is why GitApps is
+  released under GPL-3.0.
+- komi-store (https://github.com/komi-store/komi-store), licensed under
+  Apache-2.0. GitApps' functionality and backend API usage are modeled
+  on komi-store; no komi-store code is included.
+- Forui (https://github.com/duobaseio/forui), licensed under MIT.
+  Only typography/icon pairing rules were referenced; no code included.
+- Flutter (https://github.com/flutter/flutter), BSD-3-Clause.
+- Dhizuku-API (https://github.com/iamr0s/Dhizuku-API), MIT.
