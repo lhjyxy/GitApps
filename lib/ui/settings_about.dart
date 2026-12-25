@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:prism_ui/icons/icons.dart';
 import 'package:prism_ui/prism_ui.dart';
+import 'package:cupertino_native_better/cupertino_native_better.dart';
 
 import '../engine/accelerator.dart';
 import '../engine/diagnostics.dart';
@@ -109,7 +110,7 @@ class _SettingsPageState extends State<SettingsPage> {
       leading: GlyphIcon(glyph),
       title: Text(title, maxLines: 1, overflow: TextOverflow.ellipsis),
       subtitle: Text(subtitle),
-      trailing: Switch(value: value, onChanged: onChanged),
+      trailing: CNSwitch(value: value, onChanged: onChanged),
       onPressed: () => onChanged(!value),
     );
   }
@@ -258,7 +259,7 @@ class _SettingsPageState extends State<SettingsPage> {
                                 maxLines: 3,
                                 overflow: TextOverflow.ellipsis,
                               ),
-                              trailing: Switch(
+                              trailing: CNSwitch(
                                 value: routes[i].enabled,
                                 onChanged: (v) {
                                   _update((s) {
@@ -498,7 +499,7 @@ class _SettingsPageState extends State<SettingsPage> {
                                 maxLines: 3,
                                 overflow: TextOverflow.ellipsis,
                               ),
-                              trailing: Switch(
+                              trailing: CNSwitch(
                                 value: !disabled.contains(order[i]),
                                 onChanged: (v) {
                                   if (!v && enabledCount <= 1) {
@@ -1185,12 +1186,11 @@ class _SettingsPageState extends State<SettingsPage> {
           },
           trailing: SizedBox(
             width: 140,
-            child: Slider(
+            child: CNSlider(
               value: settings.downloadThreads.toDouble(),
               min: 1,
               max: 128,
-              divisions: 127,
-              label: '${settings.downloadThreads}',
+              step: 1,
               onChanged: (v) => _update((s) => s.downloadThreads = v.round()),
             ),
           ),
@@ -1271,15 +1271,11 @@ class _SettingsPageState extends State<SettingsPage> {
           },
           trailing: SizedBox(
             width: 140,
-            child: Slider(
+            child: CNSlider(
               value: settings.loadFailureWaitSeconds.clamp(0, 30).toDouble(),
               min: 0,
               max: 30,
-              divisions: 30,
-              label: tr(
-                '${settings.loadFailureWaitSeconds} 秒',
-                '${settings.loadFailureWaitSeconds} seconds',
-              ),
+              step: 1,
               onChanged: (v) =>
                   _update((s) => s.loadFailureWaitSeconds = v.round()),
             ),
@@ -1790,7 +1786,7 @@ class _SettingsPageState extends State<SettingsPage> {
                   '${Translator.instance.latencyMs[order[i]] != null ? tr(' · 上次测速 ${Translator.instance.latencyMs[order[i]]} 毫秒', ' · Last speed test ${Translator.instance.latencyMs[order[i]]} ms') : ''}'
                   '${i == 0 ? tr(' · 最高优先级', '·Highest priority') : tr(' · 点按上移一位', '· Tap to move up')}',
                 ),
-                trailing: Switch(
+                trailing: CNSwitch(
                   value: !disabled.contains(order[i]),
                   onChanged: (v) {
                     if (!v &&
@@ -2172,12 +2168,11 @@ class _SettingsPageState extends State<SettingsPage> {
           },
           trailing: SizedBox(
             width: 140,
-            child: Slider(
+            child: CNSlider(
               value: settings.maxTextScale,
               min: 1.0,
               max: 2.0,
-              divisions: 10,
-              label: settings.maxTextScale.toStringAsFixed(1),
+              step: 0.1,
               onChanged: (v) => _update((s) => s.maxTextScale = v),
             ),
           ),
@@ -2330,7 +2325,7 @@ class _SettingsPageState extends State<SettingsPage> {
           leading: const GlyphIcon(AppGlyphs.log),
           title: Text(tr('帧率诊断', 'Frame rate diagnostics')),
           subtitle: Text(FrameStats.instance.summary),
-          trailing: Switch(
+          trailing: CNSwitch(
             value: settings.frameDiagnostics,
             onChanged: (v) {
               state.updateSettings((s) => s.frameDiagnostics = v);

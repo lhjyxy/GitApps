@@ -10,6 +10,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:prism_ui/icons/icons.dart';
 import 'package:prism_ui/prism_ui.dart';
+import 'package:cupertino_native_better/cupertino_native_better.dart';
 
 import '../engine/api.dart';
 import '../engine/avatar_cache.dart';
@@ -76,29 +77,27 @@ Future<bool?> showConfirmDialog(
   String? confirmLabel,
   String? cancelLabel,
   bool destructive = false,
-}) {
-  return showFloatingDialog<bool>(
+}) async {
+  // 原生确认弹窗（UIAlertController，iOS 15 起真原生；经典观感）。
+  final result = await CNAlert.show<bool>(
     context: context,
-    // 监听语言 revision：弹窗打开期间切语言/译文到达即时换字。
-    child: ValueListenableBuilder<int>(
-      valueListenable: L10n.revision,
-      builder: (context, _, _) => AlertDialog(
-        title: title,
-        destructive: destructive,
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(context).pop(false),
-            child: Text(cancelLabel ?? tr('取消', 'Cancel')),
-          ),
-          TextButton(
-            onPressed: () => Navigator.of(context).pop(true),
-            child: Text(confirmLabel ?? tr('确定', 'OK')),
-          ),
-        ],
-        child: Text(body),
+    title: title,
+    message: body,
+    actions: [
+      CNAlertAction<bool>(
+        label: cancelLabel ?? tr('取消', 'Cancel'),
+        value: false,
+        isCancel: true,
       ),
-    ),
+      CNAlertAction<bool>(
+        label: confirmLabel ?? tr('确定', 'OK'),
+        value: true,
+        isDestructive: destructive,
+        isDefault: !destructive,
+      ),
+    ],
   );
+  return result?.value;
 }
 
 /// 触感（设置开关真控制；关时不发任何触感）。

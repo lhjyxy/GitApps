@@ -8,6 +8,7 @@ import 'dart:async';
 import 'package:flutter/widgets.dart';
 import 'package:prism_ui/icons/icons.dart';
 import 'package:prism_ui/prism_ui.dart';
+import 'package:cupertino_native_better/cupertino_native_better.dart';
 
 import '../engine/api.dart';
 import '../engine/link_parse.dart';
@@ -932,7 +933,7 @@ class _SearchPageState extends State<SearchPage> {
             ) => DecorationListItem(
               title: Text(title, maxLines: 1, overflow: TextOverflow.ellipsis),
               subtitle: Text(subtitle),
-              trailing: Switch(value: value, onChanged: onChanged),
+              trailing: CNSwitch(value: value, onChanged: onChanged),
               onPressed: () => onChanged(!value),
             );
 

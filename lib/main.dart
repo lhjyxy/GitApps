@@ -1,5 +1,5 @@
 // GitApps · 作者 lhjyxy99（雪鉴憬潜）· github.com/lhjyxy
-/// GitApps iOS 开发者预览版3（测试版，非正式版）
+/// GitApps iOS 开发者预览版4（测试版，非正式版）
 /// Flutter + prism_ui，iOS 重构：下载安装 iOS 文件，五种侧载方式。
 library;
 
@@ -14,6 +14,7 @@ import 'package:flutter/widgets.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:prism_ui/icons/icons.dart';
 import 'package:prism_ui/prism_ui.dart';
+import 'package:cupertino_ui/cupertino_ui.dart' as cui;
 
 import 'engine/authorship.dart';
 import 'engine/avatar_cache.dart';
@@ -508,20 +509,37 @@ class _GitAppsAppState extends State<GitAppsApp> with WidgetsBindingObserver {
           // 库内漏网件（Dock 果冻等）仍会动，设置页已注明。
           mq = mq.copyWith(disableAnimations: true);
         }
-        return MediaQuery(
-          data: mq,
-          child: ScrollConfiguration(
-            // iOS 橡皮筋滚动（回弹），不用安卓钳制物理。
-            behavior: const _IosScrollBehavior(),
-            child: ViewScope(
-              size: size,
-              // 横屏 iPhone 宽度超 600 也不换形态：短边判定。
-              isMobile: size.width < 600 || size.shortestSide < 600,
-              // 全局液态玻璃档：根部套库内玻璃主题，所有可点击与卡片全玻璃；
-              // 其余档不套，按钮与原来一致。
-              child: glassTier == 3
-                  ? GlobalGlassButtons(child: child ?? const SizedBox.shrink())
-                  : child ?? const SizedBox.shrink(),
+        // 苹果经典观感底座：官方 Cupertino 主题（深浅随设置）+
+        // 兼容桥供共存期旧子树读主题；原生控件跟随此主题。
+        return cui.CupertinoTheme(
+          data: cui.CupertinoThemeData(
+            brightness: switch (settings.themeMode) {
+              'light' => Brightness.light,
+              'dark' || 'pureBlack' => Brightness.dark,
+              _ => MediaQuery.platformBrightnessOf(context),
+            },
+            primaryColor: Color(settings.seedColor),
+          ),
+          // ignore: deprecated_member_use
+          child: cui.CupertinoUiCompatibilityBridge(
+            child: MediaQuery(
+              data: mq,
+              child: ScrollConfiguration(
+                // iOS 橡皮筋滚动（回弹），不用安卓钳制物理。
+                behavior: const _IosScrollBehavior(),
+                child: ViewScope(
+                  size: size,
+                  // 横屏 iPhone 宽度超 600 也不换形态：短边判定。
+                  isMobile: size.width < 600 || size.shortestSide < 600,
+                  // 全局液态玻璃档：根部套库内玻璃主题，所有可点击与卡片全玻璃；
+                  // 其余档不套，按钮与原来一致。
+                  child: glassTier == 3
+                      ? GlobalGlassButtons(
+                          child: child ?? const SizedBox.shrink(),
+                        )
+                      : child ?? const SizedBox.shrink(),
+                ),
+              ),
             ),
           ),
         );

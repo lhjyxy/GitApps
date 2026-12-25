@@ -45,3 +45,7 @@ iOS edition (developer preview 2):
 - Because AGPL-3.0 components are linked, the iOS edition as a whole is
   distributed under AGPL-3.0 with corresponding source available in this
   repository (ios-preview branch).
+- cupertino_ui 1.1.8 (Flutter Authors), BSD-3-Clause. Official Cupertino
+  component base for the classic iOS look.
+- cupertino_native_better 2.26.1, MIT. Native UIKit/SwiftUI controls
+  (switches, sliders, alerts) with classic fallback on iOS 15-25.

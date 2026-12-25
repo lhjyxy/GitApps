@@ -14,6 +14,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:prism_ui/icons/icons.dart';
 import 'package:prism_ui/prism_ui.dart';
+import 'package:cupertino_native_better/cupertino_native_better.dart';
 
 import '../engine/accelerator.dart';
 import '../engine/api.dart';
@@ -295,7 +296,7 @@ class _OnboardingPageState extends State<OnboardingPage> {
     return DecorationListItem(
       title: Text(title, maxLines: 1, overflow: TextOverflow.ellipsis),
       subtitle: Text(sub),
-      trailing: Switch(value: value, onChanged: f),
+      trailing: CNSwitch(value: value, onChanged: f),
       onPressed: () => f(!value),
     );
   }

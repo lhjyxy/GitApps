@@ -37,6 +37,26 @@ class ChangelogEntry {
 const changelogEntries = <ChangelogEntry>[
   ChangelogEntry(
     version: '1.5.1.4',
+    versionCode: 80,
+    items: [
+      (
+        'iOS 开发者预览版4（测试版，非正式版）：兼容优先、经典观感'
+            '换库——界面底座迁苹果官方 Cupertino 组件，原生开关/'
+            '滑杆/确认弹窗等系统控件逐步替换，旧系统回退经典形态、'
+            '不做玻璃仿制；基础功能保持不变，灵动岛仍默认关闭。'
+            '未真机验证，请按验收清单实测后反馈',
+        'iOS developer preview 4 (test build, not stable): '
+            'compatibility-first classic look — UI base moves to '
+            'official Cupertino components with native switches, '
+            'sliders and confirmation alerts replacing custom ones; '
+            'older systems fall back to the classic form. Core '
+            'features unchanged, Live Activities remain off by '
+            'default. Not yet verified on a real device',
+      ),
+    ],
+  ),
+  ChangelogEntry(
+    version: '1.5.1.4',
     versionCode: 79,
     items: [
       (
