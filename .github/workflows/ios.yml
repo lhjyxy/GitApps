@@ -1,0 +1,79 @@
+name: iOS unsigned IPA
+on:
+  workflow_dispatch:
+  push:
+    branches: [ios-preview]
+jobs:
+  build-ios:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Prune inherited Android-branch files
+        run: |
+          python3 - <<'PY'
+          import os, shutil, pathlib
+          keep=set(pathlib.Path('tools/ios-ci-manifest.txt').read_text().splitlines())
+          for d in ['android','fastlane','docs']:
+              shutil.rmtree(d, ignore_errors=True)
+          for f in ['SHA256SUMS.txt','llms.txt','CONTRIBUTING.md']:
+              pathlib.Path(f).unlink(missing_ok=True)
+          for d in ['lib','test','third_party','assets','ios','tools']:
+              for root,dirs,files in os.walk(d):
+                  for fn in files:
+                      p=os.path.join(root,fn)
+                      if p not in keep:
+                          os.remove(p)
+          print('pruned inherited files not in iOS manifest')
+          PY
+      - name: Generate icons from base64 sources
+        run: |
+          python3 - <<'PY'
+          import base64, json, pathlib, subprocess
+          def decode(name, out):
+              data=base64.b64decode(pathlib.Path(f'tools/ios-icons/{name}').read_text())
+              pathlib.Path(out).parent.mkdir(parents=True, exist_ok=True)
+              pathlib.Path(out).write_bytes(data)
+              return out
+          main=decode('appicon-1024.png.b64','/tmp/appicon-1024.png')
+          dark=decode('appicon-dark-1024.png.b64','/tmp/appicon-dark-1024.png')
+          tinted=decode('appicon-tinted-1024.png.b64','/tmp/appicon-tinted-1024.png')
+          launch=decode('launchimage.png.b64','/tmp/launchimage.png')
+          def resize(src, size, out):
+              pathlib.Path(out).parent.mkdir(parents=True, exist_ok=True)
+              subprocess.run(['sips','-z',str(size),str(size),src,'--out',out],check=True,capture_output=True)
+          iconset=pathlib.Path('ios/Runner/Assets.xcassets/AppIcon.appiconset')
+          contents=json.loads((iconset/'Contents.json').read_text())
+          for img in contents['images']:
+              fn=img['filename']; out=str(iconset/fn)
+              if 'Dark' in fn:
+                  pathlib.Path(out).write_bytes(pathlib.Path(dark).read_bytes())
+              elif 'Tinted' in fn:
+                  pathlib.Path(out).write_bytes(pathlib.Path(tinted).read_bytes())
+              else:
+                  pt=float(img['size'].split('x')[0]); scale=int(img['scale'].rstrip('x'))
+                  resize(main, round(pt*scale), out)
+          for name,src in [('AppIconLight',main),('AppIconDark',dark)]:
+              resize(src,120,f'ios/Runner/AlternateIcons/{name}@2x.png')
+              resize(src,180,f'ios/Runner/AlternateIcons/{name}@3x.png')
+          for fn in ['LaunchImage.png','LaunchImage@2x.png','LaunchImage@3x.png']:
+              out=pathlib.Path(f'ios/Runner/Assets.xcassets/LaunchImage.imageset/{fn}')
+              out.write_bytes(pathlib.Path(launch).read_bytes())
+          print('icons generated')
+          PY
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.4'
+          channel: stable
+      - run: flutter pub get
+      - run: flutter analyze --no-fatal-infos
+      - run: flutter test
+      - run: flutter build ios --release --no-codesign
+      - name: Package unsigned IPA
+        run: |
+          mkdir -p Payload
+          cp -R build/ios/iphoneos/Runner.app Payload/
+          zip -qry GitApps-ios-preview1-unsigned.ipa Payload
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GitApps-ios-preview1-unsigned-ipa
+          path: GitApps-ios-preview1-unsigned.ipa
