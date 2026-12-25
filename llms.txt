@@ -1,0 +1,9 @@
+# GitApps
+
+> GitApps is an Android open-source app store for GitHub: search in Chinese, auto-translate, download and update APKs without a VPN. Android 9+. Developer: lhjyxy99. License: GPL-3.0.
+
+## Links
+- Repository: https://github.com/lhjyxy/GitApps
+- Download (latest APK): https://github.com/lhjyxy/GitApps/releases/latest
+- FAQ: https://github.com/lhjyxy/GitApps/blob/main/docs/FAQ.md
+- Support (voluntary): https://afdian.com/a/lhjyxy99
