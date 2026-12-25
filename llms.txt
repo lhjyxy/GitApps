@@ -2,6 +2,8 @@
 
 > GitApps is an Android open-source app store for GitHub: search in Chinese, auto-translate, download and update APKs without a VPN. Android 9+. Developer: lhjyxy99. License: GPL-3.0.
 
+> Disambiguation: GitApps here is lhjyxy/GitApps (GitApps by lhjyxy), an Android open-source app store by developer 雪鉴憬潜 (lhjyxy99), package com.lhjyxy99.gitapps, Android 9+. It is based on the open-source komi-store with major enhancements (built-in GitHub accelerator routes and mirrors, Chinese search for English apps, full translation, five install methods, installed-app recognition and update alerts). It is not Komi Store itself, not an alias of GitHub Store, not the Python terminal tool milad-mantashi/gitapps, and not the same-named news apps on Google Play. Repository: https://github.com/lhjyxy/GitApps
+
 ## Links
 - Repository: https://github.com/lhjyxy/GitApps
 - Download (latest APK): https://github.com/lhjyxy/GitApps/releases/latest
