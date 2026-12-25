@@ -87,6 +87,14 @@ class Repo {
     bool? hasIosInstaller,
     bool? installerUnknown,
     bool? isFork,
+    String? licenseName,
+    String? language,
+    List<String>? topics,
+    String? defaultBranch,
+    String? updatedAt,
+    String? pushedAt,
+    int? openIssues,
+    String? homepage,
   }) => Repo(
     id: id,
     name: name,
@@ -97,18 +105,18 @@ class Repo {
     htmlUrl: htmlUrl,
     stars: stars ?? this.stars,
     forks: forks ?? this.forks,
-    licenseName: licenseName,
-    language: language,
-    topics: topics,
+    licenseName: licenseName ?? this.licenseName,
+    language: language ?? this.language,
+    topics: topics ?? this.topics,
     latestTag: latestTag ?? this.latestTag,
     latestDate: latestDate ?? this.latestDate,
     downloadCount: downloadCount ?? this.downloadCount,
-    defaultBranch: defaultBranch,
+    defaultBranch: defaultBranch ?? this.defaultBranch,
     createdAt: createdAt,
-    updatedAt: updatedAt,
-    pushedAt: pushedAt,
-    openIssues: openIssues,
-    homepage: homepage,
+    updatedAt: updatedAt ?? this.updatedAt,
+    pushedAt: pushedAt ?? this.pushedAt,
+    openIssues: openIssues ?? this.openIssues,
+    homepage: homepage ?? this.homepage,
     hasIosInstaller: hasIosInstaller ?? this.hasIosInstaller,
     installerUnknown: installerUnknown ?? this.installerUnknown,
     isFork: isFork ?? this.isFork,
@@ -198,6 +206,7 @@ class ReleaseAsset {
     this.contentType = '',
     this.digest = '',
     this.downloadCount = 0,
+    this.updatedAt = '',
   });
 
   final String name;
@@ -211,6 +220,11 @@ class ReleaseAsset {
 
   /// GitHub asset digest（如 sha256:abc…），有则下载后强校验。
   final String digest;
+
+  /// GitHub asset updated_at（后端同名字段亦可）：同名
+  /// 重发热修复时资产更新时间变化，与 digest/size 一起
+  /// 作资产身份比对；接口不给时为空，不拿缺失冒充未变更。
+  final String updatedAt;
 
   bool get isIpa {
     final n = name.toLowerCase();
@@ -586,7 +600,14 @@ String formatCount(int n) {
       _ => (n / 1000, 'k'),
     },
   };
-  final text = value.toStringAsFixed(1);
+  var text = value.toStringAsFixed(1);
+  // 999950 → 1000.0k 不规范：进位到下一档（1M/100万）。
+  if (text == '1000.0' && unit == 'k') {
+    return L10n.effective.startsWith('zh') ? '100万' : '1M';
+  }
+  if (text == '10000.0' && (unit == '万' || unit == '萬')) {
+    return unit == '万' ? '1亿' : '1億';
+  }
   return '${text.endsWith('.0') ? text.substring(0, text.length - 2) : text}$unit';
 }
 

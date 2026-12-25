@@ -43,6 +43,26 @@ List<Repo> mergePreserving(List<Repo> oldItems, List<Repo> fresh) {
   ];
 }
 
+/// 发现页主体形态（纯判定可单测，与安卓同名同口径）：
+/// 隐藏已安装后已加载条目全被过滤（visible 空但 items
+/// 非空）是独立空态 allHidden——旧实现落进列表只剩翻页
+/// 骨架行永久转圈，或「已加载全部 0 个」，用户无路可走；
+/// 现在显示空态并给「继续加载」翻下一页。
+enum DiscoverBodyKind { skeleton, error, empty, allHidden, list }
+
+DiscoverBodyKind discoverBodyKind({
+  required bool loading,
+  required bool hasError,
+  required int itemCount,
+  required int visibleCount,
+}) {
+  if (loading && itemCount == 0) return DiscoverBodyKind.skeleton;
+  if (hasError && itemCount == 0) return DiscoverBodyKind.error;
+  if (itemCount == 0) return DiscoverBodyKind.empty;
+  if (visibleCount == 0) return DiscoverBodyKind.allHidden;
+  return DiscoverBodyKind.list;
+}
+
 const _categoryIds = [
   '',
   'trending',
@@ -531,11 +551,6 @@ class _DiscoverPageState extends State<DiscoverPage> {
   }
 
   Widget _body(BuildContext context) {
-    if (_loading && _items.isEmpty) return const SkeletonList();
-    final discoverError = _error;
-    if (discoverError != null && _items.isEmpty) {
-      return ErrorState(message: discoverError, onRetry: _load);
-    }
     // 首页隐藏已安装（设置单独开关，默认关）：只过滤显示，
     // 不动已加载数据，关开关立即恢复。
     final visible = widget.state.settings.hideInstalledHome
@@ -547,17 +562,43 @@ class _DiscoverPageState extends State<DiscoverPage> {
               )
               .toList()
         : _items;
-    if (_items.isEmpty) {
-      return EmptyState(
-        glyph: AppGlyphs.compass,
-        title: tr('暂无内容', 'No content yet'),
-        subtitle: tr(
-          '换个分类看看，或稍后刷新',
-          'Change the category to see it, or refresh it later',
-        ),
-        actionLabel: tr('刷新', 'Refresh'),
-        onAction: _load,
-      );
+    switch (discoverBodyKind(
+      loading: _loading,
+      hasError: _error != null,
+      itemCount: _items.length,
+      visibleCount: visible.length,
+    )) {
+      case DiscoverBodyKind.skeleton:
+        return const SkeletonList();
+      case DiscoverBodyKind.error:
+        return ErrorState(message: _error!, onRetry: _load);
+      case DiscoverBodyKind.empty:
+        return EmptyState(
+          glyph: AppGlyphs.compass,
+          title: tr('暂无内容', 'No content yet'),
+          subtitle: tr(
+            '换个分类看看，或稍后刷新',
+            'Change the category to see it, or refresh it later',
+          ),
+          actionLabel: tr('刷新', 'Refresh'),
+          onAction: _load,
+        );
+      case DiscoverBodyKind.allHidden:
+        // 已加载的全是已安装且被隐藏：空态说明 + 继续加载
+        // 下一页（没有下一页就给刷新），不留骨架行死转。
+        return EmptyState(
+          glyph: AppGlyphs.compass,
+          title: tr('已加载的都已安装', 'Everything loaded is already installed'),
+          subtitle: tr(
+            '已按设置隐藏已安装应用；继续加载可看更多未安装的',
+            'Installed apps are hidden per your settings; '
+                'load more to see others',
+          ),
+          actionLabel: _hasMore ? tr('继续加载', 'Load more') : tr('刷新', 'Refresh'),
+          onAction: _hasMore ? _loadMore : _load,
+        );
+      case DiscoverBodyKind.list:
+        break;
     }
     return NotificationListener<ScrollNotification>(
       onNotification: (notification) {

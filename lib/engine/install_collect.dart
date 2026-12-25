@@ -114,3 +114,81 @@ bool installConfirmed(PendingInstall pending, InstalledApp? installed) {
 
 bool pendingExpired(PendingInstall pending, int nowMs) =>
     pending.time > 0 && nowMs - pending.time > pendingInstallTtlMs;
+
+/// 从 GitHub Release 资产地址解析仓库与 tag：浏览器里点开
+/// Release 下载链接手动安装时，调用方没传仓库，也能按地址
+/// 本身确定性关联，不靠应用库识别猜。只认 github.com 的
+/// owner/repo/releases/download/tag/asset 形态，其余
+/// （镜像、加速、任意网页文件）一律不猜、返回 null。
+({String fullName, String tag})? githubReleaseFromUrl(String url) {
+  final uri = Uri.tryParse(url.trim());
+  if (uri == null) return null;
+  if (uri.scheme != 'https' && uri.scheme != 'http') return null;
+  if (uri.host.toLowerCase() != 'github.com') return null;
+  final seg = uri.pathSegments;
+  if (seg.length < 6) return null;
+  if (seg[2] != 'releases' || seg[3] != 'download') return null;
+  final owner = seg[0];
+  final repo = seg[1];
+  final tag = seg[4];
+  final nameOk = RegExp(r'^[A-Za-z0-9_.-]+$');
+  if (!nameOk.hasMatch(owner) || !nameOk.hasMatch(repo) || tag.isEmpty) {
+    return null;
+  }
+  return (fullName: '$owner/$repo', tag: tag);
+}
+
+/// 已下载包记录与已装应用是否构成「从这个仓库装的」确定性
+/// 证据：已装 build（versionCode 字段存 CFBundleVersion 的
+/// 整数口径）与下载包 build 一致，或已装应用的
+/// lastUpdateTime 晚于下载记录时间（下载后手动装的）。
+/// 只是下载过、已装的还是下载前的旧版本时不算——不能因为
+/// 点过下载就把别处装的应用改关联到这个仓库。
+bool downloadedPackageMatchesInstalled({
+  required InstalledApp? installed,
+  required int ipaVersionCode,
+  required String ipaVersionName,
+  required int downloadedAtMs,
+}) {
+  if (installed == null) return false;
+  if (ipaVersionCode > 0 && installed.versionCode == ipaVersionCode) {
+    return true;
+  }
+  if (ipaVersionName.isNotEmpty &&
+      installed.versionName == ipaVersionName &&
+      ipaVersionCode <= 0) {
+    return true;
+  }
+  return downloadedAtMs > 0 && installed.lastUpdateTime > downloadedAtMs;
+}
+
+/// 包名当前关联仓库的统一判定（卡片/详情/应用库/角标共用）：
+/// 手动确认 > 安装记录 > 待确认安装（从仓库页发起安装的
+/// 确定性意图，确认收录还没跑完也先认）> 自动识别。
+/// 用户明确解除关联（unlinked 墓碑）时一律不认，待确认
+/// 残留也不能复活；GitApps 自身确定性关联自家仓库，
+/// 同样尊重解除墓碑。
+String? directLinkedFullName({
+  required bool isSelf,
+  required String selfRepo,
+  required String? matchStatus,
+  required String? matchFullName,
+  required String? matchLinkedFullName,
+  required String? installRecordFullName,
+  required String? pendingFullName,
+}) {
+  if (matchStatus == 'unlinked') return null;
+  if (isSelf) return selfRepo;
+  if (matchStatus == 'confirmed' &&
+      matchFullName != null &&
+      matchFullName.isNotEmpty) {
+    return matchFullName;
+  }
+  if (installRecordFullName != null && installRecordFullName.isNotEmpty) {
+    return installRecordFullName;
+  }
+  if (pendingFullName != null && pendingFullName.isNotEmpty) {
+    return pendingFullName;
+  }
+  return matchLinkedFullName;
+}

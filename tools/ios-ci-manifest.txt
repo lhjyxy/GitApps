@@ -247,6 +247,9 @@ test/main_cache_test.dart
 test/mirrors_test.dart
 test/preload_test.dart
 test/preview3_crash_test.dart
+test/preview5_engine_a_test.dart
+test/preview5_engine_b_test.dart
+test/preview5_ui_test.dart
 test/pure_black_test.dart
 test/recognition_test.dart
 test/repo_explore_test.dart

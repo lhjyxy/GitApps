@@ -18,6 +18,7 @@ import '../engine/settings.dart';
 import '../engine/state.dart';
 import '../engine/support_developer.dart';
 import '../engine/translate.dart';
+// DownloadPlatform 双定义期间本页用 settings 版（设置字段口径）。
 import '../engine/update_logic.dart';
 import 'bar.dart';
 import 'browser.dart';
@@ -868,6 +869,29 @@ class _SettingsPageState extends State<SettingsPage> {
     );
   }
 
+  Future<void> _pickDownloadPlatform(BuildContext context) async {
+    final chosen = await showChoiceSheet(
+      context,
+      title: tr('下载平台', 'Download platform'),
+      labels: [for (final p in DownloadPlatform.values) p.label],
+      subtitles: [for (final p in DownloadPlatform.values) p.description],
+      current: DownloadPlatform.values.indexOf(settings.downloadPlatform),
+    );
+    if (chosen != null) {
+      final platform = DownloadPlatform.values[chosen];
+      _update((s) => s.downloadPlatform = platform);
+      if (context.mounted) {
+        showBanner(
+          context,
+          tr(
+            '下载平台已改为 ${platform.shortLabel}，详情页筛选与统计按此挑包',
+            'Download platform changed to ${platform.shortLabel}; detail filters and statistics now follow it',
+          ),
+        );
+      }
+    }
+  }
+
   Widget _downloadSection() {
     return generateSection(
       title: tr('下载与更新', 'Downloads & updates'),
@@ -876,6 +900,21 @@ class _SettingsPageState extends State<SettingsPage> {
         'Only iOS packages (.ipa/.tipa) are downloaded; other-platform-only releases are reported clearly.',
       ),
       items: [
+        // 下载平台（预览版5，与安卓同入口，iOS 版默认
+        // iOS）：详情页筛选/统计按所选系统挑包，非 iOS
+        // 包仅下载保存、不在本机误装。
+        DecorationListItem(
+          leading: const GlyphIcon(AppGlyphs.download),
+          title: Text(tr('下载平台', 'Download platform')),
+          subtitle: Text(
+            tr(
+              '当前 ${settings.downloadPlatform.label}；详情页版本筛选与统计按此挑包，非 iOS 包仅下载保存',
+              'Current ${settings.downloadPlatform.label}; detail version filters and statistics follow it, non-iOS packages are download-only',
+            ),
+          ),
+          trailing: const GlyphIcon(Glyphs.chevronForward, size: 16),
+          onPressed: () => _pickDownloadPlatform(context),
+        ),
         _switchRow(
           glyph: AppGlyphs.update,
           title: tr('自动检查更新', 'Auto-check for updates'),
@@ -1184,15 +1223,25 @@ class _SettingsPageState extends State<SettingsPage> {
             );
             if (v != null) _update((s) => s.downloadThreads = v.round());
           },
-          trailing: SizedBox(
-            width: 140,
-            child: CNSlider(
-              value: settings.downloadThreads.toDouble(),
-              min: 1,
-              max: 128,
-              step: 1,
-              onChanged: (v) => _update((s) => s.downloadThreads = v.round()),
-            ),
+          trailing: NumberStepperTrailing(
+            value: settings.downloadThreads.toDouble(),
+            valueLabel: '${settings.downloadThreads}',
+            min: 1,
+            max: 128,
+            semanticLabel: tr('下载线程数', 'Download threads'),
+            onChanged: (v) => _update((s) => s.downloadThreads = v.round()),
+            onTapValue: () async {
+              final v = await showAppNumberDialog(
+                context,
+                title: tr('下载线程数', 'Download threads'),
+                value: settings.downloadThreads.toDouble(),
+                min: 1,
+                max: 128,
+                integer: true,
+                suffixText: tr('线程', 'Thread'),
+              );
+              if (v != null) _update((s) => s.downloadThreads = v.round());
+            },
           ),
         ),
         _switchRow(
@@ -1269,16 +1318,31 @@ class _SettingsPageState extends State<SettingsPage> {
               _update((s) => s.loadFailureWaitSeconds = v.round());
             }
           },
-          trailing: SizedBox(
-            width: 140,
-            child: CNSlider(
-              value: settings.loadFailureWaitSeconds.clamp(0, 30).toDouble(),
-              min: 0,
-              max: 30,
-              step: 1,
-              onChanged: (v) =>
-                  _update((s) => s.loadFailureWaitSeconds = v.round()),
+          trailing: NumberStepperTrailing(
+            value: settings.loadFailureWaitSeconds.clamp(0, 30).toDouble(),
+            valueLabel: tr(
+              '${settings.loadFailureWaitSeconds} 秒',
+              '${settings.loadFailureWaitSeconds}s',
             ),
+            min: 0,
+            max: 30,
+            semanticLabel: tr('加载失败等待', 'Load-failure wait'),
+            onChanged: (v) =>
+                _update((s) => s.loadFailureWaitSeconds = v.round()),
+            onTapValue: () async {
+              final v = await showAppNumberDialog(
+                context,
+                title: tr('加载失败等待', 'Load-failure wait'),
+                value: settings.loadFailureWaitSeconds.toDouble(),
+                min: 0,
+                max: 30,
+                integer: true,
+                suffixText: tr('秒', 'Seconds'),
+              );
+              if (v != null) {
+                _update((s) => s.loadFailureWaitSeconds = v.round());
+              }
+            },
           ),
         ),
         _switchRow(
@@ -1694,7 +1758,10 @@ class _SettingsPageState extends State<SettingsPage> {
                 'Auto-translate descriptions on Discover/Search/Favorites cards',
               ),
               value: settings.autoTranslateCards,
-              onChanged: (v) => _update((s) => s.autoTranslateCards = v),
+              onChanged: (v) => _update((s) {
+                s.autoTranslateCards = v;
+                if (v) s.autoTranslate = true; // 分项依赖总开关，联动开
+              }),
             ),
             _switchRow(
               glyph: AppGlyphs.star,
@@ -1704,7 +1771,10 @@ class _SettingsPageState extends State<SettingsPage> {
                 'Auto-translate the repo description on the detail page',
               ),
               value: settings.autoTranslateDetail,
-              onChanged: (v) => _update((s) => s.autoTranslateDetail = v),
+              onChanged: (v) => _update((s) {
+                s.autoTranslateDetail = v;
+                if (v) s.autoTranslate = true; // 分项依赖总开关，联动开
+              }),
             ),
             _switchRow(
               glyph: AppGlyphs.refresh,
@@ -1714,7 +1784,10 @@ class _SettingsPageState extends State<SettingsPage> {
                 'Auto-translate release notes on the detail page',
               ),
               value: settings.autoTranslateNotes,
-              onChanged: (v) => _update((s) => s.autoTranslateNotes = v),
+              onChanged: (v) => _update((s) {
+                s.autoTranslateNotes = v;
+                if (v) s.autoTranslate = true; // 分项依赖总开关，联动开
+              }),
             ),
             _switchRow(
               glyph: AppGlyphs.link,
@@ -1724,7 +1797,10 @@ class _SettingsPageState extends State<SettingsPage> {
                 'Auto-translate topic tags; tapping still searches the original tag',
               ),
               value: settings.autoTranslateTopics,
-              onChanged: (v) => _update((s) => s.autoTranslateTopics = v),
+              onChanged: (v) => _update((s) {
+                s.autoTranslateTopics = v;
+                if (v) s.autoTranslate = true; // 分项依赖总开关，联动开
+              }),
             ),
             _switchRow(
               glyph: AppGlyphs.link,
@@ -1734,7 +1810,10 @@ class _SettingsPageState extends State<SettingsPage> {
                 'Auto-translate built-in browser pages; also toggleable in the browser menu',
               ),
               value: settings.browserTranslate,
-              onChanged: (v) => _update((s) => s.browserTranslate = v),
+              onChanged: (v) => _update((s) {
+                s.browserTranslate = v;
+                if (v) s.autoTranslate = true; // 分项依赖总开关，联动开
+              }),
             ),
             _switchRow(
               glyph: Glyphs.search,
@@ -1744,7 +1823,10 @@ class _SettingsPageState extends State<SettingsPage> {
                 'Expand native-language words to English when searching',
               ),
               value: settings.translationSearch,
-              onChanged: (v) => _update((s) => s.translationSearch = v),
+              onChanged: (v) => _update((s) {
+                s.translationSearch = v;
+                if (v) s.autoTranslate = true; // 分项依赖总开关，联动开
+              }),
             ),
           ],
         ),
@@ -2166,15 +2248,26 @@ class _SettingsPageState extends State<SettingsPage> {
             );
             if (v != null) _update((s) => s.maxTextScale = v);
           },
-          trailing: SizedBox(
-            width: 140,
-            child: CNSlider(
-              value: settings.maxTextScale,
-              min: 1.0,
-              max: 2.0,
-              step: 0.1,
-              onChanged: (v) => _update((s) => s.maxTextScale = v),
-            ),
+          trailing: NumberStepperTrailing(
+            value: settings.maxTextScale,
+            valueLabel: settings.maxTextScale.toStringAsFixed(1),
+            min: 1.0,
+            max: 2.0,
+            step: 0.1,
+            semanticLabel: tr('大字号封顶', 'Large font size cap'),
+            onChanged: (v) =>
+                _update((s) => s.maxTextScale = (v * 10).round() / 10),
+            onTapValue: () async {
+              final v = await showAppNumberDialog(
+                context,
+                title: tr('大字号封顶', 'Large font size cap'),
+                value: settings.maxTextScale,
+                min: 1.0,
+                max: 2.0,
+                suffixText: tr('倍', 'Times'),
+              );
+              if (v != null) _update((s) => s.maxTextScale = v);
+            },
           ),
         ),
       ],
@@ -3565,11 +3658,11 @@ class AboutPage extends StatelessWidget {
               subtitle: Text(
                 state.hasSelfUpdate && !state.settings.hideUpdateHints
                     ? tr(
-                        'v${AppState.selfVersion} iOS 开发者预览版2（测试版，非正式版）· 有新版 ${state.selfUpdateTag}，点按检查并更新',
+                        'v${AppState.selfVersion} iOS 开发者预览版5（测试版，非正式版）· 有新版 ${state.selfUpdateTag}，点按检查并更新',
                         '${AppState.selfIsPreview ? 'Pre-release' : 'Stable release'} ${AppState.selfVersion} (versionCode ${AppState.selfVersionCode}) · There is a new version ${state.selfUpdateTag}, tap to check and update',
                       )
                     : tr(
-                        'v${AppState.selfVersion} iOS 开发者预览版2（测试版，非正式版）· 点按检查更新',
+                        'v${AppState.selfVersion} iOS 开发者预览版5（测试版，非正式版）· 点按检查更新',
                         '${AppState.selfIsPreview ? 'Pre-release' : 'Stable release'} ${AppState.selfVersion} (versionCode ${AppState.selfVersionCode}) · Tap to check for updates',
                       ),
               ),

@@ -365,9 +365,16 @@ double adjustedConfidence(InstalledApp app, MatchCandidate c) {
 }
 
 /// 把另一份同仓库候选的元信息并入 base（星标/下载量取大，
-/// 简介/最新版取非空，历史版本/Release 名/资产名并集封顶），
-/// 保留 base 的置信度/来源/大小写。候选合并与补拉缓存共用。
-MatchCandidate mergeCandidateMeta(MatchCandidate base, MatchCandidate other) {
+/// 最新版取版本更高者——后端索引滞后时旧 latestTag 不能盖过
+/// 官方 Release 的新版；简介默认取 base 非空，[otherFresher]
+/// 时取 other 的实时简介，历史版本/Release 名/资产名并集
+/// 封顶），保留 base 的置信度/来源/大小写。候选合并与
+/// 补拉缓存共用。
+MatchCandidate mergeCandidateMeta(
+  MatchCandidate base,
+  MatchCandidate other, {
+  bool otherFresher = false,
+}) {
   List<String> union(List<String> a, List<String> b, int cap) {
     final seen = <String>{};
     return [
@@ -376,13 +383,20 @@ MatchCandidate mergeCandidateMeta(MatchCandidate base, MatchCandidate other) {
     ].take(cap).toList();
   }
 
+  final latestCmp = compareVersionTags(other.latestTag, base.latestTag);
   return base.copyWith(
-    stars: math.max(base.stars, other.stars),
-    description: base.description.isNotEmpty
-        ? base.description
-        : other.description,
+    stars: otherFresher && other.stars > 0
+        ? other.stars
+        : math.max(base.stars, other.stars),
+    description: otherFresher && other.description.isNotEmpty
+        ? other.description
+        : (base.description.isNotEmpty ? base.description : other.description),
     downloads: math.max(base.downloads, other.downloads),
-    latestTag: base.latestTag.isNotEmpty ? base.latestTag : other.latestTag,
+    latestTag: base.latestTag.isEmpty
+        ? other.latestTag
+        : (other.latestTag.isNotEmpty && (latestCmp ?? 0) > 0
+              ? other.latestTag
+              : base.latestTag),
     historyTags: union(base.historyTags, other.historyTags, 20),
     releaseNames: union(base.releaseNames, other.releaseNames, 20),
     assetNames: union(base.assetNames, other.assetNames, 40),

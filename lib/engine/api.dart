@@ -9,6 +9,8 @@
 /// 不绕过兜底；匿名 GitHub 兜底带缓存与限流冷却，不串结果、不缓存空结果。
 library;
 
+import 'package:flutter/foundation.dart' show visibleForTesting;
+
 import 'l10n.dart';
 
 import 'dart:convert';
@@ -136,6 +138,186 @@ Map<String, dynamic> buildExternalMatchBody(
   };
 }
 
+/// 仓库详情合并（可单测）：后端索引会滞后（星标/简介/最新版
+/// 停在旧值，2026-12-25 真机：卡片星标 10、详情 6），
+/// GitHub 官方数据为准；后端只补最新版/下载量/安装包标记
+/// 等 GitHub 仓库接口没有的字段。任一侧为 null 用另一侧。
+Repo mergeRepoFreshness(Repo? backend, Repo? github) {
+  if (backend == null) return github!;
+  if (github == null) return backend;
+  String pick(String fresh, String stale) => fresh.isNotEmpty ? fresh : stale;
+  // 数值同理：GitHub 侧字段缺失/畸形时安全解析落 0，与真 0
+  // 无法区分——0 不覆盖后端真值（后端也为 0 的真 0 仓结果仍 0）；
+  // GitHub 给出正数才以它为准，哪怕比后端小（取消星标等真变化）。
+  int pickNum(int fresh, int stale) =>
+      fresh > 0 ? fresh : (stale > 0 ? stale : 0);
+  return backend.copyWith(
+    description: pick(github.description, backend.description),
+    ownerAvatar: pick(github.ownerAvatar, backend.ownerAvatar),
+    stars: pickNum(github.stars, backend.stars),
+    forks: pickNum(github.forks, backend.forks),
+    licenseName: pick(github.licenseName, backend.licenseName),
+    language: pick(github.language, backend.language),
+    topics: github.topics.isNotEmpty ? github.topics : backend.topics,
+    defaultBranch: pick(github.defaultBranch, backend.defaultBranch),
+    updatedAt: pick(github.updatedAt, backend.updatedAt),
+    pushedAt: pick(github.pushedAt, backend.pushedAt),
+    openIssues: pickNum(github.openIssues, backend.openIssues),
+    homepage: pick(github.homepage, backend.homepage),
+    isFork: github.isFork ?? backend.isFork,
+  );
+}
+
+/// 后端补充镜像（纯逻辑可单测）：后端列表里目录没有的镜像补进
+/// 目录，但只收 https 模板——http 镜像会把下载/搜索流量明文
+/// 暴露给中间人，后端给什么都不收（内置目录全 https，同口径）。
+/// 与已有模板重复的跳过；目录内镜像只取其探活状态不在此列。
+List<Mirror> backendSupplementaryMirrors(
+  List<Mirror> backend, {
+  required Set<String> existingTemplates,
+}) {
+  final seen = {...existingTemplates};
+  return [
+    for (final m in backend)
+      if (mirrorById(m.id) == null &&
+          m.urlTemplate.startsWith('https://') &&
+          seen.add(m.urlTemplate))
+        Mirror(
+          id: m.id,
+          name: m.name,
+          urlTemplate: m.urlTemplate,
+          type: m.type,
+          status: m.status,
+          region: tr('后端列表', 'Backend list'),
+          note: tr(
+            '上游后端镜像列表补充，地区未标注',
+            'Upstream backend mirror list added, region not marked',
+          ),
+        ),
+  ];
+}
+
+/// 匿名 API 真截止口径（找茬 P1-1 修复，交付说明须与此一致）：
+/// 加速逐线尝试时单线路总预算 [apiRouteBudgetCap]（建连+响应头+
+/// 读 body 共用一份，不再三阶段各给一份串行叠加），整个逻辑
+/// 请求总截止 [apiTotalDeadline]；非加速单请求总时限即调用方
+/// timeout（默认 25 秒），同样三阶段共用一份。超时即 force
+/// close 本请求独立客户端，真取消底层连接。响应 body 上限
+/// [apiMaxBodyBytes]，超限报错换下一条线路，不无限读入内存。
+const apiRouteBudgetCap = Duration(seconds: 12);
+const apiTotalDeadline = Duration(seconds: 45);
+const apiMaxBodyBytes = 16 * 1024 * 1024; // iOS 有界读上限保留 16MB
+
+/// 单线路实际预算（纯逻辑可单测）：调用方 timeout、单线封顶与
+/// 总截止剩余三者取最小；剩余非正返回零（调用方应停止尝试）。
+Duration apiRouteBudget({
+  required Duration requested,
+  required Duration remain,
+}) {
+  var budget = requested < apiRouteBudgetCap ? requested : apiRouteBudgetCap;
+  if (remain < budget) budget = remain;
+  return budget <= Duration.zero ? Duration.zero : budget;
+}
+
+/// HTTP 状态码如实提示（403 结合限流头区分，不一律说限流）。
+String apiStatusHint(int code, HttpHeaders headers) {
+  if (code == 429) {
+    return tr(
+      '请求过于频繁被限流（HTTP 429），稍后再试',
+      'The request was throttled too frequently (HTTP 429), try again later',
+    );
+  }
+  if (code == 403) {
+    final remaining = headers.value('x-ratelimit-remaining');
+    final retryAfter = headers.value('retry-after');
+    if (remaining == '0' || retryAfter != null) {
+      return tr(
+        '请求过于频繁被限流（HTTP 403），稍后再试',
+        'Requests were throttled too frequently (HTTP 403), try again later',
+      );
+    }
+    return tr(
+      '服务器拒绝了请求（HTTP 403），可能是权限或地区限制',
+      'The server rejected the request (HTTP 403), possibly due to permissions or region restrictions',
+    );
+  }
+  if (code == 404) {
+    return tr(
+      '没有找到对应内容（HTTP 404）',
+      'Corresponding content not found (HTTP 404)',
+    );
+  }
+  return tr('服务器返回 HTTP $code', 'Server returns HTTP $code');
+}
+
+/// 单次 GET 文本（真截止+body 上限）：[timeout] 是建连/响应头/
+/// 读 body 三阶段共用的总预算，到期 force close 独立客户端
+/// 取消底层连接；body 超过 [maxBytes] 立即报错（statusCode=0，
+/// 调用方换线），不把超大响应读进内存。非 2xx 不读 body 直接
+/// 按状态码报错，代理错误页再大也不拖时间。
+Future<String> httpGetTextCapped(
+  String url, {
+  required Duration timeout,
+  String serviceKey = '',
+  int maxBytes = apiMaxBodyBytes,
+  String userAgent = Api.userAgent,
+}) async {
+  if (timeout <= Duration.zero) {
+    throw ApiException(tr('网络连接超时', 'Network connection timed out'));
+  }
+  final client = HttpClient()
+    ..connectionTimeout = timeout < const Duration(seconds: 15)
+        ? timeout
+        : const Duration(seconds: 15)
+    ..userAgent = userAgent;
+  try {
+    return await () async {
+      final request = await client.getUrl(Uri.parse(url));
+      request.headers.set(HttpHeaders.acceptHeader, 'application/json');
+      // 加速服务自身密钥只发给该线路域名，与 GitHub Token 无关。
+      if (serviceKey.isNotEmpty) {
+        request.headers.set('X-Accel-Key', serviceKey);
+      }
+      final response = await request.close();
+      if (response.statusCode < 200 || response.statusCode > 299) {
+        throw ApiException(
+          apiStatusHint(response.statusCode, response.headers),
+          statusCode: response.statusCode,
+        );
+      }
+      if (response.contentLength > maxBytes) {
+        throw ApiException(
+          tr('服务器返回的数据过大，已中断', 'Server response too large, aborted'),
+        );
+      }
+      final builder = BytesBuilder(copy: false);
+      await for (final chunk in response) {
+        builder.add(chunk);
+        if (builder.length > maxBytes) {
+          throw ApiException(
+            tr('服务器返回的数据过大，已中断', 'Server response too large, aborted'),
+          );
+        }
+      }
+      return utf8.decode(builder.takeBytes(), allowMalformed: true);
+    }().timeout(
+      timeout,
+      onTimeout: () {
+        // 真取消：关掉本请求独立客户端，底层连接随之断开，
+        // 不留挂住的请求在后台继续占连接/读 body。
+        client.close(force: true);
+        throw ApiException(tr('网络连接超时', 'Network connection timed out'));
+      },
+    );
+  } on ApiException {
+    rethrow;
+  } catch (e) {
+    throw ApiException(tr('网络连接失败：$e', 'Network connection failed: $e'));
+  } finally {
+    client.close(force: true);
+  }
+}
+
 class Api {
   Api._();
   static final Api instance = Api._();
@@ -143,12 +325,24 @@ class Api {
   static const _backend = 'https://api.github-store.org/v1/';
   static const _github = 'https://api.github.com/';
 
+  /// Release 列表一次拉取上限（展开到 100）：GitHub 官方
+  /// 与后端索引兜底同口径，详情页全部版本/版本选择据此展示；
+  /// 更新检查只取最新正式版、下载量汇总为近 100 版真实下限，
+  /// 不因列表变长改变判定。
+  static const releasesPerPage = 100;
+
+  /// GitHub 官方 Release 列表路径（纯构造，供测试锁上限）。
+  static String githubReleasesPath(String owner, String name) =>
+      'repos/${Uri.encodeComponent(owner)}'
+      '/${Uri.encodeComponent(name)}/releases?per_page=$releasesPerPage';
+
+  /// 后端索引 Release 列表路径（官方失败时兜底，同上限不截断 20）。
+  static String backendReleasesPath(String owner, String name) =>
+      'releases/${Uri.encodeComponent(owner)}'
+      '/${Uri.encodeComponent(name)}?page=1&per_page=$releasesPerPage';
+
   /// HTTP 头只允许 ASCII，UA 含中文会 FormatException（预览版3 真机 bug）。
   static const userAgent = 'GitApps/1.5.1.4 (iOS)';
-
-  final HttpClient _client = HttpClient()
-    ..connectionTimeout = const Duration(seconds: 15)
-    ..userAgent = userAgent;
 
   // 匿名 GitHub 搜索兜底缓存：key=归一查询，TTL 5 分钟，上限 20 条；
   // 只缓存非空结果，空结果/失败不缓存，避免串结果与空结果粘住。
@@ -159,6 +353,27 @@ class Api {
   List<String> _mirrorOrder = List.of(defaultMirrorOrder);
   List<String> _mirrorDisabled = List.of(defaultMirrorDisabled);
   List<Mirror> _mirrorCache = const []; // 后端探活状态缓存
+  DateTime? _mirrorCacheAt;
+
+  // mirrors() 失败负缓存与在途合并：后端挂时下载/搜索/设置页
+  // 反复调用不再每次真发请求干等，90 秒内直接用内置目录
+  // （有旧探活缓存则带旧状态）；并发调用共用同一在途请求。
+  static const _mirrorNegativeTtl = Duration(seconds: 90);
+  DateTime? _mirrorFailedAt;
+  Future<List<Mirror>>? _mirrorsInFlight;
+
+  /// 后端 mirrors/list 真发请求次数（负缓存/在途合并单测用）。
+  @visibleForTesting
+  int mirrorsBackendFetchCount = 0;
+
+  @visibleForTesting
+  void resetMirrorsCacheForTest() {
+    _mirrorCache = const [];
+    _mirrorCacheAt = null;
+    _mirrorFailedAt = null;
+    _mirrorsInFlight = null;
+    mirrorsBackendFetchCount = 0;
+  }
 
   void configureMirrors(List<String> order, List<String> disabled) {
     _mirrorOrder = List.of(order);
@@ -210,17 +425,31 @@ class Api {
     // 本类全部匿名、不带 Token，Token 通道在 github_auth。
     if (url.startsWith(_github) && Accelerator.instance.enabled) {
       Object? lastError;
+      // 真截止：逻辑请求总截止 45 秒、单线路总预算至多 12 秒
+      // （建连/响应/body 共用一份，见 httpGetTextCapped；
+      // 旧实现三阶段各给一份，单线最长约 36 秒、总长约 63 秒，
+      // 「12/45 秒」只是假口径）。
+      final deadline = DateTime.now().add(apiTotalDeadline);
       for (final route in Accelerator.instance.apiAttemptOrder()) {
+        final budget = apiRouteBudget(
+          requested: timeout,
+          remain: deadline.difference(DateTime.now()),
+        );
+        if (budget <= Duration.zero) break;
         try {
           return await _getTextOnce(
             route.apply(url),
-            timeout: timeout,
+            timeout: budget,
             serviceKey: route.serviceKey,
           );
         } on ApiException catch (e) {
           lastError = e;
-          // 确定性 404/401 不换线白试；限流/5xx/网络失败换下一条。
-          if (e.statusCode == 404 || e.statusCode == 401) rethrow;
+          // 只有直连的 404/401 才是确定性结论；代理不支持
+          // API 时也回 404/401，旧实现整链抛错既卡又假失败，
+          // 现在代理的确定性错误码一律换下一条（直连垫底）。
+          if (route.isDirect && (e.statusCode == 404 || e.statusCode == 401)) {
+            rethrow;
+          }
         }
       }
       throw lastError ?? ApiException(tr('网络连接失败', 'Network failed'));
@@ -228,9 +457,9 @@ class Api {
     return _getTextOnce(url, timeout: timeout);
   }
 
-  /// 响应字节上限 16MB：超限抛 ApiException 触发换源/兜底，
-  /// 不整段 join 撑爆内存（闪退源）。
-  static const maxResponseBytes = 16 * 1024 * 1024;
+  /// 响应字节上限 16MB（与 [apiMaxBodyBytes] 同口径）：超限抛
+  /// ApiException 触发换源/兜底，不整段 join 撑爆内存（闪退源）。
+  static const maxResponseBytes = apiMaxBodyBytes;
 
   Future<String> _readBounded(HttpClientResponse response) async {
     if (response.contentLength > maxResponseBytes) {
@@ -251,65 +480,13 @@ class Api {
     return utf8.decode(builder.takeBytes(), allowMalformed: true);
   }
 
+  /// 单次请求：[timeout] 为三阶段共用总预算（见
+  /// [httpGetTextCapped]），超时真取消、body 有上限。
   Future<String> _getTextOnce(
     String url, {
     Duration timeout = const Duration(seconds: 25),
     String serviceKey = '',
-  }) async {
-    try {
-      // getUrl 本身也要超时：只给 close() 计时时 DNS/建连挂住
-      // 会让检查更新无限等待，看起来像卡死。
-      final request = await _client.getUrl(Uri.parse(url)).timeout(timeout);
-      request.headers.set(HttpHeaders.acceptHeader, 'application/json');
-      // 加速服务自身密钥只发给该线路域名，与 GitHub Token 无关。
-      if (serviceKey.isNotEmpty) {
-        request.headers.set('X-Accel-Key', serviceKey);
-      }
-      final response = await request.close().timeout(timeout);
-      final text = await _readBounded(response).timeout(timeout);
-      if (response.statusCode < 200 || response.statusCode > 299) {
-        throw ApiException(
-          _statusHint(response),
-          statusCode: response.statusCode,
-        );
-      }
-      return text;
-    } on ApiException {
-      rethrow;
-    } catch (e) {
-      throw ApiException(tr('网络连接失败：$e', 'Network connection failed: $e'));
-    }
-  }
-
-  String _statusHint(HttpClientResponse response) {
-    final code = response.statusCode;
-    if (code == 429)
-      return tr(
-        '请求过于频繁被限流（HTTP 429），稍后再试',
-        'The request was throttled too frequently (HTTP 429), try again later',
-      );
-    if (code == 403) {
-      // 403 不一律限流：结合 remaining/retry-after 区分。
-      final remaining = response.headers.value('x-ratelimit-remaining');
-      final retryAfter = response.headers.value('retry-after');
-      if (remaining == '0' || retryAfter != null) {
-        return tr(
-          '请求过于频繁被限流（HTTP 403），稍后再试',
-          'Requests were throttled too frequently (HTTP 403), try again later',
-        );
-      }
-      return tr(
-        '服务器拒绝了请求（HTTP 403），可能是权限或地区限制',
-        'The server rejected the request (HTTP 403), possibly due to permissions or region restrictions',
-      );
-    }
-    if (code == 404)
-      return tr(
-        '没有找到对应内容（HTTP 404）',
-        'Corresponding content not found (HTTP 404)',
-      );
-    return tr('服务器返回 HTTP $code', 'Server returns HTTP $code');
-  }
+  }) => httpGetTextCapped(url, timeout: timeout, serviceKey: serviceKey);
 
   /// 安全 JSON 解码：畸形数据抛 ApiException，兜底链不被绕过。
   Object? _decode(String text) {
@@ -1036,7 +1213,18 @@ class Api {
     String name, {
     Duration timeout = const Duration(seconds: 25),
   }) async {
-    try {
+    // 后端索引与 GitHub 官方并行拉、合并（见 mergeRepoFreshness）：
+    // 只用后端会显示滞后的星标/简介，只用 GitHub 又缺下载量/
+    // 最新版/安装包标记。一侧失败用另一侧，两侧都失败才抛错。
+    Future<Repo?> attempt(Future<Repo> f) async {
+      try {
+        return await f;
+      } on ApiException {
+        return null;
+      }
+    }
+
+    final backendFuture = attempt(() async {
       final repo = _parseBackendRepo(
         _mapOf(
           _decode(
@@ -1054,19 +1242,28 @@ class Api {
         );
       }
       return repo;
-    } on ApiException {
-      return _parseGithubRepo(
+    }());
+    final githubFuture = attempt(() async {
+      final repo = _parseGithubRepo(
         _mapOf(
-          _decode(
-            await _getText(
-              '${_github}repos/${Uri.encodeComponent(owner)}'
-              '/${Uri.encodeComponent(name)}',
-              timeout: timeout,
-            ),
-          ),
+          _decode(await _getText(_repoPath(owner, name), timeout: timeout)),
         ),
       );
+      // 与后端侧同口径校验：加速/代理串话或仓库改名重定向时
+      // fullName 与所求不一致，整侧丢弃只用后端，不把别仓的
+      // 星标/简介合并进来冒充本仓（大小写差异不算不一致）。
+      if (repo.fullName.toLowerCase() != '$owner/$name'.toLowerCase()) {
+        throw ApiException(
+          tr('GitHub 仓库数据不完整', 'GitHub repository data is incomplete'),
+        );
+      }
+      return repo;
+    }());
+    final results = await Future.wait([backendFuture, githubFuture]);
+    if (results[0] == null && results[1] == null) {
+      throw ApiException(tr('仓库数据加载失败', 'Failed to load repository data'));
     }
+    return mergeRepoFreshness(results[0], results[1]);
   }
 
   Future<List<Release>> releases(
@@ -1074,22 +1271,18 @@ class Api {
     String name, {
     Duration timeout = const Duration(seconds: 25),
   }) async {
+    // GitHub 官方为准：后端索引滞后时最新版/下载量停在旧值。
+    // 官方成功即用（空列表也是真空，不拿后端旧列表复活已删
+    // 版本）；官方失败（限流/断网）才退后端索引兜底。
+    // 两侧同上限 releasesPerPage=100。
     try {
+      return await _githubReleases(owner, name, timeout: timeout);
+    } on ApiException {
       final text = await _getText(
-        '${_backend}releases/${Uri.encodeComponent(owner)}'
-        '/${Uri.encodeComponent(name)}?page=1&per_page=20',
+        '$_backend${backendReleasesPath(owner, name)}',
         timeout: timeout,
       );
-      final list = _toReleases(_decode(text));
-      if (list.isNotEmpty) return list;
-      // 后端空列表可能未索引：GitHub 复核一次，仍空才认空。
-      try {
-        return await _githubReleases(owner, name, timeout: timeout);
-      } on ApiException {
-        return list;
-      }
-    } on ApiException {
-      return _githubReleases(owner, name, timeout: timeout);
+      return _toReleases(_decode(text));
     }
   }
 
@@ -1102,10 +1295,35 @@ class Api {
 
   // ---- 仓库探索：分支 / Fork 主仓与同源分支 / 开源依赖 ----
   // 全部 GitHub 官方 API 匿名只读，不带 Token、不经后端/镜像；
-  // 会话内缓存，避免反复点开烧匿名配额（60 次/小时）。
-  final Map<String, List<RepoBranch>> _branchesCache = {};
-  final Map<String, RepoForkNetwork> _forkNetworkCache = {};
-  final Map<String, List<OpenSourceDep>> _depsCache = {};
+  // 缓存 10 分钟过期，避免反复点开烧匿名配额（60 次/小时），
+  // 也避免会话内永久显示旧分支/Fork 星标/依赖。
+  static const _exploreCacheTtl = Duration(minutes: 10);
+  final Map<String, ({DateTime at, List<RepoBranch> value})> _branchesCache =
+      {};
+  final Map<String, ({DateTime at, RepoForkNetwork value})> _forkNetworkCache =
+      {};
+  final Map<String, ({DateTime at, List<OpenSourceDep> value})> _depsCache = {};
+
+  T? _freshExplore<T>(Map<String, ({DateTime at, T value})> cache, String key) {
+    final hit = cache[key];
+    if (hit == null) return null;
+    if (DateTime.now().difference(hit.at) >= _exploreCacheTtl) {
+      cache.remove(key);
+      return null;
+    }
+    return hit.value;
+  }
+
+  void _putExplore<T>(
+    Map<String, ({DateTime at, T value})> cache,
+    String key,
+    T value,
+  ) {
+    if (cache.length >= 50 && !cache.containsKey(key)) {
+      cache.remove(cache.keys.first);
+    }
+    cache[key] = (at: DateTime.now(), value: value);
+  }
 
   String _repoPath(String owner, String name) =>
       '${_github}repos/${Uri.encodeComponent(owner)}'
@@ -1118,15 +1336,13 @@ class Api {
     String defaultBranch = '',
   }) async {
     final key = '${owner.toLowerCase()}/${name.toLowerCase()}';
-    final cached = _branchesCache[key];
+    final cached = _freshExplore(_branchesCache, key);
     if (cached != null) return cached;
     final text = await _getText(
       '${_repoPath(owner, name)}/branches?per_page=100',
     );
     final branches = parseBranches(_decode(text), defaultBranch: defaultBranch);
-    if (_branchesCache.length >= 50)
-      _branchesCache.remove(_branchesCache.keys.first);
-    _branchesCache[key] = branches;
+    _putExplore(_branchesCache, key, branches);
     return branches;
   }
 
@@ -1138,7 +1354,8 @@ class Api {
   /// 与 Fork 网络共用同一份判定，不重复烧匿名配额。
   Future<bool?> repoIsFork(String owner, String name) async {
     final key = '${owner.toLowerCase()}/${name.toLowerCase()}';
-    final cached = _forkStatusCache[key] ?? _forkNetworkCache[key]?.isFork;
+    final cached =
+        _forkStatusCache[key] ?? _freshExplore(_forkNetworkCache, key)?.isFork;
     if (cached != null) return cached;
     try {
       final detail = _mapOf(_decode(await _getText(_repoPath(owner, name))));
@@ -1158,7 +1375,7 @@ class Api {
   /// 同源其他分支（forks 按星标序取前 30，总数真显示）。
   Future<RepoForkNetwork> repoForkNetwork(String owner, String name) async {
     final key = '${owner.toLowerCase()}/${name.toLowerCase()}';
-    final cached = _forkNetworkCache[key];
+    final cached = _freshExplore(_forkNetworkCache, key);
     if (cached != null) return cached;
     final detail = _mapOf(_decode(await _getText(_repoPath(owner, name))));
     Repo? parseOrNull(Object? raw) {
@@ -1210,10 +1427,7 @@ class Api {
       forks: forks,
       forksTotal: forksTotal,
     );
-    if (_forkNetworkCache.length >= 50) {
-      _forkNetworkCache.remove(_forkNetworkCache.keys.first);
-    }
-    _forkNetworkCache[key] = network;
+    _putExplore(_forkNetworkCache, key, network);
     return network;
   }
 
@@ -1222,7 +1436,7 @@ class Api {
   /// 两条路都拿不到返回空列表，UI 如实说未识别到，不编造。
   Future<List<OpenSourceDep>> openSourceDeps(String owner, String name) async {
     final key = '${owner.toLowerCase()}/${name.toLowerCase()}';
-    final cached = _depsCache[key];
+    final cached = _freshExplore(_depsCache, key);
     if (cached != null) return cached;
     var deps = const <OpenSourceDep>[];
     try {
@@ -1268,21 +1482,21 @@ class Api {
       deps = merged;
     }
     if (deps.isNotEmpty) {
-      if (_depsCache.length >= 50) _depsCache.remove(_depsCache.keys.first);
-      _depsCache[key] = deps;
+      _putExplore(_depsCache, key, deps);
     }
     return deps;
   }
 
-  /// 安装包核实缓存：fullName 小写 → 是否确认有 IPA（会话内）。
-  final Map<String, bool> _installerVerified = {};
+  /// 安装包核实缓存：fullName 小写 → 是否确认有 IPA/TIPA
+  /// （10 分钟过期，新版刚加包时不被旧的「没有」长期误杀）。
+  final Map<String, ({DateTime at, bool value})> _installerVerified = {};
 
-  /// 真核实仓库是否有 iOS 安装包：查 Release 资产里有没有 .ipa。
+  /// 真核实仓库是否有 iOS 安装包：查 Release 资产里有没有 .ipa/.tipa。
   /// 搜索「有 iOS 安装包」筛选对未知条目逐个调用，核实失败按没有
   /// 处理（不冒充有），结果缓存避免重复烧配额。
   Future<bool> verifyIosInstaller(String owner, String name) async {
     final key = '${owner.toLowerCase()}/${name.toLowerCase()}';
-    final cached = _installerVerified[key];
+    final cached = _freshExplore(_installerVerified, key);
     if (cached != null) return cached;
     var has = false;
     try {
@@ -1293,10 +1507,11 @@ class Api {
       // 不把失败永久误杀成「没有安装包」。
       return false;
     }
-    if (_installerVerified.length >= 200) {
+    if (_installerVerified.length >= 200 &&
+        !_installerVerified.containsKey(key)) {
       _installerVerified.remove(_installerVerified.keys.first);
     }
-    _installerVerified[key] = has;
+    _installerVerified[key] = (at: DateTime.now(), value: has);
     return has;
   }
 
@@ -1306,8 +1521,7 @@ class Api {
     Duration timeout = const Duration(seconds: 25),
   }) async {
     final text = await _getText(
-      '${_github}repos/${Uri.encodeComponent(owner)}'
-      '/${Uri.encodeComponent(name)}/releases?per_page=20',
+      '$_github${githubReleasesPath(owner, name)}',
       timeout: timeout,
     );
     return _toReleases(_decode(text));
@@ -1438,12 +1652,39 @@ class Api {
   }
 
   // ---- 镜像 ----
-  /// 镜像全量目录：内置 67 个（含各国适配备注）按用户优先级排序，
+  /// 镜像全量目录：内置目录（含各国适配备注）按用户优先级排序，
   /// 后端 mirrors/list 只用来刷新探活状态与补充目录外镜像；
   /// 后端拉不到也返回内置目录，不阻断下载/搜索。
-  Future<List<Mirror>> mirrors() async {
+  Future<List<Mirror>> mirrors() {
+    // 10 分钟 TTL 缓存：下载前不再串行等后端列表（旧实现
+    // 每次下载真发请求，后端慢时最长干等才开始下）。
+    if (_mirrorCache.isNotEmpty &&
+        _mirrorCacheAt != null &&
+        DateTime.now().difference(_mirrorCacheAt!) <
+            const Duration(minutes: 10)) {
+      return Future.value(_buildMirrorList(_mirrorCache));
+    }
+    // 失败负缓存 90 秒：窗口内不重试后端，直接内置目录
+    // （旧探活状态还在就继续带，不因一次失败全清）。
+    final failedAt = _mirrorFailedAt;
+    if (failedAt != null &&
+        DateTime.now().difference(failedAt) < _mirrorNegativeTtl) {
+      return Future.value(_buildMirrorList(_mirrorCache));
+    }
+    // 在途合并：并发调用共用同一请求，不重复打后端。
+    final inFlight = _mirrorsInFlight;
+    if (inFlight != null) return inFlight;
+    final future = _fetchMirrors();
+    _mirrorsInFlight = future;
+    return future.whenComplete(() {
+      if (identical(_mirrorsInFlight, future)) _mirrorsInFlight = null;
+    });
+  }
+
+  Future<List<Mirror>> _fetchMirrors() async {
     var backend = const <Mirror>[];
     try {
+      mirrorsBackendFetchCount++;
       final o = _mapOf(_decode(await _getText('${_backend}mirrors/list')));
       final raw = o['mirrors'];
       if (raw is List) {
@@ -1467,9 +1708,20 @@ class Api {
             .toList();
       }
     } on ApiException {
-      // 后端镜像列表拿不到：用内置目录，探活状态未知。
+      // 后端镜像列表拿不到：用内置目录，探活状态未知/沿用旧的。
     }
-    if (backend.isNotEmpty) _mirrorCache = backend;
+    if (backend.isNotEmpty) {
+      _mirrorCache = backend;
+      _mirrorCacheAt = DateTime.now();
+      _mirrorFailedAt = null;
+      return _buildMirrorList(backend);
+    }
+    // 失败或空列表都进负缓存：90 秒内不再重试（见 mirrors）。
+    _mirrorFailedAt = DateTime.now();
+    return _buildMirrorList(_mirrorCache);
+  }
+
+  List<Mirror> _buildMirrorList(List<Mirror> backend) {
     final statusById = {for (final m in backend) m.id: m};
     final orderedIds = [
       ..._mirrorOrder.where(defaultMirrorOrder.contains),
@@ -1483,26 +1735,14 @@ class Api {
             type: statusById[id]?.type ?? mirrorById(id)!.type,
           ),
     ];
-    // 后端有、目录没有的镜像补在后面（备注标明来源）。
-    for (final m in backend) {
-      if (mirrorById(m.id) == null &&
-          !out.any((e) => e.urlTemplate == m.urlTemplate)) {
-        out.add(
-          Mirror(
-            id: m.id,
-            name: m.name,
-            urlTemplate: m.urlTemplate,
-            type: m.type,
-            status: m.status,
-            region: tr('后端列表', 'Backend list'),
-            note: tr(
-              '上游后端镜像列表补充，地区未标注',
-              'Upstream backend mirror list added, region not marked',
-            ),
-          ),
-        );
-      }
-    }
+    // 后端有、目录没有的镜像补在后面（只收 https，见
+    // backendSupplementaryMirrors；备注标明来源）。
+    out.addAll(
+      backendSupplementaryMirrors(
+        backend,
+        existingTemplates: {for (final e in out) e.urlTemplate},
+      ),
+    );
     return out;
   }
 
@@ -1686,6 +1926,9 @@ class Api {
                   url: safeStr(a['browser_download_url']),
                   contentType: safeStr(a['content_type']),
                   digest: safeStr(a['digest']),
+                  updatedAt: safeStr(a['updated_at']).isNotEmpty
+                      ? safeStr(a['updated_at'])
+                      : safeStr(a['updatedAt']),
                   downloadCount: safeInt(
                     a['download_count'] ?? a['downloadCount'],
                   ),

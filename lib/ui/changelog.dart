@@ -37,6 +37,16 @@ class ChangelogEntry {
 const changelogEntries = <ChangelogEntry>[
   ChangelogEntry(
     version: '1.5.1.4',
+    versionCode: 81,
+    items: [
+      (
+        'iOS 开发者预览版5（测试版，非正式版）：同步安卓新功能并继续苹果原生迁移——多账号、授权码横幅、登录单通道与凭据页直连、下载包系统选择（默认 iOS）、详情版本筛选与统计校准、下载限流与慢启动、镜像扩池保留手动关闭；步进器/分段/操作表等原生控件继续替换。兼容性与基础功能优先，灵动岛仍默认关闭。未真机验证',
+        'iOS developer preview 5 (test build, not stable): Android features synced with continued Apple-native migration — multi-account, sign-in code banner, single-channel polling and credential-page direct links, download platform selection (iOS by default), release filters and stats calibration, download rate-limit handling, expanded routes preserving manual off switches; native steppers, segmented controls and action sheets continue replacing custom controls. Compatibility and core features first, Live Activities off by default. Not yet verified on a real device',
+      ),
+    ],
+  ),
+  ChangelogEntry(
+    version: '1.5.1.4',
     versionCode: 80,
     items: [
       (

@@ -8,6 +8,7 @@ library;
 import 'package:flutter/widgets.dart';
 import 'package:prism_ui/icons/icons.dart';
 import 'package:prism_ui/prism_ui.dart';
+import 'package:cupertino_native_better/cupertino_native_better.dart';
 
 import '../engine/api.dart';
 import '../engine/install_collect.dart';
@@ -24,6 +25,23 @@ import 'common.dart';
 import 'glyphs.dart';
 import 'l10n.dart';
 import 'pages.dart';
+
+/// 版本筛选四档计数（纯逻辑可单测）：全部/稳定版/预发布/
+/// 有所选系统包，计数走引擎 filterReleases 真口径
+/// （默认 iOS），筛选菜单逐项显示，不编造。
+({int stable, int prerelease, int all, int withPackage}) releaseFilterCounts(
+  List<Release> releases, {
+  DownloadPlatform platform = DownloadPlatform.ios,
+}) => (
+  stable: filterReleases(releases, ReleaseListFilter.stable).length,
+  prerelease: filterReleases(releases, ReleaseListFilter.prerelease).length,
+  all: releases.length,
+  withPackage: filterReleases(
+    releases,
+    ReleaseListFilter.withApk,
+    platform: platform,
+  ).length,
+);
 
 class DetailPage extends StatefulWidget {
   const DetailPage({
@@ -58,8 +76,9 @@ class _DetailPageState extends State<DetailPage> {
   bool _loading = true;
   String? _error;
 
-  /// 版本筛选：0 稳定版 / 1 预发布 / 2 全部。
-  int _filter = 0;
+  /// 版本筛选四档（引擎 ReleaseListFilter）：稳定版/预发布/
+  /// 全部/有所选系统包，分段与小筛选按钮共用同一状态。
+  ReleaseListFilter _filter = ReleaseListFilter.stable;
   String? _selectedTag;
   String? _selectedAssetName;
   bool _notesExpanded = false;
@@ -153,7 +172,7 @@ class _DetailPageState extends State<DetailPage> {
       _isFork = widget.repo.isFork;
       _releases = const [];
       _error = null;
-      _filter = 0;
+      _filter = ReleaseListFilter.stable;
       _selectedTag = null;
       _selectedAssetName = null;
       _notesExpanded = false;
@@ -213,13 +232,38 @@ class _DetailPageState extends State<DetailPage> {
         shouldContinue: () => mounted && gen == _loadGen,
       );
       if (!mounted || gen != _loadGen) return;
+      final loadedReleases = results[1] as List<Release>;
+      var loadedRepo = results[0] as Repo;
+      if (loadedReleases.isNotEmpty) {
+        // 统计校准（与安卓同口径）：最新发布/下载量以后端
+        // 索引为准会滞后，用刚拉到的 Release 列表校准
+        // （最新正式版优先；下载量取后端汇总与近 100 版
+        // 资产汇总的大者，后者是真实下限，不冒充全量）。
+        final latest =
+            loadedReleases.where((r) => !r.prerelease).firstOrNull ??
+            loadedReleases.first;
+        final assetDownloads = loadedReleases.fold<int>(
+          0,
+          (sum, r) =>
+              sum + r.assets.fold<int>(0, (a, e) => a + e.downloadCount),
+        );
+        loadedRepo = loadedRepo.copyWith(
+          latestTag: latest.tag,
+          latestDate: latest.publishedAt.isNotEmpty
+              ? latest.publishedAt
+              : loadedRepo.latestDate,
+          downloadCount: assetDownloads > loadedRepo.downloadCount
+              ? assetDownloads
+              : loadedRepo.downloadCount,
+        );
+      }
       setState(() {
-        _repo = results[0] as Repo;
-        _releases = results[1] as List<Release>;
+        _repo = loadedRepo;
+        _releases = loadedReleases;
         _loading = false;
         // 无稳定版时默认落到全部，避免下载区空白。
         if (_releases.isNotEmpty && _releases.every((r) => r.prerelease)) {
-          _filter = 2;
+          _filter = ReleaseListFilter.all;
         }
       });
       _maybeAutoTranslate();
@@ -237,17 +281,64 @@ class _DetailPageState extends State<DetailPage> {
     }
   }
 
-  List<Release> get _filtered => switch (_filter) {
-    0 => _releases.where((r) => !r.prerelease).toList(),
-    1 => _releases.where((r) => r.prerelease).toList(),
-    _ => _releases,
-  };
+  DownloadPlatform get _platform => widget.state.settings.downloadPlatform;
+
+  List<Release> get _filtered =>
+      filterReleases(_releases, _filter, platform: _platform);
+
+  /// 所选系统口径的最新发布：优先带该系统包的最新稳定版，
+  /// 其次带包的最新版；没有该系统包时回落仓库最新发布，
+  /// 不拿别的系统的版本冒充该系统最新版。iOS 为本机系统
+  /// 保持原口径（校准后的 repo.latestTag）。
+  String get _platformLatestTag {
+    if (_platform == DownloadPlatform.ios) return repo.latestTag;
+    final withPackage = _releases
+        .where((r) => platformAssets(r.assets, _platform).isNotEmpty)
+        .toList();
+    if (withPackage.isEmpty) return repo.latestTag;
+    return (withPackage.where((r) => !r.prerelease).firstOrNull ??
+            withPackage.first)
+        .tag;
+  }
+
+  /// 所选系统包下载量：只汇总该系统资产的 download_count；
+  /// iOS 保持原汇总口径。无数据返回 0 隐藏，不编造。
+  int get _platformDownloadCount {
+    if (_platform == DownloadPlatform.ios) return repo.downloadCount;
+    return _releases.fold<int>(
+      0,
+      (sum, r) =>
+          sum +
+          platformAssets(
+            r.assets,
+            _platform,
+          ).fold<int>(0, (a, e) => a + e.downloadCount),
+    );
+  }
+
+  /// 切版本筛选：选中版本/资源/更新内容展开一并重置，
+  /// 不拿上一筛选的选中态串到新列表。
+  void _setReleaseFilter(ReleaseListFilter filter) {
+    if (_filter == filter) return;
+    setState(() {
+      _filter = filter;
+      _selectedTag = null;
+      _selectedAssetName = null;
+      _notesExpanded = false;
+    });
+    _maybeAutoTranslate();
+  }
 
   Release? get _selected {
     final list = _filtered;
     if (list.isEmpty) return null;
     for (final r in list) {
       if (r.tag == _selectedTag) return r;
+    }
+    // 默认落到带所选系统包的最新版，详情数据与下载按钮
+    // 都对应该系统；该筛选下无此系统包才落第一版如实显示。
+    for (final r in list) {
+      if (platformAssets(r.assets, _platform).isNotEmpty) return r;
     }
     return list.first;
   }
@@ -256,6 +347,40 @@ class _DetailPageState extends State<DetailPage> {
     final isFork = await Api.instance.repoIsFork(target.owner, target.repoName);
     if (!mounted || gen != _loadGen || isFork == null) return;
     if (_isFork != isFork) setState(() => _isFork = isFork);
+  }
+
+  /// 打开已下载文件（资产行/下载卡共用同一实现）。
+  Future<void> _openDownloadedFile(
+    BuildContext context,
+    ReleaseAsset asset,
+  ) async {
+    final ok = await PlatformBridge.instance.openFile(
+      '${widget.state.downloadDir}/${widget.state.downloadedFileName(asset)}',
+    );
+    if (!ok && context.mounted) {
+      showBanner(
+        context,
+        tr('打开文件失败，文件可能已被移动', 'Failed to open file, file may have been moved'),
+        error: true,
+      );
+    }
+  }
+
+  /// 分享已下载文件（资产行/下载卡共用同一实现）。
+  Future<void> _shareDownloadedFile(
+    BuildContext context,
+    ReleaseAsset asset,
+  ) async {
+    final ok = await PlatformBridge.instance.shareFile(
+      '${widget.state.downloadDir}/${widget.state.downloadedFileName(asset)}',
+    );
+    if (!ok && context.mounted) {
+      showBanner(
+        context,
+        tr('分享文件失败，文件可能已被移动', 'Failed to share file, file may have been moved'),
+        error: true,
+      );
+    }
   }
 
   Future<void> _download(
@@ -828,23 +953,86 @@ class _DetailPageState extends State<DetailPage> {
                 ],
                 const SizedBox(height: 16),
                 if (_releases.isNotEmpty) ...[
-                  SegmentedControl<int>(
-                    segments: [
-                      (0, tr('稳定版', 'Stable version')),
-                      (1, tr('预发布', 'Pre-release')),
-                      (2, tr('全部', 'All')),
+                  Row(
+                    children: [
+                      Expanded(
+                        // 原生分段控件（UISegmentedControl，
+                        // 经典观感）：稳定版/预发布/全部三档。
+                        child: CNSegmentedControl(
+                          labels: [
+                            tr('稳定版', 'Stable version'),
+                            tr('预发布', 'Pre-release'),
+                            tr('全部', 'All'),
+                          ],
+                          // 有安装包不在分段内：分段落「全部」，
+                          // 小按钮胶囊显示当前筛选名，不假装选中。
+                          selectedIndex: switch (_filter) {
+                            ReleaseListFilter.stable => 0,
+                            ReleaseListFilter.prerelease => 1,
+                            _ => 2,
+                          },
+                          semanticLabel: tr('筛选版本', 'Filter versions'),
+                          onValueChanged: (value) {
+                            tapHaptic();
+                            _setReleaseFilter(switch (value) {
+                              0 => ReleaseListFilter.stable,
+                              1 => ReleaseListFilter.prerelease,
+                              _ => ReleaseListFilter.all,
+                            });
+                          },
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      // 小筛选按钮：既有小列表玻璃胶囊，四档
+                      // 带真计数，选中打勾（与安卓同口径）。
+                      GlassMenuButton(
+                        label: _filter == ReleaseListFilter.withApk
+                            ? tr(
+                                '有${_platform.shortLabel}包',
+                                'With ${_platform.shortLabel} package',
+                              )
+                            : tr('筛选', 'Filter'),
+                        semanticLabel: tr('筛选版本', 'Filter versions'),
+                        items: () {
+                          final counts = releaseFilterCounts(
+                            _releases,
+                            platform: _platform,
+                          );
+                          return [
+                            for (final (filter, label, count) in [
+                              (
+                                ReleaseListFilter.all,
+                                tr('全部', 'All'),
+                                counts.all,
+                              ),
+                              (
+                                ReleaseListFilter.stable,
+                                tr('稳定版', 'Stable version'),
+                                counts.stable,
+                              ),
+                              (
+                                ReleaseListFilter.prerelease,
+                                tr('预发布', 'Pre-release'),
+                                counts.prerelease,
+                              ),
+                              (
+                                ReleaseListFilter.withApk,
+                                tr(
+                                  '有${_platform.shortLabel}包',
+                                  'With ${_platform.shortLabel} package',
+                                ),
+                                counts.withPackage,
+                              ),
+                            ])
+                              PopupMenuItem(
+                                label: '$label（$count）',
+                                checked: _filter == filter,
+                                onPressed: () => _setReleaseFilter(filter),
+                              ),
+                          ];
+                        },
+                      ),
                     ],
-                    value: _filter,
-                    onChanged: (value) {
-                      tapHaptic();
-                      setState(() {
-                        _filter = value;
-                        _selectedTag = null;
-                        _selectedAssetName = null;
-                        _notesExpanded = false;
-                      });
-                      _maybeAutoTranslate();
-                    },
                   ),
                   const SizedBox(height: 12),
                 ],
@@ -1432,6 +1620,53 @@ class _DetailPageState extends State<DetailPage> {
                           : () => _customInstall(asset, release),
                       child: Text(tr('自定义安装', 'Custom installation')),
                     ),
+                    // 已下载的包：下载卡直接给打开/分享（原生
+                    // CNButton bordered 经典观感），不必再去
+                    // 资产行找；与安卓下载卡同口径。
+                    if (downloadedChosen) ...[
+                      const SizedBox(height: 10),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: CNButton(
+                              label: tr('打开文件', 'Open file'),
+                              enabled: !busy,
+                              config: const CNButtonConfig(
+                                style: CNButtonStyle.bordered,
+                                minHeight: 44,
+                              ),
+                              onPressed: busy
+                                  ? null
+                                  : () => _openDownloadedFile(context, asset),
+                            ),
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: CNButton(
+                              label: tr('分享文件', 'Share file'),
+                              enabled: !busy,
+                              config: const CNButtonConfig(
+                                style: CNButtonStyle.bordered,
+                                minHeight: 44,
+                              ),
+                              onPressed: busy
+                                  ? null
+                                  : () => _shareDownloadedFile(context, asset),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 6),
+                      Text(
+                        tr(
+                          '本地已有该包，可直接打开或分享',
+                          'Already downloaded; open or share it directly',
+                        ),
+                        style: AppTextStyle.footnote
+                            .of(context)
+                            .copyWith(color: scheme.onSurfaceVariant),
+                      ),
+                    ],
                     DownloadProgressBar(
                       state: widget.state,
                       fileName: asset.name,
@@ -1708,12 +1943,28 @@ class _DetailPageState extends State<DetailPage> {
     final stats = <(String, String)>[
       if (repo.stars > 0) (tr('星标', 'Stars'), formatCount(repo.stars)),
       if (repo.forks > 0) ('Fork', formatCount(repo.forks)),
-      if (repo.downloadCount > 0)
-        (tr('下载量', 'Downloads'), formatCount(repo.downloadCount)),
+      if (_platformDownloadCount > 0)
+        (
+          _platform == DownloadPlatform.ios
+              ? tr('下载量', 'Downloads')
+              : tr(
+                  '下载量（${_platform.shortLabel}）',
+                  'Downloads (${_platform.shortLabel})',
+                ),
+          formatCount(_platformDownloadCount),
+        ),
       if (repo.licenseName.isNotEmpty) (tr('许可证', 'License'), repo.licenseName),
       if (repo.language.isNotEmpty) (tr('语言', 'Language'), repo.language),
-      if (repo.latestTag.isNotEmpty)
-        (tr('最新发布', 'Latest release'), repo.latestTag),
+      if (_platformLatestTag.isNotEmpty)
+        (
+          _platform == DownloadPlatform.ios
+              ? tr('最新发布', 'Latest release')
+              : tr(
+                  '最新发布（${_platform.shortLabel}）',
+                  'Latest (${_platform.shortLabel})',
+                ),
+          _platformLatestTag,
+        ),
       if (repo.defaultBranch.isNotEmpty)
         (tr('默认分支', 'Default branch'), repo.defaultBranch),
       if (repo.openIssues > 0)
@@ -2088,8 +2339,16 @@ class _DetailPageState extends State<DetailPage> {
     final facts = <(String, String)>[
       if (repo.language.isNotEmpty) (tr('语言', 'Language'), repo.language),
       if (repo.licenseName.isNotEmpty) (tr('许可证', 'License'), repo.licenseName),
-      if (repo.latestTag.isNotEmpty)
-        (tr('最新发布', 'Latest release'), repo.latestTag),
+      if (_platformLatestTag.isNotEmpty)
+        (
+          _platform == DownloadPlatform.ios
+              ? tr('最新发布', 'Latest release')
+              : tr(
+                  '最新发布（${_platform.shortLabel}）',
+                  'Latest (${_platform.shortLabel})',
+                ),
+          _platformLatestTag,
+        ),
       if (repo.defaultBranch.isNotEmpty)
         (tr('默认分支', 'Default branch'), repo.defaultBranch),
     ];
@@ -2594,47 +2853,18 @@ class _DetailPageState extends State<DetailPage> {
           trailing: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              if (!asset.isIpa &&
-                  widget.state.isDownloaded(
-                    asset,
-                    repo: repo.fullName,
-                    tag: release.tag,
-                  )) ...[
+              if (widget.state.isDownloaded(
+                asset,
+                repo: repo.fullName,
+                tag: release.tag,
+              )) ...[
                 IconButton(
-                  onPressed: () async {
-                    final ok = await PlatformBridge.instance.openFile(
-                      '${widget.state.downloadDir}/${widget.state.downloadedFileName(asset)}',
-                    );
-                    if (!ok && context.mounted) {
-                      showBanner(
-                        context,
-                        tr(
-                          '打开文件失败，文件可能已被移动',
-                          'Failed to open file, file may have been moved',
-                        ),
-                        error: true,
-                      );
-                    }
-                  },
+                  onPressed: () => _openDownloadedFile(context, asset),
                   icon: const GlyphIcon(AppGlyphs.external, size: 20),
                   tooltip: tr('打开文件', 'Open file'),
                 ),
                 IconButton(
-                  onPressed: () async {
-                    final ok = await PlatformBridge.instance.shareFile(
-                      '${widget.state.downloadDir}/${widget.state.downloadedFileName(asset)}',
-                    );
-                    if (!ok && context.mounted) {
-                      showBanner(
-                        context,
-                        tr(
-                          '分享文件失败，文件可能已被移动',
-                          'Failed to share file, file may have been moved',
-                        ),
-                        error: true,
-                      );
-                    }
-                  },
+                  onPressed: () => _shareDownloadedFile(context, asset),
                   icon: const GlyphIcon(AppGlyphs.share, size: 20),
                   tooltip: tr('分享文件', 'Share files'),
                 ),

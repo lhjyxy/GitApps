@@ -4,11 +4,14 @@
 /// 登录后收藏=星标，退出后「我的」立即消失回主页，本地收藏保留。
 library;
 
+import 'dart:async';
+
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:prism_ui/icons/icons.dart';
 import 'package:prism_ui/prism_ui.dart';
 
+import '../engine/accelerator.dart';
 import '../engine/api.dart';
 import '../engine/github_auth.dart';
 import '../engine/platform.dart';
@@ -57,6 +60,8 @@ class _GithubLoginSheetState extends State<_GithubLoginSheet> {
   bool _browserOpen = false;
   Route<dynamic>? _route;
   bool _closed = false;
+  String _stage = '';
+  Timer? _codeBannerTimer;
 
   @override
   void didChangeDependencies() {
@@ -72,6 +77,7 @@ class _GithubLoginSheetState extends State<_GithubLoginSheet> {
 
   @override
   void dispose() {
+    _stopCodeBanner();
     _cancelled = true;
     if (!_finished) GithubAuth.instance.cancelPolling();
     super.dispose();
@@ -94,9 +100,72 @@ class _GithubLoginSheetState extends State<_GithubLoginSheet> {
   }
 
   void _cancel() {
+    _stopCodeBanner();
     _cancelled = true;
     GithubAuth.instance.cancelPolling();
     _close(null);
+  }
+
+  void _setStage(String stage) {
+    if (!mounted || _cancelled) return;
+    setState(() => _stage = stage);
+  }
+
+  /// 登录连不上提示（与安卓同口径）：按当前加速状态给对
+  /// 说法——已开全部加速时不写死「切换加速器」，应换线路/
+  /// 换网络；安全档/关加速时登录直连，提示开全部加速。
+  String get _loginNetworkHint {
+    final s = widget.state.settings;
+    if (!s.accelEnabled) {
+      return tr(
+        '提示：当前网络连接 GitHub 登录服务器不畅，登录走的是直连。可到「设置 → 下载与更新」开启 GitHub 加速（全部加速）后重试，或换一个网络再试。',
+        'Tip: this network cannot reach the GitHub sign-in server well and sign-in is direct. Enable GitHub acceleration (Full) in Settings → Download & updates and retry, or try another network.',
+      );
+    }
+    if (s.accelMode != accelModeFull) {
+      return tr(
+        '提示：当前为安全档，登录不走加速线路、直连 GitHub。连不上时可到「设置 → 下载与更新」把加速档位切到「全部加速」后重试，或换一个网络再试。',
+        'Tip: Safe mode keeps sign-in direct without acceleration routes. If it cannot connect, switch the acceleration mode to Full in Settings → Download & updates and retry, or try another network.',
+      );
+    }
+    return tr(
+      '提示：已开启全部加速，登录码由加速线路与直连同时尝试。长时间没反应多半是当前线路与网络都不通，可到「设置 → 下载与更新 → 加速线路与优先级」换一条线路靠前，或换一个网络后重试。',
+      'Tip: Full acceleration is on; the sign-in code is requested via routes and direct at once. If nothing happens for a while, the current routes and network are likely unreachable — move another route to the front in Settings → Download & updates → Acceleration routes, or retry on another network.',
+    );
+  }
+
+  /// 授权码顶部横幅：只用组件库 BannerHost（iOS 通知横幅
+  /// 同款），不自绘灵动岛/悬浮窗。单条最长显示 6 秒，等待
+  /// 授权期间每 5 秒重发同一条（组件内合并并重置计时），
+  /// 授权页打开后代码仍在顶部可见；点横幅复制代码。关掉
+  /// 授权浏览器/取消/完成/失败立即停重发（见 _stopCodeBanner
+  /// 调用点）；当前一条由组件计时自行消失（prism_ui 横幅
+  /// 无 dismissText API，无法强制立即撤下，顺延组件层）。
+  void _showCodeBanner(String code) {
+    if (!mounted || _cancelled || _finished) return;
+    showBanner(
+      context,
+      tr('GitHub 授权码：$code', 'GitHub authorization code: $code'),
+      actionLabel: tr('复制', 'Copy'),
+      onAction: () async {
+        await Clipboard.setData(ClipboardData(text: code));
+        if (mounted) showBanner(context, tr('代码已复制', 'Code copied'));
+      },
+    );
+  }
+
+  void _startCodeBanner(String code) {
+    _codeBannerTimer?.cancel();
+    _showCodeBanner(code);
+    _codeBannerTimer = Timer.periodic(
+      const Duration(seconds: 5),
+      (_) => _showCodeBanner(code),
+    );
+  }
+
+  void _stopCodeBanner() {
+    _codeBannerTimer?.cancel();
+    _codeBannerTimer = null;
   }
 
   Future<void> _start() async {
@@ -104,37 +173,75 @@ class _GithubLoginSheetState extends State<_GithubLoginSheet> {
       setState(() {
         _session = null;
         _error = null;
+        _stage = tr(
+          '正在申请登录码（加速线路与直连同时尝试）…',
+          'Requesting sign-in code (routes and direct at once)…',
+        );
       });
     }
+    _stopCodeBanner();
     try {
-      final session = await GithubAuth.instance.startDeviceFlow();
+      final session = await GithubAuth.instance.startDeviceFlow(
+        onStage: _setStage,
+      );
       if (_cancelled || !mounted) return;
-      setState(() => _session = session);
+      setState(() {
+        _session = session;
+        _stage = tr('等待授权…', 'Waiting for authorization…');
+      });
+      _startCodeBanner(session.userCode);
       final token = await GithubAuth.instance.pollToken(
         session,
         cancelled: () => _cancelled,
+        onStage: _setStage,
       );
       // 拿到 Token 后用户已关半屏：尊重取消，不悄悄完成登录。
       if (_cancelled) return;
-      await widget.state.completeGithubLogin(token);
-      // 落 Token/同步期间用户关了半屏：撤销刚完成的登录。
+      _setStage(
+        tr(
+          '已授权，正在读取账号并同步星标…',
+          'Authorized; loading account and syncing stars…',
+        ),
+      );
+      final result = await widget.state.completeGithubLogin(token);
+      // 落 Token/同步期间用户关了半屏：仅真新增账号才
+      // 撤销退出；同号添加本就已保存，退出会误删原账号，
+      // 不撤销。当前账号已不是刚登录的这个（期间换号）
+      // 时也不误退别人的账号。
       if (_cancelled) {
         _finished = true;
-        await widget.state.logoutGithub();
+        if (result.login.isNotEmpty &&
+            !result.alreadyExisted &&
+            widget.state.githubUser?.login.toLowerCase() ==
+                result.login.toLowerCase()) {
+          await widget.state.logoutGithub();
+        }
         return;
       }
+      _stopCodeBanner();
       _finished = true;
-      // 代次变化（期间退出/换号）时不报「已登录」假成功。
-      final login = widget.state.isLoggedIn
+      // 代次变化（期间退出/换号）时不报「已登录」假成功；
+      // 同号添加明示未新增、已切换，不假报新增了一个账号。
+      final current = widget.state.isLoggedIn
           ? widget.state.githubUser?.login
           : null;
+      final settled =
+          result.login.isNotEmpty &&
+          current != null &&
+          current.toLowerCase() == result.login.toLowerCase();
       _close((
-        login == null || login.isEmpty
+        !settled
             ? tr('登录状态已变化，请重新登录', 'Login state changed; please sign in again')
-            : tr('已登录 $login', 'Logged in as $login'),
-        login == null || login.isEmpty,
+            : result.alreadyExisted
+            ? tr(
+                '该账号已存在，未新增，已切换到 @${result.login}',
+                'That account already exists; nothing added, switched to @${result.login}',
+              )
+            : tr('已登录 ${result.login}', 'Logged in as ${result.login}'),
+        !settled,
       ));
     } catch (e) {
+      _stopCodeBanner();
       if (_cancelled || !mounted) return;
       // 申请码/轮询失败留在半屏内明示并可重试，不关掉装没事。
       setState(() => _error = '$e');
@@ -169,6 +276,8 @@ class _GithubLoginSheetState extends State<_GithubLoginSheet> {
               children: [
                 if (error != null) ...[
                   Text(error),
+                  const SizedBox(height: 12),
+                  Text(_loginNetworkHint),
                   const SizedBox(height: 16),
                   FilledButton(
                     onPressed: _start,
@@ -179,14 +288,9 @@ class _GithubLoginSheetState extends State<_GithubLoginSheet> {
                 ] else if (session == null) ...[
                   const Center(child: ActivityIndicator()),
                   const SizedBox(height: 12),
-                  Center(
-                    child: Text(
-                      tr(
-                        '正在向 GitHub 申请登录码…',
-                        'Requesting a sign-in code from GitHub…',
-                      ),
-                    ),
-                  ),
+                  Center(child: Text(_stage)),
+                  const SizedBox(height: 12),
+                  Text(_loginNetworkHint),
                   const SizedBox(height: 12),
                   AppTonalButton(label: tr('取消', 'Cancel'), onPressed: _cancel),
                 ] else ...[
@@ -200,8 +304,8 @@ class _GithubLoginSheetState extends State<_GithubLoginSheet> {
                           'If the software cannot be opened, you can use the system browser to authorize it.',
                         ) +
                         tr(
-                          '授权后收藏就是 GitHub 星标；Token 只存本机，不转发任何服务器。',
-                          'After authorization, the collection will be a GitHub star; the token will only be stored locally and will not be forwarded to any server.',
+                          '授权后收藏就是 GitHub 星标；Token 只存本机加密存储。',
+                          'After authorization, favorites become GitHub stars; the token is kept only in local encrypted storage.',
                         ) +
                         '\n${GithubAuth.scopeDescription}',
                   ),
@@ -255,15 +359,23 @@ class _GithubLoginSheetState extends State<_GithubLoginSheet> {
                   // 授权完下滑关闭即回登录页，轮询不中断；
                   // 内部打不开时下方系统浏览器回退。
                   FilledButton(
-                    onPressed: () {
+                    onPressed: () async {
                       _browserOpen = true;
-                      openWeb(
-                        context,
-                        widget.state,
-                        session.verificationUri,
-                        title: tr('GitHub 授权', 'GitHub authorization'),
-                        forceBuiltIn: true,
-                      ).whenComplete(() => _browserOpen = false);
+                      _startCodeBanner(session.userCode);
+                      try {
+                        await openWeb(
+                          context,
+                          widget.state,
+                          GithubAuth.instance.verificationUrl(session),
+                          title: tr('GitHub 授权', 'GitHub authorization'),
+                          forceBuiltIn: true,
+                        );
+                      } finally {
+                        _browserOpen = false;
+                        // 关闭授权浏览器后横幅立即停重发消失；
+                        // 登录半屏里仍有大号授权码可看/复制。
+                        _stopCodeBanner();
+                      }
                     },
                     child: Text(tr('在软件内授权', 'Authorize within the software')),
                   ),
@@ -277,9 +389,7 @@ class _GithubLoginSheetState extends State<_GithubLoginSheet> {
                   const SizedBox(height: 12),
                   const Center(child: ActivityIndicator()),
                   const SizedBox(height: 8),
-                  Center(
-                    child: Text(tr('等待授权…', 'Waiting for authorization…')),
-                  ),
+                  Center(child: Text(_stage)),
                   const SizedBox(height: 12),
                   AppTonalButton(label: tr('取消', 'Cancel'), onPressed: _cancel),
                 ],
@@ -297,35 +407,29 @@ Future<void> _showGithubLogin(
   AppState state, {
   bool starPrompt = true,
 }) async {
-  // 立即打开半屏（加载/失败/重试都在半屏内），不再等联网申请
-  // 登录码成功才弹——初装直连慢时点按表现为打不开。
+  // 用根 Navigator 的 context 弹后续半屏：登录成功后标签栏
+  // 多出「我的」、原页面可能重建/卸载，旧 context 失效会让
+  // 星标弹窗静默不弹（与安卓同修复）。
+  final rootContext = Navigator.of(context, rootNavigator: true).context;
   final result = await showSheet<(String, bool)>(
-    context: context,
+    context: rootContext,
     builder: (_) => _GithubLoginSheet(state: state),
   );
-  if (result != null && context.mounted) {
-    showBanner(context, result.$1, error: result.$2);
+  if (result != null && rootContext.mounted) {
+    showBanner(rootContext, result.$1, error: result.$2);
   }
-  // 登录成功后自动弹窗给 GitApps 点星标（lhj 2026-12-24 定版：
-  // 不加开关）。已真星标不打扰；划掉只关本次，
-  // 下次重新登录再问；启动恢复登录态不弹，避免每次打开都打扰。
-  // 弹窗两页：第 1 页给 GitApps 点星标，第 2 页把本地收藏
-  // 一键加入星标。任一页有事可做就弹；GitApps 已星标但还有
-  // 本地收藏时直接落在第 2 页，不让用户先翻一页空的。
+  // 显式登录成功后必弹星标弹窗（lhj 定版，不加开关）：
+  // 已星标时第 1 页显示已星标状态，不再因已星标且无本地
+  // 收藏就整弹窗不出现；启动恢复登录态不弹。弹窗两页：
+  // 第 1 页给 GitApps 点星标，第 2 页本地收藏一键加入星标。
   if (starPrompt &&
       result != null &&
       !result.$2 &&
-      context.mounted &&
-      state.isLoggedIn &&
-      (!state.isStarred('lhjyxy/GitApps') ||
-          state.localOnlyFavorites.isNotEmpty)) {
+      rootContext.mounted &&
+      state.isLoggedIn) {
     await Future<void>.delayed(const Duration(milliseconds: 350));
-    if (context.mounted && state.isLoggedIn) {
-      await showStarGitAppsSheet(
-        context,
-        state,
-        initialPage: state.isStarred('lhjyxy/GitApps') ? 1 : 0,
-      );
+    if (rootContext.mounted && state.isLoggedIn) {
+      await showStarGitAppsSheet(rootContext, state, initialPage: 0);
     }
   }
 }
@@ -357,7 +461,7 @@ class _StarGitAppsSheet extends StatefulWidget {
 
 class _StarGitAppsSheetState extends State<_StarGitAppsSheet> {
   bool _busy = false;
-  bool _done = false;
+  late bool _done = widget.state.isStarred('lhjyxy/GitApps');
   String? _error;
 
   /// 当前页：0=给 GitApps 点星标，1=收藏一键加入星标。
@@ -866,6 +970,7 @@ class _ProfilePageState extends State<ProfilePage> {
   final _scroll = ScrollController();
   bool _loggingOut = false;
   bool _refreshing = false;
+  String? _switchingLogin;
 
   AppState get state => widget.state;
 
@@ -895,17 +1000,25 @@ class _ProfilePageState extends State<ProfilePage> {
     }
   }
 
-  /// 退出先确认（防误触丢登录态），本地收藏保留口径写清。
+  /// 退出当前账号先确认：只删当前账号，有其它已保存账号
+  /// 自动切换过去；本地收藏保留。
   Future<void> _logout() async {
     if (_loggingOut) return;
+    final current = state.githubUser?.login ?? '';
+    final others = state.githubAccounts.length - 1;
     final confirmed = await showConfirmDialog(
       context,
-      title: tr('退出登录？', 'Log out?'),
-      body: tr(
-        '退出后「我的」标签消失，收藏回到本地收藏，已收藏内容不会删除。',
-        'After exiting, the "My" tab will disappear and the collection will be returned to the local collection. The collected content will not be deleted.',
-      ),
-      confirmLabel: tr('退出登录', 'Sign out'),
+      title: tr('退出当前账号？', 'Sign out of current account?'),
+      body: others > 0
+          ? tr(
+              '将退出 @$current 并自动切换到下一个已保存账号；本地收藏不会删除。',
+              'Sign out of @$current and switch to the next saved account; local favorites are kept.',
+            )
+          : tr(
+              '退出后「我的」标签消失，收藏回到本地收藏，已收藏内容不会删除。',
+              'After signing out, the "My" tab disappears and favorites become local; nothing is deleted.',
+            ),
+      confirmLabel: tr('退出当前账号', 'Sign out'),
       destructive: true,
     );
     if (confirmed != true || !mounted) return;
@@ -913,13 +1026,19 @@ class _ProfilePageState extends State<ProfilePage> {
     try {
       final ok = await state.logoutGithub();
       if (mounted) {
+        final now = state.githubUser?.login;
         showBanner(
           context,
           ok
-              ? tr('已退出登录，本地收藏保留', 'Logged out, local favorites retained')
+              ? (now == null
+                    ? tr('已退出登录，本地收藏保留', 'Logged out, local favorites retained')
+                    : tr(
+                        '已退出 @$current，已切换到 @$now',
+                        'Signed out of @$current, switched to @$now',
+                      ))
               : tr(
-                  '已退出，但本地登录凭据删除失败，下次启动可能自动恢复登录；请重新登录后再退出一次',
-                  'Signed out, but deleting the local credential failed and sign-in may restore on next launch; sign in and out again',
+                  '已退出，但该账号凭据删除失败；请重新添加该账号后再退出一次',
+                  'Signed out, but deleting that account credential failed; add it again and sign out once more',
                 ),
           error: !ok,
         );
@@ -927,6 +1046,88 @@ class _ProfilePageState extends State<ProfilePage> {
     } finally {
       if (mounted) setState(() => _loggingOut = false);
     }
+  }
+
+  /// 退出全部账号先确认：清全部已保存账号与本机凭据，
+  /// 本地收藏保留，GitHub 账号本身不受影响。仅账号数
+  /// 大于 1 时显示入口（单账号用退出当前账号即可）。
+  Future<void> _logoutAll() async {
+    if (_loggingOut) return;
+    final count = state.githubAccounts.length;
+    final confirmed = await showConfirmDialog(
+      context,
+      title: tr('退出全部账号？', 'Sign out of all accounts?'),
+      body: tr(
+        '将退出全部 $count 个已保存账号，并删除本机保存的全部登录凭据；「我的」标签消失，收藏回到本地收藏，已收藏内容不会删除。GitHub 账号本身不受影响。',
+        'Sign out of all $count saved accounts and delete every saved credential on this device; the "My" tab disappears and favorites become local, nothing is deleted. The GitHub accounts themselves are unaffected.',
+      ),
+      confirmLabel: tr('退出全部账号', 'Sign out of all'),
+      destructive: true,
+    );
+    if (confirmed != true || !mounted) return;
+    setState(() => _loggingOut = true);
+    try {
+      final ok = await state.logoutAllGithub();
+      if (mounted) {
+        showBanner(
+          context,
+          ok
+              ? tr(
+                  '已退出全部账号，本地收藏保留',
+                  'Signed out of all accounts, local favorites retained',
+                )
+              : tr(
+                  '已退出全部账号，但部分凭据删除失败；请重新添加对应账号后再退出一次',
+                  'Signed out of all accounts, but deleting some credentials failed; add those accounts again and sign out once more',
+                ),
+          error: !ok,
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _loggingOut = false);
+    }
+  }
+
+  Future<void> _switchAccount(String login) async {
+    if (_switchingLogin != null) return;
+    setState(() => _switchingLogin = login);
+    try {
+      final error = await state.switchGithubAccount(login);
+      if (!mounted) return;
+      showBanner(
+        context,
+        error ?? tr('已切换到 @$login', 'Switched to @$login'),
+        error: error != null,
+      );
+    } finally {
+      if (mounted) setState(() => _switchingLogin = null);
+    }
+  }
+
+  Future<void> _removeAccount(String login) async {
+    final confirmed = await showConfirmDialog(
+      context,
+      title: tr('移除账号 @$login？', 'Remove account @$login?'),
+      body: tr(
+        '只删除本机保存的该账号登录凭据，不影响 GitHub 账号本身；本地收藏保留。',
+        'Only deletes the saved credential on this device; the GitHub account itself is unaffected and local favorites are kept.',
+      ),
+      confirmLabel: tr('移除', 'Remove'),
+      destructive: true,
+    );
+    if (confirmed != true || !mounted) return;
+    final ok = await state.removeGithubAccount(login);
+    if (!mounted) return;
+    showBanner(
+      context,
+      ok
+          ? tr('已移除 @$login', 'Removed @$login')
+          : tr(
+              '已移除 @$login，但凭据删除失败',
+              'Removed @$login, but credential deletion failed',
+            ),
+      error: !ok,
+    );
   }
 
   @override
@@ -1208,6 +1409,112 @@ class _ProfilePageState extends State<ProfilePage> {
               ),
               SliverToBoxAdapter(
                 child: SectionTitle(
+                  title: tr('账号管理', 'Accounts'),
+                  subtitle: tr(
+                    '共 ${state.githubAccounts.length} 个已保存账号，点按切换',
+                    '${state.githubAccounts.length} saved account(s); tap to switch',
+                  ),
+                ),
+              ),
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 4),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      for (final account in state.githubAccounts) ...[
+                        Card(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 10,
+                          ),
+                          onPressed:
+                              account.login.toLowerCase() ==
+                                      user.login.toLowerCase() ||
+                                  _switchingLogin != null
+                              ? null
+                              : () => _switchAccount(account.login),
+                          child: Row(
+                            children: [
+                              Avatar(
+                                url: account.avatarUrl,
+                                cacheable: true,
+                                size: 44,
+                                radius: 14,
+                                fallbackGlyph: AppGlyphs.person,
+                              ),
+                              const SizedBox(width: 12),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      account.name.isEmpty
+                                          ? account.login
+                                          : account.name,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: AppTextStyle.headline.of(context),
+                                    ),
+                                    Text(
+                                      account.login.toLowerCase() ==
+                                              user.login.toLowerCase()
+                                          ? tr(
+                                              '@${account.login} · 当前账号',
+                                              '@${account.login} · Current',
+                                            )
+                                          : '@${account.login}',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: AppTextStyle.footnote
+                                          .of(context)
+                                          .copyWith(
+                                            color: scheme.onSurfaceVariant,
+                                          ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              if (_switchingLogin == account.login)
+                                const ActivityIndicator()
+                              else if (account.login.toLowerCase() !=
+                                  user.login.toLowerCase())
+                                TextButton(
+                                  onPressed: () =>
+                                      _removeAccount(account.login),
+                                  child: Text(tr('移除', 'Remove')),
+                                ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                      ],
+                      AppTonalButton(
+                        label: tr('添加账号', 'Add account'),
+                        onPressed: () => showGithubLogin(context, state),
+                      ),
+                      const SizedBox(height: 8),
+                      AppTonalButton(
+                        label: _loggingOut
+                            ? tr('退出中…', 'Exiting…')
+                            : tr('退出当前账号', 'Sign out of current account'),
+                        onPressed: _loggingOut ? null : _logout,
+                      ),
+                      if (state.githubAccounts.length > 1) ...[
+                        const SizedBox(height: 8),
+                        AppTonalButton(
+                          label: _loggingOut
+                              ? tr('退出中…', 'Exiting…')
+                              : tr('退出全部账号', 'Sign out of all accounts'),
+                          onPressed: _loggingOut ? null : _logoutAll,
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              ),
+              SliverToBoxAdapter(
+                child: SectionTitle(
                   title: tr('我的星标/收藏', 'My stars/favorites'),
                   subtitle: items.isEmpty
                       ? tr(
@@ -1267,33 +1574,6 @@ class _ProfilePageState extends State<ProfilePage> {
                     );
                   },
                 ),
-              SliverToBoxAdapter(
-                child: Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 20, 16, 0),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      AppTonalButton(
-                        label: _loggingOut
-                            ? tr('退出中…', 'Exiting…')
-                            : tr('退出登录', 'Sign out'),
-                        onPressed: _loggingOut ? null : _logout,
-                      ),
-                      const SizedBox(height: 8),
-                      Text(
-                        tr(
-                          '退出后收藏回到本地收藏，内容不会删除',
-                          'After exiting, the collection returns to the local collection and the content will not be deleted.',
-                        ),
-                        textAlign: TextAlign.center,
-                        style: AppTextStyle.footnote
-                            .of(context)
-                            .copyWith(color: scheme.onSurfaceVariant),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
             ],
           ),
         );

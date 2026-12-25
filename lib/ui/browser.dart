@@ -32,9 +32,13 @@ Future<void> openWeb(
   bool forceBuiltIn = false,
 }) {
   if (url.trim().isEmpty) return Future.value();
-  // 全部加速档：GitHub 网页（含登录/授权）走加速线路；
+  // 全部加速档：GitHub 普通网页走加速线路；登录/授权/账号
+  // 设置等凭据页永远直连官方不改写（webUrl 内拦截）；
+  // 入口本身就是镜像域名下的凭据路径时同样改回官方直连；
   // 安全档/关闭直连，Cookie 不串到线路域名。
-  url = Accelerator.instance.webUrl(url.trim());
+  url =
+      Accelerator.instance.credentialDirectUrl(url.trim()) ??
+      Accelerator.instance.webUrl(url.trim());
   final scheme = Uri.tryParse(url.trim())?.scheme.toLowerCase() ?? '';
   if (scheme != 'http' && scheme != 'https') {
     // 非网页链接不塞进 WebView 假装打开，也不外跳未知 scheme。
@@ -171,6 +175,18 @@ class _BrowserPageState extends State<BrowserPage> {
           final t = '${args['title'] ?? ''}';
           final canBack = args['canBack'] == true;
           final canForward = args['canForward'] == true;
+          // 页内相对跳转到镜像域名凭据路径（/login 等）：
+          // Dart 侧兜底改回官方直连并停掉镜像页加载，密码/
+          // 二次验证码不经线路。原生层预拦截（mirrorSpecs）
+          // 尚未实现，此为页面事件到达后的第二道拦截。
+          final credentialDirect = Accelerator.instance.credentialDirectUrl(
+            url,
+          );
+          if (credentialDirect != null && credentialDirect != url) {
+            _fire('stop');
+            _fire('load', credentialDirect);
+            break;
+          }
           // 无变化不重建整页。
           if (url == _url &&
               (t.isEmpty || t == _title) &&
@@ -370,7 +386,8 @@ class _BrowserPageState extends State<BrowserPage> {
       );
       return;
     }
-    _fire('load', url);
+    // 手输镜像域名凭据路径改回官方直连；普通网址原样加载。
+    _fire('load', Accelerator.instance.credentialDirectUrl(url) ?? url);
   }
 
   /// 执行自有 JS 并解码返回值（原生 evalJs 回 JSON 编码字符串，
@@ -1689,7 +1706,18 @@ class _BrowserPageState extends State<BrowserPage> {
                   Positioned.fill(
                     child: UiKitView(
                       viewType: 'com.lhjyxy99.gitapps/webview',
-                      creationParams: {'url': widget.url},
+                      creationParams: {
+                        'url': widget.url,
+                        // 已知加速镜像域名+前缀：供原生层拦截
+                        // 页内跳转到凭据路径并改回官方直连
+                        // （原生未消费前 Dart 侧 page 事件兜底，
+                        // 见上方 credentialDirectUrl 拦截）。
+                        'mirrorSpecs': [
+                          for (final spec
+                              in Accelerator.instance.webMirrorSpecs())
+                            spec.encoded,
+                        ],
+                      },
                       creationParamsCodec: const StandardMessageCodec(),
                       onPlatformViewCreated: _onCreated,
                     ),

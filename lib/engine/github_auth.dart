@@ -3,9 +3,17 @@
 ///
 /// 安全口径（定版）：Token 只存本机安全存储（iOS Keychain，
 /// 见 platform secureStore），绝不转发给 api.github-store.org。
-/// 安全档/加速关：登录与 Token 只直连 github.com/api.github.com；
-/// 全部加速档（用户风险确认后）：可走加速线路，逐条尝试、
-/// 失败回退直连，Token 只发给探活通过的那一条线路。
+/// 安全档/加速关：申请码/轮询/Token 只直连 github.com/
+/// api.github.com。全部加速档（用户风险确认后）：申请码走
+/// 加速线路与直连/备用解析竞速，胜出通道写入会话；轮询
+/// 单通道粘性——每轮只发胜出通道，网络失败才按 interval
+/// 串行轮换下一通道（直连/备用解析），全局单在途。此时
+/// device_code 与换到的 Token 会经胜出线路运营方，披露
+/// 文案须明示（见 [GithubAuth.scopeDescription]）；Token
+/// 只发给胜出/探活通过的那一条线路，且配置变化后缓存
+/// 线路立即复核失效（P1-3）。
+/// 授权页（verification_uri，输密码/2FA）任何档位永远直连
+/// 官方地址，绝不改写到加速线路（找茬 P1-2）。
 /// 最小 scope：public_repo（公开仓库星标所需，不申请 repo 全权限；
 /// 私有仓库星标不在此权限内，UI 文案须如实说明）。
 library;
@@ -15,6 +23,8 @@ import 'l10n.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+
+import 'package:flutter/foundation.dart' show visibleForTesting;
 
 import 'accelerator.dart';
 import 'models.dart';
@@ -124,6 +134,8 @@ class DeviceFlowSession {
     required this.expiresIn,
     required this.interval,
     this.generation = 0,
+    this.pollChannel = deviceFlowChannelDirect,
+    this.pollRoute,
   });
   final String deviceCode;
   final String userCode;
@@ -134,6 +146,177 @@ class DeviceFlowSession {
   /// 申请登录码时的登录代次：申请途中被取消（关 sheet/退出登录）
   /// 后代次已变，pollToken 据此立即中止，不把已取消的登录续上。
   final int generation;
+
+  /// 申请码竞速胜出的通道（粘性轮询起点）：轮询每轮只发
+  /// 这一个通道，网络失败才按 interval 串行轮换下一通道，
+  /// 不再每轮多通道并行竞速把 device_code 撒给多家。
+  final String pollChannel;
+
+  /// 胜出通道是加速线路时的那一条线路（其余通道为 null）。
+  /// 轮询发送前仍按当前配置复核，配置已不允许时弃用该
+  /// 通道、只走直连/备用解析（P1-3）。
+  final AccelRoute? pollRoute;
+}
+
+/// 登录通道标识：加速线路 / 系统解析直连 / 备用解析直连。
+const deviceFlowChannelRoute = 'route';
+const deviceFlowChannelDirect = 'direct';
+const deviceFlowChannelDoh = 'doh';
+
+/// 轮询通道轮换顺序（纯逻辑可单测）：胜出通道在前粘性
+/// 使用，网络失败按此顺序串行轮换、循环往复。胜出不是
+/// 加速线路时顺序里绝不出现线路——device_code 不发给
+/// 没赢下申请码的线路运营方；胜出是线路时后备只有两种
+/// 直连，不再轮换到其它线路。
+List<String> deviceFlowPollChannelOrder(String winner) => switch (winner) {
+  deviceFlowChannelRoute => const [
+    deviceFlowChannelRoute,
+    deviceFlowChannelDirect,
+    deviceFlowChannelDoh,
+  ],
+  deviceFlowChannelDoh => const [deviceFlowChannelDoh, deviceFlowChannelDirect],
+  _ => const [deviceFlowChannelDirect, deviceFlowChannelDoh],
+};
+
+/// 当前通道网络失败后的下一通道（在轮换顺序内循环）。
+String nextDeviceFlowPollChannel(List<String> order, String current) {
+  if (order.isEmpty) return deviceFlowChannelDirect;
+  final i = order.indexOf(current);
+  return order[(i + 1) % order.length];
+}
+
+/// slow_down 的新间隔（纯逻辑可单测）：优先读应答里的
+/// interval（GitHub 明确要求的新轮询间隔），缺失/非法时
+/// 才在当前间隔上加 5 秒；结果夹在 1..60 秒。
+int deviceFlowSlowDownInterval({
+  required int current,
+  required Object? responseInterval,
+}) {
+  final parsed = responseInterval is num
+      ? responseInterval.toInt()
+      : int.tryParse('${responseInterval ?? ''}'.trim()) ?? 0;
+  final next = parsed > 0 ? parsed : current + 5;
+  return next.clamp(1, 60);
+}
+
+/// 网络失败退避间隔（纯逻辑可单测，找茬 P1-9）：失败上限
+/// 不再按次数放弃，轮询跟随 device code 过期时间
+/// （expires_in）持续到过期才停；退避先让每个通道在基线
+/// 间隔各试一轮（换通道可能就通），整轮全失败后间隔逐轮
+/// 翻倍、上限 60 秒，弱网不刷请求也不早放弃。拿到真应答
+/// 后调用方清零失败计数、间隔回基线。
+int deviceFlowFailureBackoffInterval({
+  required int baseInterval,
+  required int consecutiveFailures,
+  required int channelCount,
+}) {
+  final base = baseInterval.clamp(1, 60);
+  if (consecutiveFailures <= 0) return base;
+  final channels = channelCount < 1 ? 1 : channelCount;
+  final rounds = (consecutiveFailures - 1) ~/ channels;
+  var interval = base;
+  for (var i = 0; i < rounds && interval < 60; i++) {
+    interval *= 2;
+  }
+  return interval.clamp(base, 60);
+}
+
+/// 本轮等待时长（纯逻辑可单测）：间隔与登录码剩余有效期
+/// 取小，等待不越过过期时刻；已过期返回零，调用方据此
+/// 报过期而不是再发一轮注定过期的请求。
+Duration deviceFlowPollWait({
+  required int intervalSeconds,
+  required DateTime now,
+  required DateTime deadline,
+}) {
+  final remain = deadline.difference(now);
+  if (remain <= Duration.zero) return Duration.zero;
+  final interval = Duration(seconds: intervalSeconds.clamp(1, 60));
+  return interval < remain ? interval : remain;
+}
+
+/// 同号添加检测（纯逻辑可单测）：login 大小写不敏感地
+/// 已在已保存账号索引里即为已存在，添加不算新增。
+bool githubAccountAlreadyExists(List<GithubUser> accounts, String login) =>
+    login.trim().isNotEmpty &&
+    accounts.any((u) => u.login.toLowerCase() == login.trim().toLowerCase());
+
+/// 多账号安全存储键：现成多账号模式（openidconnect 的
+/// tenantId 分键 / secure_token_storage 的 keyPrefix /
+/// zero_auth 每账号一个 manager）都是「账号索引（非密钥）
+/// + 每账号独立安全存储键 + 当前账号指针」。GitApps 已有
+/// iOS Keychain 安全存储，按同一模式落地不引新库：
+/// Token 按 login 分键，索引只存公开资料，退出/移除只删
+/// 该账号的键，不影响其它账号。login 只允许 GitHub 合法
+/// 字符（字母/数字/连字符），其余字符替换防键注入。
+String githubTokenStorageKey(String login) {
+  final safe = login.trim().toLowerCase().replaceAll(
+    RegExp(r'[^a-z0-9-]'),
+    '-',
+  );
+  return 'github_token_$safe';
+}
+
+/// 解析多账号索引（github_accounts.json，非密钥）：
+/// {active: login, accounts: [GithubUser.toJson...]}，
+/// 按最近使用排序（当前账号在前）。坏数据/重复 login
+/// 去重丢弃，active 不在列表时回落首个账号。
+({String active, List<GithubUser> accounts}) parseGithubAccounts(
+  Map<String, dynamic> j,
+) {
+  final accounts = <GithubUser>[];
+  final seen = <String>{};
+  final raw = j['accounts'];
+  if (raw is List) {
+    for (final e in raw) {
+      final map = safeMap(e);
+      if (map == null) continue;
+      final user = GithubUser.fromJson(map);
+      if (user.login.isEmpty) continue;
+      if (!seen.add(user.login.toLowerCase())) continue;
+      accounts.add(user);
+    }
+  }
+  var active = safeStr(j['active']);
+  if (!accounts.any((u) => u.login.toLowerCase() == active.toLowerCase())) {
+    active = accounts.isEmpty ? '' : accounts.first.login;
+  } else {
+    // active 大小写归一到账号自身 login。
+    active = accounts
+        .firstWhere((u) => u.login.toLowerCase() == active.toLowerCase())
+        .login;
+  }
+  return (active: active, accounts: accounts);
+}
+
+/// 账号 upsert 并置顶（最近使用在前）：同 login 更新资料
+/// 不重复添加，其它账号顺序保留。
+List<GithubUser> upsertGithubAccount(
+  List<GithubUser> accounts,
+  GithubUser user,
+) => [
+  user,
+  for (final u in accounts)
+    if (u.login.toLowerCase() != user.login.toLowerCase()) u,
+];
+
+/// 登录 POST 应答是否真有效（竞速胜出判据，纯逻辑可单测）：
+/// 申请码须同时含 device_code+user_code；轮询须含
+/// access_token 或已知 OAuth error 枚举。代理回的通用
+/// JSON error / 403 页面不算赢，继续其它通道——旧逻辑
+/// 任何 error 都算有效，代理一回 error 就终止直连兜底。
+bool isValidDeviceFlowResponse(Map<String, dynamic> j, {required bool start}) {
+  if (start) {
+    return safeStr(j['device_code']).isNotEmpty &&
+        safeStr(j['user_code']).isNotEmpty;
+  }
+  if (safeStr(j['access_token']).isNotEmpty) return true;
+  return const {
+    'authorization_pending',
+    'slow_down',
+    'expired_token',
+    'access_denied',
+  }.contains(safeStr(j['error']));
 }
 
 /// 解析 DoH JSON 应答里的 A 记录（纯逻辑可单测）。
@@ -158,7 +341,11 @@ List<String> parseDohAnswers(Object? decoded) {
 }
 
 class GithubAuth {
-  GithubAuth._();
+  GithubAuth._() {
+    // 配置变化即复核缓存胜出线路（找茬 P1-3）：切安全档/
+    // 关加速/禁用线路后缓存立即失效，不等下一次轮询。
+    Accelerator.instance.addConfigListener(_invalidateStaleAuthRoutes);
+  }
   static final GithubAuth instance = GithubAuth._();
 
   /// OAuth App「GitApps」Client ID（Device Flow 已启用，公开标识非密钥）。
@@ -175,12 +362,12 @@ class GithubAuth {
       ) +
       (Accelerator.instance.fullMode
           ? tr(
-              '当前为全部加速档：申请登录码直接走加速器线路竞速，轮询与 Token 走胜出的那一条线路，线路运营方理论上可见；加速全失败才直连兜底。',
-              'Full acceleration is on: sign-in codes go straight through accelerator routes, polling and token use the winning route whose operator could see them; direct access is only a fallback.',
+              '当前为全部加速档：申请登录码由加速线路与直连/备用解析同时竞速，谁先真通谁赢；轮询只走胜出的单通道，网络失败才按间隔轮换到直连/备用解析，登录码与换到的 Token 会经胜出线路运营方，运营方理论上可见。授权页（输密码与二次验证码）永远直连 GitHub 官方地址，不经任何线路。切到安全档后申请码、轮询与 Token 全部直连。',
+              'Full acceleration is on: sign-in codes race accelerator routes against direct/backup-resolution access; polling uses only the winning channel and rotates to direct/backup-resolution access after network failures, so the device code and the token it returns pass through that route operator, who could theoretically see them. The authorization page (password and two-factor code) always opens the official GitHub address directly, never via a route. Switch to Safe mode for fully direct sign-in code, polling and token.',
             )
           : tr(
-              'Token 只存本机加密存储，只直连 GitHub，不转发任何服务器。',
-              'Token is only stored in local encrypted storage and is only directly connected to GitHub without forwarding to any server.',
+              '当前为安全档（或加速已关）：申请登录码、轮询、授权页与 Token 全部直连 GitHub，不经任何加速线路；Token 只存本机加密存储，不转发任何服务器。',
+              'Safe mode (or acceleration off): sign-in code, polling, authorization page and token all go directly to GitHub, never via a route; the token is kept only in local encrypted storage and is not forwarded to any server.',
             ));
 
   final HttpClient _client = HttpClient()
@@ -197,18 +384,86 @@ class GithubAuth {
 
   /// 取消正在进行的登录轮询（页面退出/点取消时 UI 调此方法，
   /// 或继续用 pollToken 的 cancelled 回调，二者任一生效）。
+  /// 在途登录 POST 的独立客户端：取消/竞速结束时 force close，
+  /// 真中断挂住的请求，不让输家继续占连接或迟到改通道状态。
+  final Set<HttpClient> _activeLoginClients = {};
+
   void cancelPolling() {
     _pollGeneration++;
     _cancelGeneration++;
+    for (final client in _activeLoginClients.toList()) {
+      client.close(force: true);
+    }
+    _activeLoginClients.clear();
   }
+
+  HttpClient _loginClient() {
+    final client = HttpClient()
+      ..connectionTimeout = const Duration(seconds: 6)
+      ..userAgent = 'GitApps (iOS)';
+    _activeLoginClients.add(client);
+    return client;
+  }
+
+  void _closeLoginClient(HttpClient client) {
+    _activeLoginClients.remove(client);
+    client.close(force: true);
+  }
+
+  /// 授权页地址：永远直连官方地址（找茬 P1-2）。授权页要输
+  /// 密码与二次验证码，改写到加速线路等于把凭据交给线路
+  /// 运营方，任何档位都不改写；verificationUri 已在申请时
+  /// 校验为 https://github.com，异常回退官方地址。内置
+  /// 浏览器入口另有 webUrl 凭据页拦截，双层防改写。
+  String verificationUrl(DeviceFlowSession session) => session.verificationUri;
 
   bool get isPolling => _polling;
 
   /// 全部加速档下成功走通的登录线路（轮询复用同一条，
-  /// 不把 device_code 逐条撒给多家线路）。
+  /// 不把 device_code 逐条撒给多家线路）。复用前必须按
+  /// 当前配置复核（见 [_validatedAuthRouteUsed]），配置
+  /// 变化时监听即时失效（见 [_invalidateStaleAuthRoutes]）。
   AccelRoute? _authRouteUsed;
   AccelRoute? _authApiRoute;
   bool _authApiProbed = false;
+
+  /// 配置变化时复核两份缓存线路：仍被当前配置允许才保留
+  /// （并刷新为当前模板/密钥），否则立即弃用；切出全部
+  /// 加速档时连探活标记一并清，重新开启后重新探活。
+  void _invalidateStaleAuthRoutes() {
+    final used = _authRouteUsed;
+    if (used != null) {
+      _authRouteUsed = Accelerator.instance.revalidateAuthRoute(used);
+    }
+    final api = _authApiRoute;
+    if (api != null) {
+      _authApiRoute = Accelerator.instance.revalidateAuthRoute(api);
+      if (_authApiRoute == null) _authApiProbed = false;
+    }
+    if (!Accelerator.instance.fullMode) {
+      _authRouteUsed = null;
+      _authApiRoute = null;
+      _authApiProbed = false;
+    }
+  }
+
+  /// 轮询/带 Token 请求复用缓存线路前的最后一道复核：
+  /// 配置已不允许（安全档/关加速/禁用/换地址）时弃用缓存
+  /// 返回 null，调用方走直连/备用解析，不把 device_code
+  /// 或 Token 发给已不被允许的第三方（找茬 P1-3）。
+  AccelRoute? _validatedAuthRouteUsed() {
+    final used = _authRouteUsed;
+    if (used == null) return null;
+    final fresh = Accelerator.instance.revalidateAuthRoute(used);
+    _authRouteUsed = fresh;
+    return fresh;
+  }
+
+  @visibleForTesting
+  AccelRoute? get debugAuthRouteUsed => _authRouteUsed;
+
+  @visibleForTesting
+  set debugAuthRouteUsed(AccelRoute? route) => _authRouteUsed = route;
 
   /// 上次走通的直连方式：normal=系统解析，doh=备用解析 IP 直连。
   /// 登录码申请与轮询/带 Token 请求共用，避免每步先等坏的那条。
@@ -235,39 +490,50 @@ class GithubAuth {
       'https://dns.google/resolve?name=$host&type=A',
       'https://cloudflare-dns.com/dns-query?name=$host&type=A',
     ];
-    final completer = Completer<List<String>>();
+    // 合并多家答案（国内两家优先排序）：先到先得会错过
+    // 更可达的那组 IP；总上限 3.5 秒，拿到国内答案后
+    // 不等国外两家拖满。
+    final byIndex = <int, List<String>>{};
+    final completer = Completer<void>();
     var pending = endpoints.length;
-    for (final url in endpoints) {
+    for (var i = 0; i < endpoints.length; i++) {
+      final index = i;
       () async {
         final client = HttpClient()
-          ..connectionTimeout = const Duration(seconds: 4);
+          ..connectionTimeout = const Duration(seconds: 3);
         client.findProxy = (_) => 'DIRECT';
         try {
           final req = await client
-              .getUrl(Uri.parse(url))
-              .timeout(const Duration(seconds: 4));
+              .getUrl(Uri.parse(endpoints[index]))
+              .timeout(const Duration(seconds: 3));
           req.headers.set(HttpHeaders.acceptHeader, 'application/dns-json');
-          final resp = await req.close().timeout(const Duration(seconds: 4));
+          final resp = await req.close().timeout(const Duration(seconds: 3));
           final text = await resp
               .transform(utf8.decoder)
               .join()
-              .timeout(const Duration(seconds: 4));
+              .timeout(const Duration(seconds: 3));
           final ips = parseDohAnswers(jsonDecode(text));
-          if (ips.isNotEmpty && !completer.isCompleted) {
-            completer.complete(ips);
-            return;
-          }
+          if (ips.isNotEmpty) byIndex[index] = ips;
         } catch (_) {}
         client.close(force: true);
-        if (!completer.isCompleted && --pending == 0) {
-          completer.complete(const []);
+        pending--;
+        final domesticDone = byIndex.containsKey(0) || byIndex.containsKey(1);
+        if (!completer.isCompleted &&
+            (pending == 0 || (domesticDone && pending <= 2))) {
+          completer.complete();
         }
       }();
     }
-    final ips = await completer.future.timeout(
-      const Duration(seconds: 5),
-      onTimeout: () => const <String>[],
+    await completer.future.timeout(
+      const Duration(milliseconds: 3500),
+      onTimeout: () {},
     );
+    final ips = <String>[];
+    for (var i = 0; i < endpoints.length; i++) {
+      for (final ip in byIndex[i] ?? const <String>[]) {
+        if (!ips.contains(ip)) ips.add(ip);
+      }
+    }
     if (ips.isNotEmpty) {
       _dohCache[host] = (
         ips: ips,
@@ -280,12 +546,12 @@ class GithubAuth {
   /// 按 DoH 解析出的 IP 直连的客户端：连接工厂轮换 IP，
   /// SecureSocket.secure(host: 域名) 保证 SNI 与证书校验
   /// 仍针对 github.com / api.github.com，不降级不跳过校验。
-  HttpClient _dohClient(List<String> ips) {
+  HttpClient _dohClient(List<String> ips, {int startIndex = 0}) {
     final client = HttpClient()
       ..connectionTimeout = const Duration(seconds: 8)
       ..userAgent = 'GitApps (iOS)';
     client.findProxy = (_) => 'DIRECT';
-    var idx = 0;
+    var idx = startIndex;
     client.connectionFactory = (uri, proxyHost, proxyPort) async {
       final ip = ips[idx++ % ips.length];
       final task = await Socket.startConnect(
@@ -300,13 +566,16 @@ class GithubAuth {
     return client;
   }
 
-  /// 备用解析直连 POST：先 DoH 解析目标域名，再 IP 直连。
+  /// 备用解析直连 POST：先 DoH 解析目标域名，再按 IP
+  /// 逐个直连（首个 IP 被过滤时试下一个，不整条判死），
+  /// 总时限内分摊。客户端登记到在途集，取消可真中断。
   Future<Map<String, dynamic>> _postFormDoh(
     String url,
     Map<String, String> form, {
-    Duration timeout = const Duration(seconds: 12),
+    Duration timeout = const Duration(seconds: 10),
   }) async {
     final host = Uri.parse(url).host;
+    final deadline = DateTime.now().add(timeout);
     final ips = await _resolveDoh(host);
     if (ips.isEmpty) {
       throw GithubAuthException(
@@ -314,169 +583,249 @@ class GithubAuth {
         isNetwork: true,
       );
     }
-    final client = _dohClient(ips);
-    try {
-      return await _postFormOnce(url, form, timeout: timeout, client: client);
-    } finally {
-      client.close(force: true);
+    Object? lastError;
+    final tries = ips.length > 3 ? 3 : ips.length;
+    for (var i = 0; i < tries; i++) {
+      final remain = deadline.difference(DateTime.now());
+      if (remain <= const Duration(milliseconds: 800)) break;
+      final client = _dohClient(ips, startIndex: i);
+      _activeLoginClients.add(client);
+      try {
+        return await _postFormOnce(url, form, timeout: remain, client: client);
+      } catch (e) {
+        lastError = e;
+      } finally {
+        _closeLoginClient(client);
+      }
     }
+    throw lastError ??
+        GithubAuthException(
+          tr('备用解析直连失败', 'Backup-resolution direct failed'),
+          isNetwork: true,
+        );
   }
 
-  /// 申请登录码（raceSafe=true）：全部加速档直接走加速器
-  /// 线路并行竞速，谁先真通谁赢，全失败才直连兜底；
-  /// 安全档/加速关只直连+备用解析直连。
-  /// 轮询换 Token（raceSafe=false）带 device_code，不竞速、
-  /// 不撒给多家线路：只走申请时胜出的通道，失败再试另一种
-  /// 直连方式（同为直连 GitHub，不经第三方）。
-  Future<Map<String, dynamic>> _postForm(
+  /// 申请码通道竞速（lhj 2026-12-25 大陆无外部加速
+  /// 登录无响应修复）：加速线路与直连/备用解析**同时出发**
+  /// 竞速，不再让已知不擅长登录 POST 的下载代理独占
+  /// 10 秒、直连排队等满；严格胜出判据见
+  /// [isValidDeviceFlowResponse]，代理 JSON error 不算赢；
+  /// 每 attempt 独立客户端+总时限，胜出/超时/取消即
+  /// force close 输家，迟到结果不改通道状态。胜出通道
+  /// 随结果返回并写入会话，轮询粘性只走它（见
+  /// [_postFormSingle]），不再每轮多通道竞速。
+  /// 全部加速档至多 6 条加速线路 + 直连 + 备用解析同场；
+  /// 安全档/关/手动直连只直连+备用解析竞速，恒直连。
+  Future<({Map<String, dynamic> json, String channel, AccelRoute? route})>
+  _postFormStartRace(
     String url,
     Map<String, String> form, {
-    bool raceSafe = false,
+    void Function(String stage)? onStage,
   }) async {
-    bool valid(Map<String, dynamic> j) =>
-        safeStr(j['device_code']).isNotEmpty ||
-        safeStr(j['access_token']).isNotEmpty ||
-        safeStr(j['error']).isNotEmpty;
-    if (!raceSafe) {
-      final attempts = <(String, Future<Map<String, dynamic>> Function())>[];
-      final route = _authRouteUsed;
-      if (route != null) {
-        attempts.add((
-          'route',
-          () => _postFormOnce(
+    final attempts =
+        <
+          (
+            String,
+            String,
+            AccelRoute?,
+            Future<Map<String, dynamic>> Function(),
+            void Function(),
+          )
+        >[];
+    void addRoute(AccelRoute route) {
+      attempts.add((
+        route.name,
+        deviceFlowChannelRoute,
+        route,
+        () {
+          final client = _loginClient();
+          return _postFormOnce(
             route.apply(url),
             form,
             serviceKey: route.serviceKey,
-            timeout: const Duration(seconds: 10),
-          ),
-        ));
-      }
-      final directModes = _lastDirectMode == 'doh'
-          ? const ['doh', 'normal']
-          : const ['normal', 'doh'];
-      for (final mode in directModes) {
-        attempts.add((
-          mode,
-          () => mode == 'doh'
-              ? _postFormDoh(url, form, timeout: const Duration(seconds: 10))
-              : _postFormOnce(url, form, timeout: const Duration(seconds: 10)),
-        ));
-      }
-      Object? lastError;
-      for (final (mode, run) in attempts) {
-        try {
-          final j = await run();
-          if (valid(j)) {
-            if (mode != 'route') _lastDirectMode = mode;
-            return j;
-          }
-          lastError = GithubAuthException(
-            tr('GitHub 返回异常', 'GitHub returns exception'),
-            isNetwork: true,
-          );
-        } catch (e) {
-          lastError = e;
-          if (mode == 'route') _authRouteUsed = null;
-        }
-      }
-      throw lastError ??
-          GithubAuthException(
-            tr(
-              '网络连接失败，请检查网络后重试',
-              'Network connection failed, please try again',
-            ),
-            isNetwork: true,
-          );
-    }
-    // 申请登录码（lhj 定版：干脆直接走加速器路线）：
-    // 全部加速档先让加速线路并行竞速（表单只有公开 client_id），
-    // 谁先真返回登录码谁赢，轮询复用胜出线路；加速全失败/
-    // 超时才直连+备用解析直连兜底。安全档/加速关只直连。
-    Future<Map<String, dynamic>> race(
-      List<(String, Future<Map<String, dynamic>>, void Function())> attempts,
-      Duration overall,
-      List<String> failed,
-    ) {
-      final completer = Completer<Map<String, dynamic>>();
-      var pending = attempts.length;
-      if (pending == 0) {
-        return Future.error(_loginNetworkError(failed));
-      }
-      for (final (label, f, onWin) in attempts) {
-        f
-            .then((j) {
-              if (completer.isCompleted) return;
-              if (valid(j)) {
-                onWin();
-                completer.complete(j);
-              } else {
-                failed.add(label);
-                if (--pending == 0) {
-                  completer.completeError(_loginNetworkError(failed));
-                }
-              }
-            })
-            .catchError((Object e) {
-              failed.add(label);
-              if (!completer.isCompleted && --pending == 0) {
-                completer.completeError(_loginNetworkError(failed));
-              }
-            });
-      }
-      return completer.future.timeout(
-        overall,
-        onTimeout: () => throw _loginNetworkError(failed),
-      );
+            timeout: const Duration(seconds: 8),
+            client: client,
+          ).whenComplete(() => _closeLoginClient(client));
+        },
+        () => _authRouteUsed = route,
+      ));
     }
 
-    final failed = <String>[];
-    final routes = Accelerator.instance.authAttemptRoutes();
-    if (routes.isNotEmpty) {
-      try {
-        return await race(
-          [
-            for (final route in routes)
-              (
-                route.name,
-                _postFormOnce(
-                  route.apply(url),
-                  form,
-                  serviceKey: route.serviceKey,
-                  timeout: const Duration(seconds: 8),
-                ),
-                () => _authRouteUsed = route,
-              ),
-          ],
-          const Duration(seconds: 10),
-          failed,
-        );
-      } catch (_) {
-        // 加速线路全失败：落到直连兜底，不直接报死。
-        _authRouteUsed = null;
+    // 手动指定直连时尊重设置，只走直连+备用解析。
+    final manualDirect = Accelerator.instance.config.manualRouteId == 'direct';
+    if (!manualDirect) {
+      for (final route in Accelerator.instance.authAttemptRoutes().take(6)) {
+        addRoute(route);
       }
     }
-    return race(
-      [
-        (
-          tr('直连', 'direct'),
-          _postFormOnce(url, form, timeout: const Duration(seconds: 12)),
-          () {
-            _authRouteUsed = null;
-            _lastDirectMode = 'normal';
-          },
-        ),
-        (
-          tr('备用解析直连', 'backup-resolution direct'),
-          _postFormDoh(url, form, timeout: const Duration(seconds: 12)),
-          () {
-            _authRouteUsed = null;
-            _lastDirectMode = 'doh';
-          },
-        ),
-      ],
-      const Duration(seconds: 14),
-      failed,
+    attempts.add((
+      tr('直连', 'direct'),
+      deviceFlowChannelDirect,
+      null,
+      () {
+        final client = _loginClient();
+        return _postFormOnce(
+          url,
+          form,
+          timeout: const Duration(seconds: 10),
+          client: client,
+        ).whenComplete(() => _closeLoginClient(client));
+      },
+      () {
+        _authRouteUsed = null;
+        _lastDirectMode = 'normal';
+      },
+    ));
+    attempts.add((
+      tr('备用解析直连', 'backup-resolution direct'),
+      deviceFlowChannelDoh,
+      null,
+      () => _postFormDoh(url, form, timeout: const Duration(seconds: 10)),
+      () {
+        _authRouteUsed = null;
+        _lastDirectMode = 'doh';
+      },
+    ));
+    onStage?.call(
+      tr(
+        '正在申请登录码（加速线路与直连同时尝试）…',
+        'Requesting sign-in code (routes and direct at once)…',
+      ),
     );
+    final failed = <String>[];
+    final completer =
+        Completer<
+          ({Map<String, dynamic> json, String channel, AccelRoute? route})
+        >();
+    var pending = attempts.length;
+    var settled = false;
+    for (final (label, channel, route, run, onWin) in attempts) {
+      run()
+          .then((j) {
+            if (settled) return;
+            if (isValidDeviceFlowResponse(j, start: true)) {
+              settled = true;
+              onWin();
+              if (!completer.isCompleted) {
+                completer.complete((json: j, channel: channel, route: route));
+              }
+            } else {
+              failed.add(label);
+              if (--pending == 0 && !settled) {
+                settled = true;
+                completer.completeError(_loginNetworkError(failed));
+              }
+            }
+          })
+          .catchError((Object e) {
+            if (settled) return;
+            failed.add(label);
+            if (--pending == 0 && !settled) {
+              settled = true;
+              completer.completeError(_loginNetworkError(failed));
+            }
+          });
+    }
+    try {
+      return await completer.future.timeout(
+        const Duration(seconds: 12),
+        onTimeout: () {
+          settled = true;
+          throw _loginNetworkError([
+            ...failed,
+            tr('其余通道超时', 'other channels timed out'),
+          ]);
+        },
+      );
+    } finally {
+      // 胜出/超时后关掉仍在途的输家请求（独立客户端）。
+      for (final client in _activeLoginClients.toList()) {
+        _closeLoginClient(client);
+      }
+    }
+  }
+
+  /// 轮询单通道发送：每轮只发当前粘性通道一个请求，
+  /// 不并行竞速、不把 device_code 撒给多家。应答不是
+  /// 真有效轮询结果（代理 JSON error 等）按网络失败抛，
+  /// 调用方等 interval 后串行轮换下一通道。线路通道
+  /// 发送前按当前配置复核，配置已不允许时绝不发送
+  /// （P1-3），同样按网络失败轮换到直连。
+  Future<Map<String, dynamic>> _postFormSingle(
+    String channel,
+    AccelRoute? route,
+    String url,
+    Map<String, String> form,
+  ) async {
+    Map<String, dynamic> j;
+    if (channel == deviceFlowChannelRoute && route != null) {
+      final fresh = Accelerator.instance.revalidateAuthRoute(route);
+      if (fresh == null) {
+        if (_authRouteUsed?.id == route.id) _authRouteUsed = null;
+        throw GithubAuthException(
+          tr(
+            '胜出线路已被当前设置停用，改走直连',
+            'Winning route disabled by current settings; switching to direct',
+          ),
+          isNetwork: true,
+        );
+      }
+      final client = _loginClient();
+      try {
+        j = await _postFormOnce(
+          fresh.apply(url),
+          form,
+          serviceKey: fresh.serviceKey,
+          timeout: const Duration(seconds: 8),
+          client: client,
+        );
+      } finally {
+        _closeLoginClient(client);
+      }
+      if (!isValidDeviceFlowResponse(j, start: false)) {
+        throw _loginNetworkError([fresh.name]);
+      }
+      _authRouteUsed = fresh;
+      return j;
+    }
+    if (channel == deviceFlowChannelDoh) {
+      j = await _postFormDoh(url, form, timeout: const Duration(seconds: 10));
+      if (!isValidDeviceFlowResponse(j, start: false)) {
+        throw _loginNetworkError([tr('备用解析直连', 'backup-resolution direct')]);
+      }
+      _authRouteUsed = null;
+      _lastDirectMode = 'doh';
+      return j;
+    }
+    final client = _loginClient();
+    try {
+      j = await _postFormOnce(
+        url,
+        form,
+        timeout: const Duration(seconds: 10),
+        client: client,
+      );
+    } finally {
+      _closeLoginClient(client);
+    }
+    if (!isValidDeviceFlowResponse(j, start: false)) {
+      throw _loginNetworkError([tr('直连', 'direct')]);
+    }
+    _authRouteUsed = null;
+    _lastDirectMode = 'normal';
+    return j;
+  }
+
+  /// 轮询全局单在途串行链：新一轮登录取代旧轮询时，
+  /// 旧轮询在途请求未结束前新请求只排队不发送，任一
+  /// 时刻至多一个轮询 POST 在途；排队中的旧代次请求
+  /// 执行前复查代次，被取代的直接作废不发送。
+  Future<void> _pollChain = Future<void>.value();
+
+  Future<T> _serializedPoll<T>(Future<T> Function() op) {
+    final task = _pollChain.then((_) => op());
+    _pollChain = task.then((_) {}, onError: (_) {});
+    return task;
   }
 
   /// 登录网络失败如实带上哪几条通道失败，方便用户反馈定位，
@@ -499,12 +848,18 @@ class GithubAuth {
     Duration timeout = const Duration(seconds: 25),
     HttpClient? client,
   }) async {
+    // 总 deadline：建连/响应/读 body 共用一份时限，
+    // 不再每段各给一份完整 timeout 串行等满。
+    final deadline = DateTime.now().add(timeout);
+    Duration remain() {
+      final r = deadline.difference(DateTime.now());
+      return r <= Duration.zero ? const Duration(milliseconds: 1) : r;
+    }
+
     try {
-      // postUrl 本身（DNS/建连）也要计时：旧逻辑只给 close()
-      // 计时，建连挂住时请求像一直发不出去。
       final request = await (client ?? _client)
           .postUrl(Uri.parse(url))
-          .timeout(timeout);
+          .timeout(remain());
       // 登录 POST 不跟随重定向：下载代理会把 /login/* 301 到
       // 首页，跟过去只会拿到 HTML 假装在等；重定向即判该通道失败。
       request.followRedirects = false;
@@ -528,7 +883,7 @@ class GithubAuth {
       );
       request.contentLength = body.length;
       request.add(body);
-      final response = await request.close().timeout(timeout);
+      final response = await request.close().timeout(remain());
       if (response.statusCode >= 300 && response.statusCode < 400) {
         await response.drain<void>().timeout(
           const Duration(seconds: 2),
@@ -546,7 +901,19 @@ class GithubAuth {
       final text = await response
           .transform(utf8.decoder)
           .join()
-          .timeout(timeout);
+          .timeout(remain());
+      if (response.statusCode >= 400) {
+        // 代理 403/404/5xx 是通道失败，不是 GitHub 拒绝，
+        // 判网络错误让竞速/轮询切其它通道或退避重试。
+        throw GithubAuthException(
+          tr(
+            '通道返回 HTTP ${response.statusCode}',
+            'Channel returned HTTP ${response.statusCode}',
+          ),
+          statusCode: response.statusCode,
+          isNetwork: true,
+        );
+      }
       Object? decoded;
       try {
         decoded = jsonDecode(text);
@@ -557,6 +924,7 @@ class GithubAuth {
             'GitHub returns exception (HTTP ${response.statusCode})',
           ),
           statusCode: response.statusCode,
+          isNetwork: true,
         );
       }
       final map = safeMap(decoded);
@@ -567,6 +935,7 @@ class GithubAuth {
             'GitHub returns exception (HTTP ${response.statusCode})',
           ),
           statusCode: response.statusCode,
+          isNetwork: true,
         );
       }
       return map;
@@ -583,13 +952,18 @@ class GithubAuth {
     }
   }
 
-  /// 第一步：申请 device_code + user_code。
-  Future<DeviceFlowSession> startDeviceFlow() async {
+  /// 第一步：申请 device_code + user_code。竞速胜出通道
+  /// 写入会话，轮询粘性只走它。
+  Future<DeviceFlowSession> startDeviceFlow({
+    void Function(String stage)? onStage,
+  }) async {
     final generation = _cancelGeneration;
-    final j = await _postForm('https://github.com/login/device/code', {
-      'client_id': clientId,
-      'scope': scope,
-    }, raceSafe: true);
+    final result = await _postFormStartRace(
+      'https://github.com/login/device/code',
+      {'client_id': clientId, 'scope': scope},
+      onStage: onStage,
+    );
+    final j = result.json;
     final deviceCode = safeStr(j['device_code']);
     final userCode = safeStr(j['user_code']);
     if (deviceCode.isEmpty || userCode.isEmpty) {
@@ -610,6 +984,8 @@ class GithubAuth {
       interval: (safeInt(j['interval']) == 0 ? 5 : safeInt(j['interval']))
           .clamp(1, 60),
       generation: generation,
+      pollChannel: result.channel,
+      pollRoute: result.route,
     );
   }
 
@@ -624,14 +1000,21 @@ class GithubAuth {
     return 'https://github.com/login/device';
   }
 
-  /// 第二步：按 interval 轮询换 Token，直到授权/拒绝/过期。
-  /// [cancelled] 返回 true 或调用 [cancelPolling] 时中止；
-  /// 新一轮登录直接取代旧轮询（递增代次，旧轮询自行中止），
-  /// 不因旧轮询尚未退出而报「已有登录正在进行」卡死重登；
-  /// 网络异常不终止轮询，退避重试直到登录码过期。
+  /// 第二步：按 interval 单通道粘性轮询换 Token，直到
+  /// 授权/拒绝/过期。每轮只发当前通道一个请求（全局单
+  /// 在途串行链），网络失败等 interval 后串行轮换下一
+  /// 通道，拿到真应答的通道继续粘性使用；slow_down 读
+  /// 应答 interval 作为新间隔。[cancelled] 返回 true 或
+  /// 调用 [cancelPolling] 时中止；新一轮登录直接取代旧
+  /// 轮询（递增代次，旧轮询自行中止），不因旧轮询尚未
+  /// 退出而报「已有登录正在进行」卡死重登；网络异常不
+  /// 终止轮询、不按失败次数放弃（找茬 P1-9），退避轮换
+  /// 重试直到登录码过期（expires_in）才停，弱网下用户
+  /// 输完码回来不因 21 次失败看到登录已中止。
   Future<String> pollToken(
     DeviceFlowSession session, {
     required bool Function() cancelled,
+    void Function(String stage)? onStage,
   }) async {
     // 申请登录码途中已被取消：不续上这轮登录。
     if (session.generation != _cancelGeneration) {
@@ -641,12 +1024,29 @@ class GithubAuth {
     _polling = true;
     bool isCancelled() => cancelled() || generation != _pollGeneration;
     try {
-      var interval = session.interval.clamp(1, 60);
+      // 官方间隔基线：slow_down 读应答 interval 更新它，
+      // authorization_pending 回到基线，不回落到旧间隔
+      // 反复触发 slow_down。
+      var baseInterval = session.interval.clamp(1, 60);
+      var interval = baseInterval;
       final deadline = DateTime.now().add(Duration(seconds: session.expiresIn));
       var networkFailures = 0;
+      // 粘性通道：从申请胜出通道起步；胜出线路缺失/已被
+      // 当前配置停用时从轮换顺序剔除，只走直连/备用解析。
+      var channel = session.pollChannel;
+      if (channel == deviceFlowChannelRoute && session.pollRoute == null) {
+        channel = deviceFlowChannelDirect;
+      }
+      final order = deviceFlowPollChannelOrder(channel).toList();
       while (DateTime.now().isBefore(deadline)) {
-        // 分片等待，取消即时生效，不等满 interval。
-        final waitUntil = DateTime.now().add(Duration(seconds: interval));
+        // 分片等待，取消即时生效，不等满 interval；等待夹到
+        // 登录码过期时刻，不越过 expires_in 再发一轮。
+        final wait = deviceFlowPollWait(
+          intervalSeconds: interval,
+          now: DateTime.now(),
+          deadline: deadline,
+        );
+        final waitUntil = DateTime.now().add(wait);
         while (DateTime.now().isBefore(waitUntil)) {
           if (isCancelled())
             throw GithubAuthException(tr('已取消登录', 'Login canceled'));
@@ -659,27 +1059,61 @@ class GithubAuth {
         }
         if (isCancelled())
           throw GithubAuthException(tr('已取消登录', 'Login canceled'));
+        // 等待期间登录码已过期：停轮询报过期，不再发送。
+        if (!DateTime.now().isBefore(deadline)) break;
+        // 发送前复核胜出线路仍被当前配置允许：已切安全档/
+        // 关加速/禁用时剔除线路通道，本轮改发直连（仍是
+        // 单通道），device_code 不发给不被允许的第三方。
+        if (channel == deviceFlowChannelRoute &&
+            (session.pollRoute == null ||
+                Accelerator.instance.revalidateAuthRoute(session.pollRoute!) ==
+                    null)) {
+          order.remove(deviceFlowChannelRoute);
+          channel = order.isEmpty ? deviceFlowChannelDirect : order.first;
+          if (_authRouteUsed?.id == session.pollRoute?.id) {
+            _authRouteUsed = null;
+          }
+        }
         Map<String, dynamic> j;
         try {
-          j = await _postForm('https://github.com/login/oauth/access_token', {
-            'client_id': clientId,
-            'device_code': session.deviceCode,
-            'grant_type': 'urn:ietf:params:oauth:grant-type:device_code',
+          // 全局单在途：排队等前一个轮询请求结束，执行前
+          // 复查代次，被取代/已取消的排队请求不发送。
+          j = await _serializedPoll(() async {
+            if (isCancelled()) {
+              throw GithubAuthException(tr('已取消登录', 'Login canceled'));
+            }
+            return _postFormSingle(
+              channel,
+              session.pollRoute,
+              'https://github.com/login/oauth/access_token',
+              {
+                'client_id': clientId,
+                'device_code': session.deviceCode,
+                'grant_type': 'urn:ietf:params:oauth:grant-type:device_code',
+              },
+            );
           });
           networkFailures = 0;
+          interval = baseInterval;
         } on GithubAuthException catch (e) {
           if (!e.isNetwork) rethrow;
-          // 断网/超时：不终止登录，退避后继续轮询直到过期。
+          // 网络失败：不终止登录、不按次数放弃（P1-9），
+          // 不并行补发其它通道；退避后串行轮换下一通道，
+          // 一直重试到登录码过期。失败次数与下次间隔回传
+          // UI，不再假装无响应。
           networkFailures++;
-          interval = (interval + 5).clamp(1, 60);
-          if (networkFailures > 20) {
-            throw GithubAuthException(
-              tr(
-                '网络连接失败次数过多，请检查网络后重新登录',
-                'The network connection has failed too many times. Please check the network and log in again.',
-              ),
-            );
-          }
+          channel = nextDeviceFlowPollChannel(order, channel);
+          interval = deviceFlowFailureBackoffInterval(
+            baseInterval: baseInterval,
+            consecutiveFailures: networkFailures,
+            channelCount: order.length,
+          );
+          onStage?.call(
+            tr(
+              '网络不通，已失败 $networkFailures 次，$interval 秒后换通道重试，登录码过期前会持续重试…',
+              'Network unreachable, $networkFailures failures, retrying on another channel in ${interval}s until the code expires…',
+            ),
+          );
           continue;
         }
         if (isCancelled())
@@ -689,9 +1123,24 @@ class GithubAuth {
         // 空 token 不算登录成功，继续按 error 状态处理。
         switch (safeStr(j['error'])) {
           case 'authorization_pending':
+            // 通道已通且粘性保留：间隔回到当前基线。
+            interval = baseInterval;
+            onStage?.call(tr('等待授权…', 'Waiting for authorization…'));
             break;
           case 'slow_down':
-            interval = (interval + 5).clamp(1, 60);
+            // 读应答 interval 作为新基线，缺失才加 5 秒。
+            baseInterval = deviceFlowSlowDownInterval(
+              current: interval,
+              responseInterval: j['interval'],
+            );
+            interval = baseInterval;
+            onStage?.call(
+              tr(
+                '请求过于频繁，按 GitHub 要求间隔 $interval 秒重试…',
+                'Too frequent; retrying every $interval seconds as GitHub requires…',
+              ),
+            );
+            break;
           case 'expired_token':
             throw GithubAuthException(
               tr(
@@ -720,46 +1169,55 @@ class GithubAuth {
     }
   }
 
-  /// 全部加速档选一条真通的 API 线路：先无 Token 探活
-  /// （GET /zen），只把 Token 发给探活通过的那一条；
-  /// 安全档/加速关返回 null（直连）。结果会话内缓存。
+  /// 全部加速档选一条真通的 API 线路：申请码胜出的线路
+  /// 已真通登录 POST，直接复用不再探活；否则无 Token
+  /// 探活（GET /zen）竞速，只把 Token 发给胜出的那一条。
+  /// 安全档/加速关返回 null（直连）。线路失败时调用方
+  /// 清缓存重探，不会话内永久缓存死线路。
   Future<AccelRoute?> _pickAuthApiRoute() async {
     if (!Accelerator.instance.fullMode) return null;
-    if (_authApiProbed) return _authApiRoute;
-    _authApiProbed = true;
-    // 无 Token 探活可并行竞速（旧串行逐条 8 秒，授权完取
-    // 资料还要等半天）；Token 仍只发给胜出的那一条。
-    final routes = Accelerator.instance.authAttemptRoutes().take(3).toList();
-    if (_authRouteUsed != null &&
-        !routes.any((r) => r.id == _authRouteUsed!.id)) {
-      routes.insert(0, _authRouteUsed!);
+    // 缓存线路复用前按当前配置复核（P1-3），失效即弃用重探。
+    final used = _validatedAuthRouteUsed();
+    if (used != null) return used;
+    if (_authApiProbed) {
+      final api = _authApiRoute;
+      if (api == null) return null;
+      _authApiRoute = Accelerator.instance.revalidateAuthRoute(api);
+      if (_authApiRoute != null) return _authApiRoute;
+      _authApiProbed = false; // 缓存已失效：落下去重新探活
     }
+    _authApiProbed = true;
+    final routes = Accelerator.instance.authAttemptRoutes().take(3).toList();
     final completer = Completer<AccelRoute?>();
     var pending = routes.length;
     if (pending == 0) return null;
     for (final route in routes) {
       () async {
+        final client = HttpClient()
+          ..connectionTimeout = const Duration(seconds: 4)
+          ..userAgent = 'GitApps (iOS)';
         try {
-          final req = await _client
+          final req = await client
               .getUrl(Uri.parse(route.apply('https://api.github.com/zen')))
-              .timeout(const Duration(seconds: 5));
+              .timeout(const Duration(seconds: 4));
           if (route.serviceKey.isNotEmpty) {
             req.headers.set('X-Accel-Key', route.serviceKey);
           }
-          final resp = await req.close().timeout(const Duration(seconds: 5));
-          await resp.drain<void>().timeout(const Duration(seconds: 3));
+          final resp = await req.close().timeout(const Duration(seconds: 4));
+          await resp.drain<void>().timeout(const Duration(seconds: 2));
           if (resp.statusCode >= 200 && resp.statusCode < 300) {
             if (!completer.isCompleted) completer.complete(route);
             return;
           }
         } catch (_) {}
+        client.close(force: true);
         if (!completer.isCompleted && --pending == 0) {
           completer.complete(null);
         }
       }();
     }
     _authApiRoute = await completer.future.timeout(
-      const Duration(seconds: 6),
+      const Duration(seconds: 5),
       onTimeout: () => null,
     );
     return _authApiRoute;
@@ -771,66 +1229,157 @@ class GithubAuth {
     String path, {
     AccelRoute? route,
     HttpClient? client,
+    Duration timeout = const Duration(seconds: 10),
   }) async {
+    final deadline = DateTime.now().add(timeout);
+    Duration remain() {
+      final r = deadline.difference(DateTime.now());
+      return r <= Duration.zero ? const Duration(milliseconds: 1) : r;
+    }
+
     final url = route == null
         ? 'https://api.github.com$path'
         : route.apply('https://api.github.com$path');
     final request = await (client ?? _client)
         .openUrl(method, Uri.parse(url))
-        .timeout(const Duration(seconds: 10));
+        .timeout(remain());
     request.headers.set(
       HttpHeaders.acceptHeader,
       'application/vnd.github+json',
     );
     // Token 只发 api.github.com 本身（直连/备用解析直连），
-    // 或全部加速档探活通过的那一条所选线路（用户已风险确认）。
+    // 或全部加速档胜出/探活通过的那一条线路（用户已确认）。
     request.headers.set(HttpHeaders.authorizationHeader, 'Bearer $token');
     request.headers.set('X-GitHub-Api-Version', '2022-11-28');
     if (route != null && route.serviceKey.isNotEmpty) {
       request.headers.set('X-Accel-Key', route.serviceKey);
     }
-    final response = await request.close().timeout(const Duration(seconds: 15));
+    final response = await request.close().timeout(remain());
     final text = await response
         .transform(utf8.decoder)
         .join()
-        .timeout(const Duration(seconds: 15));
+        .timeout(remain());
     return (status: response.statusCode, text: text, headers: response.headers);
   }
 
-  /// 带 Token 请求：优先直连（按上次走通的方式排直连/备用
-  /// 解析直连），两种直连都网络失败且全部加速档时，才走
-  /// 探活通过的那一条线路，不把 Token 逐条撒给多家线路。
-  /// 直连只要拿到 HTTP 应答就以它为准（含 401 真失效）。
+  /// 一种直连方式的一次 API 尝试（DoH 逐 IP 试）。
+  Future<({int status, String text, HttpHeaders headers})> _apiDirect(
+    String token,
+    String method,
+    String path,
+    String mode,
+  ) async {
+    if (mode != 'doh') {
+      final client = HttpClient()
+        ..connectionTimeout = const Duration(seconds: 6)
+        ..userAgent = 'GitApps (iOS)';
+      try {
+        return await _apiOnce(token, method, path, client: client);
+      } finally {
+        client.close(force: true);
+      }
+    }
+    final ips = await _resolveDoh('api.github.com');
+    if (ips.isEmpty) {
+      throw GithubAuthException(
+        tr('备用解析失败', 'Backup resolution failed'),
+        isNetwork: true,
+      );
+    }
+    Object? lastError;
+    final tries = ips.length > 3 ? 3 : ips.length;
+    for (var i = 0; i < tries; i++) {
+      final client = _dohClient(ips, startIndex: i);
+      try {
+        return await _apiOnce(
+          token,
+          method,
+          path,
+          client: client,
+          timeout: const Duration(seconds: 8),
+        );
+      } catch (e) {
+        lastError = e;
+      } finally {
+        client.close(force: true);
+      }
+    }
+    throw lastError ??
+        GithubAuthException(
+          tr('备用解析直连失败', 'Backup-resolution direct failed'),
+          isNetwork: true,
+        );
+  }
+
+  /// 带 Token 请求：GET 两种直连并行竞速（都是直连
+  /// GitHub），总时限 12 秒；写操作串行防重复提交。
+  /// 直连都网络失败且全部加速档时走胜出/探活线路，
+  /// 线路失败清记忆。拿到 HTTP 应答即以它为准（含 401）。
   Future<({int status, String text, HttpHeaders headers})> _apiRequest(
     String token,
     String method,
     String path,
   ) async {
-    final modes = _lastDirectMode == 'doh'
-        ? const ['doh', 'normal']
-        : const ['normal', 'doh'];
-    for (final mode in modes) {
-      HttpClient? dohClient;
+    if (method == 'GET') {
+      final completer =
+          Completer<({int status, String text, HttpHeaders headers})>();
+      var pending = 2;
+      var settled = false;
+      for (final mode in const ['normal', 'doh']) {
+        _apiDirect(token, method, path, mode)
+            .then((r) {
+              if (settled) return;
+              settled = true;
+              _lastDirectMode = mode;
+              if (!completer.isCompleted) completer.complete(r);
+            })
+            .catchError((Object e) {
+              if (settled) return;
+              if (--pending == 0) {
+                settled = true;
+                completer.completeError(e);
+              }
+            });
+      }
       try {
-        if (mode == 'doh') {
-          final ips = await _resolveDoh('api.github.com');
-          if (ips.isEmpty) continue;
-          dohClient = _dohClient(ips);
-        }
-        final r = await _apiOnce(token, method, path, client: dohClient);
-        _lastDirectMode = mode;
-        return r;
+        return await completer.future.timeout(
+          const Duration(seconds: 12),
+          onTimeout: () => throw GithubAuthException(
+            tr('网络连接超时', 'Network connection timed out'),
+            isNetwork: true,
+          ),
+        );
       } catch (_) {
-        // 网络层失败：试下一种直连方式。
-      } finally {
-        dohClient?.close(force: true);
+        // 落到线路兜底。
+      }
+    } else {
+      final modes = _lastDirectMode == 'doh'
+          ? const ['doh', 'normal']
+          : const ['normal', 'doh'];
+      for (final mode in modes) {
+        try {
+          final r = await _apiDirect(token, method, path, mode);
+          _lastDirectMode = mode;
+          return r;
+        } catch (_) {}
       }
     }
     final route = await _pickAuthApiRoute();
     if (route != null) {
       try {
-        return await _apiOnce(token, method, path, route: route);
-      } catch (_) {}
+        return await _apiOnce(
+          token,
+          method,
+          path,
+          route: route,
+          timeout: const Duration(seconds: 8),
+        );
+      } catch (_) {
+        // 线路已死：清记忆，下次重探/直连优先。
+        if (_authRouteUsed?.id == route.id) _authRouteUsed = null;
+        _authApiRoute = null;
+        _authApiProbed = false;
+      }
     }
     throw GithubAuthException(
       tr(

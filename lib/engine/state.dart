@@ -145,10 +145,18 @@ class AppState extends ChangeNotifier {
   AppSettings settings = AppSettings();
   final Map<String, Repo> favorites = {};
 
-  /// GitHub 登录态：Token 只在内存 + Keystore 安全存储，绝不转发后端、
+  /// GitHub 登录态：Token 只在内存 + Keychain 安全存储，绝不转发后端、
   /// 不进备份。未登录收藏=本地；登录后收藏=GitHub 星标（本地镜像合并）。
   GithubUser? githubUser;
   String? _githubToken;
+
+  /// 多账号：账号索引只存公开资料（github_accounts.json），
+  /// Token 按 login 分键进 Keychain 安全存储，当前账号指针
+  /// 在索引里。添加账号不退出旧账号，切换只换当前指针+
+  /// Token，退出只删当前账号并自动切到下一个已保存账号
+  /// （没有才未登录）；退出全部见 [logoutAllGithub]。
+  List<GithubUser> githubAccounts = [];
+  String activeGithubLogin = '';
   bool get isLoggedIn =>
       githubUser != null &&
       githubUser!.login.isNotEmpty &&
@@ -370,6 +378,18 @@ class AppState extends ChangeNotifier {
       }
       _writeJson('settings.json', settings.toJson());
     }
+    // 加速池扩容迁移 V3（找茬 P1-5）：只开启新增默认开且
+    // 用户没手动关过的线路，绝不清用户手动关闭名单（旧 V2
+    // 清名单会无提示重开用户关掉的线路并波及下载/搜索
+    // 镜像池）。历史无手动记录时保守保留关闭名单，引导页
+    // 明示可到设置逐条开启/恢复默认。逻辑见 settings.dart
+    // migrateAccelPoolPreservingUserClosed。
+    if (migrateAccelPoolPreservingUserClosed(
+      settings,
+      hadStoredSettings: settingsFileExisted,
+    )) {
+      _writeJson('settings.json', settings.toJson());
+    }
     // 下载镜像默认打开 + 多线程默认 32（上限 128，lhj
     // 2026-12-25 定版）：老用户一次性迁移并落盘标记，
     // 之后在设置/引导页关镜像或改线程数都尊重，不重复
@@ -426,6 +446,18 @@ class AppState extends ChangeNotifier {
     if (cachedProfile is Map) {
       final user = GithubUser.fromJson(cachedProfile.cast<String, dynamic>());
       if (user.login.isNotEmpty) _cachedProfile = user;
+    }
+    // 多账号索引（公开资料+当前指针，Token 在安全存储分键）。
+    final accountIndex = parseGithubAccounts(
+      await _readJson('github_accounts.json'),
+    );
+    githubAccounts = accountIndex.accounts;
+    activeGithubLogin = accountIndex.active;
+    if (activeGithubLogin.isNotEmpty) {
+      _cachedProfile = githubAccounts.firstWhere(
+        (u) => u.login.toLowerCase() == activeGithubLogin.toLowerCase(),
+        orElse: () => _cachedProfile ?? githubAccounts.first,
+      );
     }
     _applyTranslateConfig();
     _applyMirrorConfig();
@@ -585,7 +617,7 @@ class AppState extends ChangeNotifier {
       // 搜索卡片第一时间就能标已安装，不必先进应用库/详情页
       // 才触发（lhj 2026-12-25：已装 LocalSend 主页仍显示下载）。
       unawaited(refreshInstalled());
-      // 恢复登录态（不阻塞启动）：Token 从 Keystore 读，回读用户与星标合并。
+      // 恢复登录态（不阻塞启动）：Token 从 Keychain 读，回读用户与星标合并。
       restoreGithubLogin();
       // 进入软件后台自动检查自身更新：延迟几秒不抢启动网络，
       // 节流见 checkSelfUpdateBackground，只亮红点不弹窗不下载。
@@ -629,59 +661,137 @@ class AppState extends ChangeNotifier {
     }
   }
 
+  void _saveGithubAccounts() => _writeJson('github_accounts.json', {
+    'active': activeGithubLogin,
+    'accounts': [for (final u in githubAccounts) u.toJson()],
+  });
+
+  /// 账号资料 upsert+置顶并设为当前（索引落盘+资料缓存）。
+  void _activateAccount(GithubUser user) {
+    githubAccounts = upsertGithubAccount(githubAccounts, user);
+    activeGithubLogin = user.login;
+    githubUser = user;
+    _saveGithubAccounts();
+    _saveProfileCache(user);
+  }
+
+  /// 恢复当前账号登录态：按当前指针读该账号分键 Token；
+  /// 旧单账号版的 github_token 自动迁移到分键（迁移成功
+  /// 才删旧键）。Token 真失效只移除该账号并切下一个
+  /// 已保存账号；断网保留登录待重试，绝不误清。
   Future<void> restoreGithubLogin() async {
     final generation = _authGeneration;
-    // 同代次恢复不重入；代次已变（退出后重登/回前台重试）时
-    // 新恢复取代旧恢复，旧恢复靠代次检查自行作废，不被
-    // 「正在恢复」标志挡掉导致登录态永远恢复不了。
     if (_restoringGeneration == generation) return;
     _restoringGeneration = generation;
     try {
-      final token = await PlatformBridge.instance.secureRead('github_token');
+      var login = activeGithubLogin;
+      String? token;
+      var legacy = false;
+      if (login.isNotEmpty) {
+        token = await PlatformBridge.instance.secureRead(
+          githubTokenStorageKey(login),
+        );
+      }
+      if (token == null || token.isEmpty) {
+        token = await PlatformBridge.instance.secureRead('github_token');
+        legacy = token != null && token.isNotEmpty;
+      }
       if (generation != _authGeneration) return;
-      if (token == null || token.isEmpty) return;
-      // 旧资料先显示（设置账号块/我的页头像名称不空白），
-      // 联网回读成功后替换；Token 真失效才清。
-      if (_cachedProfile != null) {
+      if (token == null || token.isEmpty) {
+        // 当前账号无 Token：索引里还有其它账号时切过去恢复。
+        final others = githubAccounts
+            .where((u) => u.login.toLowerCase() != login.toLowerCase())
+            .toList();
+        if (others.isNotEmpty && login.isNotEmpty) {
+          activeGithubLogin = others.first.login;
+          _saveGithubAccounts();
+          _restoringGeneration = -1;
+          await restoreGithubLogin();
+        }
+        return;
+      }
+      final cached = _cachedProfile;
+      if (cached != null &&
+          (login.isEmpty ||
+              cached.login.toLowerCase() == login.toLowerCase())) {
         _githubToken = token;
-        githubUser = _cachedProfile;
+        githubUser = cached;
         notifyListeners();
       }
       try {
         final user = await GithubAuth.instance.fetchUser(token);
         if (generation != _authGeneration) return;
         _githubToken = token;
-        githubUser = user;
-        _saveProfileCache(user);
-        authError = null;
+        _activateAccount(user);
+        if (legacy) {
+          // 旧单键迁移到分键，成功才删旧键防丢登录。
+          final migrated = await _serializedAuthStore(() async {
+            if (generation != _authGeneration) return false;
+            final ok = await PlatformBridge.instance.secureStore(
+              githubTokenStorageKey(user.login),
+              token!,
+            );
+            if (ok) {
+              await PlatformBridge.instance.secureDelete('github_token');
+            }
+            return ok;
+          });
+          if (!migrated && generation == _authGeneration) {
+            authError = tr(
+              '登录凭据迁移未完成，已保留原登录，下次启动重试',
+              'Credential migration incomplete; original sign-in kept, will retry next launch',
+            );
+          }
+        }
+        if (authError == null || !legacy) authError = null;
         notifyListeners();
         await syncStarred();
       } on GithubAuthException catch (e) {
         if (generation != _authGeneration) return;
         if (e.statusCode == 401) {
-          // Token 真失效：清安全存储与登录态。
+          // Token 真失效：只移除这个账号，切下一个已保存账号。
+          final deadLogin = login.isNotEmpty ? login : (cached?.login ?? '');
           _githubToken = null;
           githubUser = null;
-          _clearProfileCache();
-          // 串行删除且执行前复查代次：期间若已新登录，
-          // 绝不删掉新登录刚落盘的 Token。
+          if (deadLogin.isNotEmpty) {
+            githubAccounts = githubAccounts
+                .where((u) => u.login.toLowerCase() != deadLogin.toLowerCase())
+                .toList();
+          }
+          activeGithubLogin = githubAccounts.isEmpty
+              ? ''
+              : githubAccounts.first.login;
+          _saveGithubAccounts();
+          if (githubAccounts.isEmpty) _clearProfileCache();
           await _serializedAuthStore(() async {
-            if (generation == _authGeneration) {
+            if (generation != _authGeneration) return;
+            if (deadLogin.isNotEmpty) {
+              await PlatformBridge.instance.secureDelete(
+                githubTokenStorageKey(deadLogin),
+              );
+            }
+            if (legacy) {
               await PlatformBridge.instance.secureDelete('github_token');
             }
           });
+          notifyListeners();
+          if (githubAccounts.isNotEmpty && generation == _authGeneration) {
+            _restoringGeneration = -1;
+            await restoreGithubLogin();
+          }
         } else {
-          // 断网/限流：保留 Token 与登录态待重试，绝不误清。
           _githubToken = token;
+          if (githubUser == null && cached != null) githubUser = cached;
           authError = tr(
             '登录状态恢复失败（${e.message}），已保留登录，联网后自动重试',
             'Login status restoration failed (${e.message}), login has been retained, and will be automatically retried after connecting to the Internet.',
           );
+          notifyListeners();
         }
-        notifyListeners();
       } catch (_) {
         if (generation != _authGeneration) return;
         _githubToken = token;
+        if (githubUser == null && cached != null) githubUser = cached;
         authError = tr(
           '登录状态恢复失败，已保留登录，联网后自动重试',
           'Login status restoration failed. Login has been retained. Automatically retry after connecting to the Internet.',
@@ -693,9 +803,17 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  /// 登录成功后落 Token（安全存储）+ 回读用户 + 星标与本地收藏合并。
-  /// 空 token 不算登录；安全存储写失败明确报错、不假装已登录。
-  Future<void> completeGithubLogin(String token) async {
+  /// 登录/添加账号成功：回读用户确定 login 后 Token 按
+  /// 该账号分键落安全存储，账号入索引并设为当前；
+  /// 旧账号不退出、Token 不动。取资料网络失败时不丢
+  /// 已授权结果由调用方重试（Token 未落盘前不假登录）。
+  /// 返回同号检测结果：alreadyExisted=true 表示该账号
+  /// 本就已保存、本次未新增（只更新凭据并切换到它）；
+  /// login 为空表示完成途中被退出/换号取代、未落定，
+  /// 调用方不得报登录成功、也不得据此撤销退出。
+  Future<({bool alreadyExisted, String login})> completeGithubLogin(
+    String token,
+  ) async {
     if (token.isEmpty) {
       throw GithubAuthException(
         tr('登录失败：未拿到有效 Token', 'Login failed: No valid token was obtained'),
@@ -703,14 +821,19 @@ class AppState extends ChangeNotifier {
     }
     final generation = ++_authGeneration;
     final user = await GithubAuth.instance.fetchUser(token);
-    // 落盘走串行链且执行前复查代次：回读期间已退出/被更新的
-    // 登录取代时，绝不把 Token 写回安全存储（旧逻辑先写后查，
-    // 退出后重启又自动登录）。代次过期返回 null 静默作废。
     final stored = await _serializedAuthStore<bool?>(() async {
       if (generation != _authGeneration) return null;
-      return PlatformBridge.instance.secureStore('github_token', token);
+      final ok = await PlatformBridge.instance.secureStore(
+        githubTokenStorageKey(user.login),
+        token,
+      );
+      if (ok) {
+        // 分键已落盘，旧单键清掉防恢复时串号。
+        await PlatformBridge.instance.secureDelete('github_token');
+      }
+      return ok;
     });
-    if (stored == null) return;
+    if (stored == null) return (alreadyExisted: false, login: '');
     if (!stored) {
       throw GithubAuthException(
         tr(
@@ -719,13 +842,129 @@ class AppState extends ChangeNotifier {
         ),
       );
     }
-    if (generation != _authGeneration) return;
+    if (generation != _authGeneration) {
+      return (alreadyExisted: false, login: '');
+    }
+    // 同号检测以入索引前一刻的已保存名单为准（大小写
+    // 不敏感）：已存在只更新凭据/资料并切换，不算新增。
+    final alreadyExisted = githubAccountAlreadyExists(
+      githubAccounts,
+      user.login,
+    );
     _githubToken = token;
-    githubUser = user;
-    _saveProfileCache(user);
+    _activateAccount(user);
     authError = null;
     notifyListeners();
     await syncStarred();
+    return (alreadyExisted: alreadyExisted, login: user.login);
+  }
+
+  /// 切换到已保存账号：读该账号分键 Token，资料先用索引
+  /// 缓存即时切换，联网回读+星标同步随后；断网保留切换
+  /// 并明示。返回 null 成功，否则错误说明（不切换）。
+  Future<String?> switchGithubAccount(String login) async {
+    if (login.toLowerCase() == activeGithubLogin.toLowerCase() && isLoggedIn) {
+      return null;
+    }
+    GithubUser? target;
+    for (final u in githubAccounts) {
+      if (u.login.toLowerCase() == login.toLowerCase()) target = u;
+    }
+    if (target == null) {
+      return tr('账号不存在', 'Account not found');
+    }
+    final generation = ++_authGeneration;
+    GithubAuth.instance.cancelPolling();
+    final token = await PlatformBridge.instance.secureRead(
+      githubTokenStorageKey(target.login),
+    );
+    if (generation != _authGeneration) return null;
+    if (token == null || token.isEmpty) {
+      return tr(
+        '@${target.login} 的登录凭据不存在，请重新添加该账号',
+        'No saved credential for @${target.login}; add the account again',
+      );
+    }
+    _githubToken = token;
+    _activateAccount(target);
+    authError = null;
+    notifyListeners();
+    try {
+      final user = await GithubAuth.instance.fetchUser(token);
+      if (generation != _authGeneration || _githubToken != token) {
+        return null;
+      }
+      _activateAccount(user);
+      notifyListeners();
+      await syncStarred();
+    } on GithubAuthException catch (e) {
+      if (generation != _authGeneration) return null;
+      if (e.statusCode == 401) {
+        await removeGithubAccount(target.login);
+        return tr(
+          '@${target.login} 登录已失效，已移除该账号',
+          '@${target.login} sign-in expired; account removed',
+        );
+      }
+      authError = tr(
+        '已切换到 @${target.login}，资料/星标同步失败（${e.message}），下拉可重试',
+        'Switched to @${target.login}; profile/star sync failed (${e.message}), pull to retry',
+      );
+      notifyListeners();
+    } catch (e) {
+      if (generation != _authGeneration) return null;
+      authError = tr(
+        '已切换到 @${target.login}，同步失败，下拉可重试',
+        'Switched to @${target.login}; sync failed, pull to retry',
+      );
+      notifyListeners();
+    }
+    return null;
+  }
+
+  /// 移除一个已保存账号（删其分键 Token+索引条目）；
+  /// 移除当前账号时自动切下一个，没有则回到未登录。
+  /// 返回安全存储删除是否成功。
+  Future<bool> removeGithubAccount(String login) async {
+    final isCurrent =
+        login.toLowerCase() == activeGithubLogin.toLowerCase() ||
+        login.toLowerCase() == (githubUser?.login.toLowerCase() ?? '');
+    githubAccounts = githubAccounts
+        .where((u) => u.login.toLowerCase() != login.toLowerCase())
+        .toList();
+    if (!isCurrent) {
+      _saveGithubAccounts();
+      notifyListeners();
+      return _serializedAuthStore(
+        () =>
+            PlatformBridge.instance.secureDelete(githubTokenStorageKey(login)),
+      );
+    }
+    _authGeneration++;
+    GithubAuth.instance.cancelPolling();
+    _githubToken = null;
+    githubUser = null;
+    activeGithubLogin = githubAccounts.isEmpty
+        ? ''
+        : githubAccounts.first.login;
+    _saveGithubAccounts();
+    if (githubAccounts.isEmpty) {
+      _clearProfileCache();
+      _starredKeys.clear();
+      _saveStarredKeys();
+    }
+    notifyListeners();
+    final deleted = await _serializedAuthStore(() async {
+      final ok = await PlatformBridge.instance.secureDelete(
+        githubTokenStorageKey(login),
+      );
+      await PlatformBridge.instance.secureDelete('github_token');
+      return ok;
+    });
+    if (githubAccounts.isNotEmpty) {
+      await switchGithubAccount(activeGithubLogin);
+    }
+    return deleted;
   }
 
   /// 刷新账号资料（头像/名称/简介/粉丝关注等真数据）：
@@ -737,8 +976,7 @@ class AppState extends ChangeNotifier {
     try {
       final user = await GithubAuth.instance.fetchUser(token);
       if (generation != _authGeneration || _githubToken != token) return;
-      githubUser = user;
-      _saveProfileCache(user);
+      _activateAccount(user);
       authError = null;
       notifyListeners();
     } catch (e) {
@@ -823,28 +1061,72 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  /// 退出登录：立即清内存登录态并递增代次（迟到恢复不覆盖退出），
-  /// 删安全存储 Token 并检查返回值；本地收藏保留不删。
-  /// 返回安全存储是否删除成功。
+  /// 退出当前账号：只删当前账号分键 Token 与索引条目，
+  /// 有其它已保存账号自动切换过去，没有才未登录；
+  /// 本地收藏保留。返回安全存储删除是否成功。
   Future<bool> logoutGithub() async {
+    final login = githubUser?.login ?? activeGithubLogin;
+    if (login.isEmpty) {
+      _authGeneration++;
+      GithubAuth.instance.cancelPolling();
+      _githubToken = null;
+      githubUser = null;
+      activeGithubLogin = '';
+      _saveGithubAccounts();
+      _clearProfileCache();
+      _starredKeys.clear();
+      _saveStarredKeys();
+      notifyListeners();
+      return _serializedAuthStore(
+        () => PlatformBridge.instance.secureDelete('github_token'),
+      );
+    }
+    final deleted = await removeGithubAccount(login);
+    if (!deleted) {
+      authError = tr(
+        '已退出当前账号，但安全存储中的 Token 删除失败，请重新添加后退出一次',
+        'Signed out of the current account, but deleting its token failed; add it again and sign out once more.',
+      );
+      notifyListeners();
+    }
+    return deleted;
+  }
+
+  /// 退出全部账号：清全部账号分键 Token（含旧单键）、
+  /// 账号索引、当前指针与星标同步集，回到未登录；
+  /// 本地收藏保留（星标集清空后收藏只作本地收藏，
+  /// 不被后续同步误删）。返回安全存储删除是否全部成功；
+  /// 删除串行链执行，迟到的登录落盘因代次已变作废，
+  /// 不会把已退出的 Token 写回。
+  Future<bool> logoutAllGithub() async {
+    final logins = [for (final u in githubAccounts) u.login];
     _authGeneration++;
     GithubAuth.instance.cancelPolling();
     _githubToken = null;
     githubUser = null;
+    githubAccounts = [];
+    activeGithubLogin = '';
+    _saveGithubAccounts();
     _clearProfileCache();
     _starredKeys.clear();
     _saveStarredKeys();
+    authError = null;
     notifyListeners();
-    // 串行删除：与迟到的登录落盘按发起顺序执行，退出必在
-    // 其之前的登录落盘之后删；退出之后的新登录落盘排在删除
-    // 之后，不会被这次删除误删。
-    final deleted = await _serializedAuthStore(
-      () => PlatformBridge.instance.secureDelete('github_token'),
-    );
+    final deleted = await _serializedAuthStore(() async {
+      var ok = true;
+      for (final login in logins) {
+        final one = await PlatformBridge.instance.secureDelete(
+          githubTokenStorageKey(login),
+        );
+        ok = one && ok;
+      }
+      final legacy = await PlatformBridge.instance.secureDelete('github_token');
+      return legacy && ok;
+    });
     if (!deleted) {
       authError = tr(
-        '已退出登录，但安全存储中的 Token 删除失败，请重试退出',
-        'You have logged out, but the Token deletion in the secure storage failed, please try logging out again.',
+        '已退出全部账号，但安全存储中的部分 Token 删除失败，请重新添加对应账号后再退出一次',
+        'Signed out of all accounts, but deleting some tokens failed; add those accounts again and sign out once more.',
       );
       notifyListeners();
     }
@@ -3113,7 +3395,7 @@ class AppState extends ChangeNotifier {
 
   /// GitApps 自身更新：查 lhjyxy/GitApps 最新 Release（匿名只读），
   /// 有新版走现有下载安装链路；仓库未创建/无 Release 如实提示暂无更新源。
-  static const selfVersion = '1.5.1.4'; // iOS 开发者预览版4（非正式版）
+  static const selfVersion = '1.5.1.4'; // iOS 开发者预览版5（非正式版）
 
   /// 当前构建通道：true=开发者预览版（自更新走正式版通道，
   /// 正式版 1.5.0 起为继任者）；升正式版构建时改 false。
@@ -3122,7 +3404,7 @@ class AppState extends ChangeNotifier {
   /// 与 android/app/build.gradle.kts 的 versionCode、pubspec 的
   /// build number 保持一致；升版时三处同改，启动配置页靠它与
   /// selfVersion 判定更新后是否重弹。
-  static const selfVersionCode = 80;
+  static const selfVersionCode = 81;
   static const selfRepo = 'lhjyxy/GitApps';
 
   void _saveSelfUpdate() => _writeJson('self_update.json', {
@@ -3455,6 +3737,12 @@ class AppState extends ChangeNotifier {
     }
     // 导入的加速选择即用户选择，不再被默认开+全局迁移顶回。
     newSettings.accelDefaultApplied = true;
+    // 导入的线路启停即用户选择：扩池迁移不再重开导入时
+    // 关着的线路（找茬 P1-5，含下载/搜索镜像池）；备份无
+    // 手动关闭记录时保守把「默认开却关着」记为手动关闭。
+    newSettings.accelPoolV2Applied = true;
+    newSettings.accelPoolV3Applied = true;
+    seedUserClosedFromDisabled(newSettings);
     // 导入的镜像/线程选择即用户选择，不被默认迁移顶回。
     newSettings.mirrorDefaultApplied = true;
     newSettings.threadsDefaultApplied = true;

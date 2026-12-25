@@ -2,8 +2,9 @@
 /// 内置 GitHub 镜像目录（下载 + 搜索共用优先级）。
 /// 来源：后端 mirrors/list 探活、XIU2/UserScript 公益加速源清单、
 /// gh-proxy 官方节点与近期公开实测清单交叉整理（2026-12-24）。
-/// 公益镜像随时可能失效/限流：默认只开近期较可靠的一组，
-/// 其余保留在优先级列表里默认关闭，用户可自行开启/上移。
+/// 公益镜像随时可能失效/限流：经近期实测存活的默认开启
+/// （lhj 2026-12-25：尽量找全、全部默认开），已死/需注册
+/// Key/未核实不安全的默认关闭，用户可自行开启/上移。
 /// 只代理公开 URL，绝不带 Token/账号（见 api.dart 红线）。
 library;
 
@@ -117,7 +118,7 @@ List<Mirror> get builtinMirrors => <Mirror>[
     ),
     supportsSearch: true,
     supportsDownload: true,
-    defaultEnabled: true,
+    defaultEnabled: false,
   ),
   Mirror(
     id: 'ghproxy_net',
@@ -179,7 +180,7 @@ List<Mirror> get builtinMirrors => <Mirror>[
     ),
     supportsSearch: true,
     supportsDownload: true,
-    defaultEnabled: true,
+    defaultEnabled: false,
   ),
   Mirror(
     id: 'fastgit_cc',
@@ -231,7 +232,7 @@ List<Mirror> get builtinMirrors => <Mirror>[
     ),
     supportsSearch: true,
     supportsDownload: false,
-    defaultEnabled: true,
+    defaultEnabled: false,
   ),
   Mirror(
     id: 'gh_ddlc',
@@ -244,7 +245,7 @@ List<Mirror> get builtinMirrors => <Mirror>[
     ),
     supportsSearch: true,
     supportsDownload: true,
-    defaultEnabled: false,
+    defaultEnabled: true,
   ),
   Mirror(
     id: 'dl_ghpig',
@@ -304,7 +305,7 @@ List<Mirror> get builtinMirrors => <Mirror>[
     note: tr('社区备用；默认关闭', 'Community backup; off by default'),
     supportsSearch: true,
     supportsDownload: true,
-    defaultEnabled: false,
+    defaultEnabled: true,
   ),
   Mirror(
     id: 'github_boki',
@@ -314,7 +315,7 @@ List<Mirror> get builtinMirrors => <Mirror>[
     note: tr('社区备用；默认关闭', 'Community backup; off by default'),
     supportsSearch: true,
     supportsDownload: true,
-    defaultEnabled: false,
+    defaultEnabled: true,
   ),
   Mirror(
     id: 'cors_isteed',
@@ -357,7 +358,7 @@ List<Mirror> get builtinMirrors => <Mirror>[
     note: tr('社区备用；默认关闭', 'Community backup; off by default'),
     supportsSearch: true,
     supportsDownload: true,
-    defaultEnabled: false,
+    defaultEnabled: true,
   ),
   Mirror(
     id: 'github_geekery',
@@ -377,7 +378,7 @@ List<Mirror> get builtinMirrors => <Mirror>[
     note: tr('曾 429 限流；默认关闭', '429 current limit; closed by default'),
     supportsSearch: true,
     supportsDownload: true,
-    defaultEnabled: false,
+    defaultEnabled: true,
   ),
   Mirror(
     id: 'ghp_keleyaa',
@@ -387,7 +388,7 @@ List<Mirror> get builtinMirrors => <Mirror>[
     note: tr('社区备用；默认关闭', 'Community backup; off by default'),
     supportsSearch: true,
     supportsDownload: true,
-    defaultEnabled: false,
+    defaultEnabled: true,
   ),
   Mirror(
     id: 'gh_chjina',
@@ -397,7 +398,7 @@ List<Mirror> get builtinMirrors => <Mirror>[
     note: tr('社区备用；默认关闭', 'Community backup; off by default'),
     supportsSearch: true,
     supportsDownload: true,
-    defaultEnabled: false,
+    defaultEnabled: true,
   ),
   Mirror(
     id: 'ghpxy_hwinzniej',
@@ -417,7 +418,7 @@ List<Mirror> get builtinMirrors => <Mirror>[
     note: tr('社区备用；默认关闭', 'Community backup; off by default'),
     supportsSearch: true,
     supportsDownload: true,
-    defaultEnabled: false,
+    defaultEnabled: true,
   ),
   Mirror(
     id: 'git_yylx',
@@ -437,7 +438,7 @@ List<Mirror> get builtinMirrors => <Mirror>[
     note: tr('社区备用；默认关闭', 'Community backup; off by default'),
     supportsSearch: true,
     supportsDownload: true,
-    defaultEnabled: false,
+    defaultEnabled: true,
   ),
   Mirror(
     id: 'ghproxy_cxkpro',
@@ -516,7 +517,7 @@ List<Mirror> get builtinMirrors => <Mirror>[
     ),
     supportsSearch: true,
     supportsDownload: true,
-    defaultEnabled: false,
+    defaultEnabled: true,
   ),
   Mirror(
     id: 'g_blfrp',
@@ -604,7 +605,7 @@ List<Mirror> get builtinMirrors => <Mirror>[
     note: tr('近期超时报告；默认关闭', 'Recent timeout reporting; turned off by default'),
     supportsSearch: true,
     supportsDownload: true,
-    defaultEnabled: false,
+    defaultEnabled: true,
   ),
   Mirror(
     id: 'ghfast_top',
@@ -676,7 +677,7 @@ List<Mirror> get builtinMirrors => <Mirror>[
     ),
     supportsSearch: true,
     supportsDownload: true,
-    defaultEnabled: false,
+    defaultEnabled: true,
   ),
   Mirror(
     id: 'ghproxy_cc',
@@ -1005,7 +1006,7 @@ List<Mirror> get builtinMirrors => <Mirror>[
     ),
     supportsSearch: true,
     supportsDownload: true,
-    defaultEnabled: false,
+    defaultEnabled: true,
   ),
   Mirror(
     id: 'github_chenc',
@@ -1057,7 +1058,7 @@ List<Mirror> get builtinMirrors => <Mirror>[
     ),
     supportsSearch: true,
     supportsDownload: true,
-    defaultEnabled: false,
+    defaultEnabled: true,
   ),
   Mirror(
     id: 'gh_meali',
@@ -1070,7 +1071,7 @@ List<Mirror> get builtinMirrors => <Mirror>[
     ),
     supportsSearch: true,
     supportsDownload: true,
-    defaultEnabled: false,
+    defaultEnabled: true,
   ),
   Mirror(
     id: 'xget_xixu',
@@ -1137,6 +1138,19 @@ List<Mirror> get builtinMirrors => <Mirror>[
     supportsDownload: true,
     defaultEnabled: false,
   ),
+  Mirror(
+    id: 'githubproxy_cc',
+    name: 'githubproxy.cc',
+    urlTemplate: 'https://githubproxy.cc/{url}',
+    region: tr('社区节点', 'Community node'),
+    note: tr(
+      '2026-12 五轮实测入选；Release/Raw 下载，API 未核实不作搜索',
+      'Selected in Dec 2026 throughput tests; Release/Raw download, API unverified',
+    ),
+    supportsSearch: false,
+    supportsDownload: true,
+    defaultEnabled: true,
+  ),
 ];
 
 final defaultMirrorOrder = [for (final m in builtinMirrors) m.id];
@@ -1173,11 +1187,51 @@ List<Mirror> resolveMirrors(
   return out;
 }
 
-/// 镜像连接延迟（毫秒，lhj 定版）：每次进软件后台静默测一轮，
-/// 下载/搜索镜像按延迟从低到高自动排序；官方直连仍默认优先，
-/// 镜像只作失败/5 秒零数据后的真切换线路。测不到的排最后，
-/// 不删除、不冒充可用。结果由 state 持久化，下次进软件先用旧序。
-final Map<String, int> mirrorLatencyMs = {};
+/// 线路连接延迟单一数据源（毫秒，lhj 定版）：镜像与加速
+/// 线路（含直连/CDN/自填）共用这一张表，测速只写这里、
+/// 选线只读这里。旧实现镜像表与加速表各一份、启动时同一
+/// 旧值灌两表、测速只更新一表，合并落盘时旧值盖新值，
+/// 选线长期用旧延迟。每次进软件后台静默测一轮，下载/搜索
+/// 镜像按延迟从低到高自动排序；官方直连仍默认优先，镜像
+/// 只作失败/零数据后的真切换线路。测不到的排最后，不删除、
+/// 不冒充可用。结果由 state 持久化，下次进软件先用旧序。
+final Map<String, int> routeLatencyMs = {};
+
+/// 每条延迟的测得时刻（epoch 毫秒）：合并/恢复时新值优先，
+/// 迟到的旧快照不得盖掉本轮新测值。
+final Map<String, int> routeLatencyAtMs = {};
+
+/// 旧名别名：与 [routeLatencyMs] 是同一张表（同一对象），
+/// 不是第二份拷贝，写任一处另一处即时可见。
+Map<String, int> get mirrorLatencyMs => routeLatencyMs;
+
+/// 写入一条新测延迟并记时刻（测速统一走这里）。
+void recordRouteLatency(String id, int ms, {int? atMs}) {
+  routeLatencyMs[id] = ms;
+  routeLatencyAtMs[id] = atMs ?? DateTime.now().millisecondsSinceEpoch;
+}
+
+/// 落盘格式：扁平 {id: 毫秒} 兼容旧版读取，另带 _at 时刻表；
+/// 旧版读新文件会忽略 _at（非数字值），新版读旧文件无时刻。
+Map<String, Object?> routeLatencyToJson() => {
+  ...routeLatencyMs,
+  if (routeLatencyAtMs.isNotEmpty) '_at': {...routeLatencyAtMs},
+};
+
+/// 从落盘恢复延迟：只接受时刻不旧于现有值的数据（无时刻的
+/// 旧文件视为最旧，本轮已测新值不被启动恢复的旧值覆盖）。
+void restoreRouteLatencyJson(Map<String, dynamic> json) {
+  final atRaw = json['_at'];
+  final at = atRaw is Map ? atRaw : const {};
+  for (final e in json.entries) {
+    if (e.key == '_at' || e.value is! num) continue;
+    final incomingAt = at[e.key] is num ? (at[e.key] as num).toInt() : 0;
+    final existingAt = routeLatencyAtMs[e.key] ?? -1;
+    if (incomingAt < existingAt) continue;
+    routeLatencyMs[e.key] = (e.value as num).toInt();
+    if (incomingAt > 0) routeLatencyAtMs[e.key] = incomingAt;
+  }
+}
 
 /// 按已测延迟稳定排序：已测通的低延迟在前，未测/测失败的
 /// 保持原优先级顺序排在后面。
@@ -1192,6 +1246,23 @@ List<Mirror> sortMirrorsByLatency(List<Mirror> mirrors) {
     return byLatency != 0 ? byLatency : a.$1.compareTo(b.$1);
   });
   return [for (final e in indexed) e.$2];
+}
+
+/// 探针请求 UA：与 Api.userAgent 同值。api.dart 反向依赖
+/// mirrors/accelerator，本文件直引 Api 会成循环依赖，故在此
+/// 存同值常量供镜像/加速探针共用；升版本号改 Api.userAgent
+/// 时须同步改这里（translate.dart 的 UA 同理）。
+const routeProbeUserAgent = 'GitApps/1.5.1.4 (iOS)';
+
+/// 探针判通判据（镜像/加速共用）：仅 HTTP 200/206 且响应
+/// 不是 text/html 才算通。旧判据只排除 5xx，404/302 残留/
+/// 200 的 HTML 错误页（WAF 拦截页、镜像落地页）都被当可用
+/// 且因回得快排最前，下载真走时才逐线失败。
+/// [contentType] 传 mimeType 或完整 Content-Type 均可。
+bool isRouteProbeSuccess(int statusCode, String? contentType) {
+  if (statusCode != 200 && statusCode != 206) return false;
+  final mime = (contentType ?? '').split(';').first.trim().toLowerCase();
+  return mime != 'text/html';
 }
 
 bool _probingMirrors = false;
@@ -1210,7 +1281,9 @@ Future<Map<String, int>> probeMirrorLatency(List<Mirror> mirrors) async {
         final sw = Stopwatch()..start();
         HttpClient? client;
         try {
-          client = HttpClient()..connectionTimeout = const Duration(seconds: 4);
+          client = HttpClient()
+            ..connectionTimeout = const Duration(seconds: 4)
+            ..userAgent = routeProbeUserAgent;
           final uri = Uri.parse(m.apply('https://github.com/favicon.ico'));
           final req = await client
               .getUrl(uri)
@@ -1218,17 +1291,24 @@ Future<Map<String, int>> probeMirrorLatency(List<Mirror> mirrors) async {
           req.headers.set(HttpHeaders.rangeHeader, 'bytes=0-0');
           final resp = await req.close().timeout(const Duration(seconds: 4));
           sw.stop();
-          // 任意 HTTP 响应都证明线路连通（含 403/404 拦截页）；
-          // 5xx 视为该源当前不可用，排最后。
-          mirrorLatencyMs[m.id] = resp.statusCode >= 500
-              ? -1
-              : sw.elapsedMilliseconds;
+          // 仅 200/206 且非 text/html 算通（见
+          // isRouteProbeSuccess），其余判不可用排最后，
+          // 不让拦截/错误页因回得快排最前。
+          recordRouteLatency(
+            m.id,
+            isRouteProbeSuccess(
+                  resp.statusCode,
+                  resp.headers.contentType?.mimeType,
+                )
+                ? sw.elapsedMilliseconds
+                : -1,
+          );
           await resp.drain<void>().timeout(
             const Duration(seconds: 2),
             onTimeout: () {},
           );
         } catch (_) {
-          mirrorLatencyMs[m.id] = -1;
+          recordRouteLatency(m.id, -1);
         } finally {
           client?.close(force: true);
         }

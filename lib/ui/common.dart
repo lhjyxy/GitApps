@@ -1779,6 +1779,70 @@ Widget groupedChoiceSection({
   );
 }
 
+/// 精确数值步进（预览版5，与安卓 NumberStepperTrailing
+/// 同口径）：原生 CNStepper（UIStepper）±step 精确调节 +
+/// 点数值打开精确输入弹窗（onTapValue），不再靠滑杆猜值。
+/// 数值标签在步进器左侧，如 iOS 设置的经典排布。
+class NumberStepperTrailing extends StatelessWidget {
+  const NumberStepperTrailing({
+    super.key,
+    required this.value,
+    required this.valueLabel,
+    required this.min,
+    required this.max,
+    required this.onChanged,
+    required this.onTapValue,
+    this.step = 1,
+    this.semanticLabel,
+  });
+
+  final double value;
+  final String valueLabel;
+  final double min;
+  final double max;
+  final double step;
+  final ValueChanged<double> onChanged;
+  final VoidCallback onTapValue;
+  final String? semanticLabel;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Semantics(
+          button: true,
+          label: valueLabel,
+          onTap: onTapValue,
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: () {
+              tapHaptic();
+              onTapValue();
+            },
+            child: SizedBox(
+              width: 52,
+              child: Text(valueLabel, textAlign: TextAlign.center, maxLines: 1),
+            ),
+          ),
+        ),
+        const SizedBox(width: 6),
+        CNStepper(
+          value: value.clamp(min, max),
+          min: min,
+          max: max,
+          step: step,
+          semanticLabel: semanticLabel ?? valueLabel,
+          onChanged: (v) {
+            tapHaptic();
+            onChanged(v.clamp(min, max));
+          },
+        ),
+      ],
+    );
+  }
+}
+
 /// 全软件统一输入弹窗（lhj 2026-12-24）：prism_ui InputDialog 真接法——
 /// 圆角玻璃 AlertDialog + 胶囊填充输入框（FilledInputTheme）+
 /// 取消/提交双胶囊按钮（提交为填充主按钮）。自定义数字、改名、
@@ -1851,7 +1915,10 @@ Future<double?> showAppNumberDialog(
   return integer ? n.round().toDouble() : n;
 }
 
-/// 单选二级菜单 sheet：分组列表样式，点选即返回下标，关闭返回 null。
+/// 单选二级菜单：短列表（≤6 项、无副标题/图标）走原生
+/// CNActionSheet（UIAlertController，经典观感，当前项打勾）；
+/// 长列表或带副标题/图标的保持分组列表 sheet，避免原生
+/// action sheet 塞不下说明文字。点选返回下标，取消返回 null。
 Future<int?> showChoiceSheet(
   BuildContext context, {
   required String title,
@@ -1859,7 +1926,26 @@ Future<int?> showChoiceSheet(
   List<String?>? subtitles,
   List<Widget?>? leadings,
   required int current,
-}) {
+}) async {
+  final plain =
+      labels.length <= 6 &&
+      (subtitles == null || subtitles.every((e) => e == null || e.isEmpty)) &&
+      (leadings == null || leadings.every((e) => e == null));
+  if (plain && labels.isNotEmpty) {
+    final chosen = await CNActionSheet.show<int>(
+      context: context,
+      title: title,
+      cancelLabel: tr('取消', 'Cancel'),
+      actions: [
+        for (var i = 0; i < labels.length; i++)
+          CNActionSheetAction<int>(
+            label: i == current ? '✓ ${labels[i]}' : labels[i],
+            value: i,
+          ),
+      ],
+    );
+    return chosen;
+  }
   return showSheet<int>(
     context: context,
     // 监听语言 revision：半屏打开期间切语言即时换字（标题/关闭提示）。

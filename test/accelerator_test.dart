@@ -129,10 +129,10 @@ void main() {
       expect(order.indexOf(id), lessThan(firstReg), reason: id);
     }
     // 实测不稳定的默认关闭。
-    expect(defaultAccelRouteDisabled, contains('ghproxy_vip'));
-    expect(defaultAccelRouteDisabled, contains('ghproxy_net'));
+    expect(defaultAccelRouteDisabled, isNot(contains('ghproxy_vip'))); // 扩池核实后默认开
+    expect(defaultAccelRouteDisabled, isNot(contains('ghproxy_net')));
     final s = AppSettings();
-    expect(s.accelRouteDisabled, contains('ghproxy_vip'));
+    expect(s.accelRouteDisabled, isNot(contains('ghproxy_vip')));
     expect(s.accelRouteOrder.first, accelStableRouteIds.first);
   });
 

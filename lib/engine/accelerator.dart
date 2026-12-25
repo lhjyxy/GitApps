@@ -7,11 +7,13 @@
 /// 自动选最优、直连够快优先直连，失败沿现有切换链回退。
 ///
 /// 两档：
-/// - 安全档（默认）：只加速公开匿名请求；登录/Device Flow/
+/// - 安全档：只加速公开匿名请求；登录/Device Flow/
 ///   带 Token 请求/星标永远直连，Token 绝不发给加速线路。
-/// - 全部加速：登录与带 Token 请求也可走加速线路（须用户
-///   风险确认后才生效），解决根本访问不了 GitHub 的人；
-///   线路不支持时逐条尝试、失败如实回退直连，不假装已加速。
+/// - 全部加速（默认）：申请登录码/轮询/带 Token 请求也可走
+///   加速线路（须用户风险确认后才生效），解决根本访问不了
+///   GitHub 的人；线路不支持时逐条尝试、失败如实回退直连，
+///   不假装已加速。例外：授权页等凭据页（输密码/2FA）任何
+///   档位永远直连官方地址，不改写到线路（找茬 P1-2）。
 /// 内置下载/搜索镜像只真支持下载与匿名 API 搜索，不冒充能
 /// 代理登录；整站镜像与用户自填线路才作登录尝试候选，
 /// 是否真通以实际请求结果为准。
@@ -166,12 +168,20 @@ class AccelConfig {
   bool get fullMode => enabled && mode == accelModeFull;
 }
 
-/// 直连/自填/CDN 线路延迟（毫秒，-1=测失败）；镜像延迟复用
-/// mirrors.dart 的 mirrorLatencyMs 同一持久化文件。
-final Map<String, int> accelLatencyMs = {};
+/// 线路延迟别名（找茬 P1-4）：与 mirrors.dart 的
+/// [mirrorLatencyMs] 是同一张表（同一对象），镜像/直连/CDN/
+/// 自填共用单一数据源，不再两表合并时旧值盖新值。
+Map<String, int> get accelLatencyMs => mirrorLatencyMs;
 
-int? accelLatencyOf(String routeId) =>
-    accelLatencyMs[routeId] ?? mirrorLatencyMs[routeId];
+int? accelLatencyOf(String routeId) => mirrorLatencyMs[routeId];
+
+/// 探针判通判据（与安卓 mirrors 同口径）：仅 HTTP 200/206
+/// 且响应不是 text/html 才算通，拦截/错误页不冒充可用。
+bool _isRouteProbeSuccess(int statusCode, String? contentType) {
+  if (statusCode != 200 && statusCode != 206) return false;
+  final mime = (contentType ?? '').split(';').first.trim().toLowerCase();
+  return mime != 'text/html';
+}
 
 /// 需注册/登录的加速服务目录（国内可直连访问其官网注册；
 /// 自建类部署在国内云/边缘平台后由用户填地址才参与选线）。
@@ -258,9 +268,10 @@ List<AccelService> get accelServices => [
   ),
 ];
 
-/// 免费免登录连接稳定组（2026-12-24 逐条实测：API zen
-/// 两次均 200）：默认优先、默认开启。其余免登录线路留在
-/// 目录里默认关闭并标注实测状态，用户可自行开启。
+/// 免费免登录连接稳定组（2026-12-25 复核：gh.llkk.cc 近期
+/// 超时移出，ghproxy.net/ghproxy.1888866.xyz 实测入选）：
+/// 默认优先、默认开启；目录内其余核实存活线路默认开启作
+/// 兜底池，测速排序后才进尝试名单。
 const accelStableRouteIds = <String>[
   'edgeone_gh_proxy_org',
   'gh_proxy_org',
@@ -270,14 +281,18 @@ const accelStableRouteIds = <String>[
   'v4_gh_proxy_org',
   'axisnow_gh_proxy_org',
   'gh_proxy_com',
-  'gh_llkk_cc',
+  'ghproxy_net',
+  'ghproxy_1888866',
   'ghproxy_icu',
 ];
 
-/// 默认关闭的加速线路：稳定组之外的全部镜像线路。
+/// 默认关闭的加速线路：只关目录里默认关的（已死/需注册
+/// Key/未核实不安全）；核实存活的全部默认开启进加速池
+/// （lhj 2026-12-25），稳定组只决定优先级靠前，尝试名单
+/// 由测速排序截取，池大不等于串行逐条等。
 List<String> get defaultAccelRouteDisabled => [
   for (final m in builtinMirrors)
-    if (!accelStableRouteIds.contains(m.id)) m.id,
+    if (!m.defaultEnabled) m.id,
 ];
 
 /// 默认加速优先级：稳定免注册组在前，其余免注册线路、
@@ -294,13 +309,102 @@ List<String> defaultAccelRouteOrder(List<String> mirrorOrder) {
   ];
 }
 
+/// 已知加速镜像域名 + 模板路径前缀（找茬 P1-3 页内拦截）：
+/// 内置浏览器据此区分「镜像域名下的 GitHub 凭据路径」与
+/// 无关站点的同名路径（如酷安 /login），前者改写回
+/// github.com 直连，后者绝不误拦。前缀是模板占位符前的
+/// 路径（如 https://host/gh/{path} 的 /gh），无前缀为空。
+class WebMirrorSpec {
+  const WebMirrorSpec({required this.host, this.prefix = ''});
+  final String host;
+  final String prefix;
+
+  /// 传给原生 WebView 的编码（host|prefix），原生同口径拦截。
+  String get encoded => '$host|$prefix';
+
+  @override
+  bool operator ==(Object other) =>
+      other is WebMirrorSpec && other.host == host && other.prefix == prefix;
+
+  @override
+  int get hashCode => Object.hash(host, prefix);
+}
+
+/// 从加速模板解析镜像域名与路径前缀（纯逻辑可单测）：
+/// 占位符前的路径即前缀，query 形式（/?{url}）前缀为空；
+/// 模板非法/无主机返回 null。
+WebMirrorSpec? webMirrorSpecOfTemplate(String template) {
+  final t = template.trim();
+  if (t.isEmpty) return null;
+  final brace = t.indexOf('{');
+  final head = brace < 0 ? t : t.substring(0, brace);
+  final uri = Uri.tryParse(
+    head.endsWith('/') || head.isEmpty ? head : '$head/',
+  );
+  final host = uri?.host.toLowerCase() ?? '';
+  if (host.isEmpty || host == 'github.com') return null;
+  var prefix = uri?.path ?? '';
+  if (prefix.endsWith('/')) prefix = prefix.substring(0, prefix.length - 1);
+  return WebMirrorSpec(host: host, prefix: prefix.toLowerCase());
+}
+
 class Accelerator {
   Accelerator._();
   static final Accelerator instance = Accelerator._();
 
   AccelConfig config = const AccelConfig();
 
-  void configure(AccelConfig c) => config = c;
+  /// 配置变化监听（找茬 P1-3）：登录层据此复核缓存的胜出
+  /// 线路，切安全档/关加速/禁用线路后缓存立即失效，不等
+  /// 下一次轮询才发现。监听方只做轻量复核，不得回调 configure。
+  final List<void Function()> _configListeners = [];
+
+  void addConfigListener(void Function() listener) =>
+      _configListeners.add(listener);
+
+  static bool _sameIds(List<String> a, List<String> b) =>
+      a.length == b.length &&
+      List.generate(a.length, (i) => a[i] == b[i]).every((e) => e);
+
+  static bool _sameMap(Map<String, String> a, Map<String, String> b) =>
+      a.length == b.length && a.entries.every((e) => b[e.key] == e.value);
+
+  static bool _sameConfig(AccelConfig a, AccelConfig b) =>
+      a.enabled == b.enabled &&
+      a.mode == b.mode &&
+      a.customTemplate == b.customTemplate &&
+      a.manualRouteId == b.manualRouteId &&
+      _sameIds(a.mirrorOrder, b.mirrorOrder) &&
+      _sameIds(a.mirrorDisabled, b.mirrorDisabled) &&
+      _sameIds(a.routeOrder, b.routeOrder) &&
+      _sameIds(a.routeDisabled, b.routeDisabled) &&
+      _sameMap(a.serviceAddresses, b.serviceAddresses) &&
+      _sameMap(a.serviceKeys, b.serviceKeys);
+
+  /// 状态层反复同步同一份配置时无变化直接返回、不通知监听方
+  /// （旧实现每次同步都通知，登录层反复复核缓存胜出线路）；
+  /// 任一字段真变了才换配置并通知。
+  void configure(AccelConfig c) {
+    if (_sameConfig(config, c)) return;
+    // 存快照拷贝：调用方传的是 settings 的列表/密钥 map
+    // 本体且会原地改（保存密钥、启停线路），存引用会让
+    // 下次 configure 把已变的值与自己比、误判无变化不通知。
+    config = AccelConfig(
+      enabled: c.enabled,
+      mode: c.mode,
+      customTemplate: c.customTemplate,
+      manualRouteId: c.manualRouteId,
+      mirrorOrder: List.of(c.mirrorOrder),
+      mirrorDisabled: List.of(c.mirrorDisabled),
+      routeOrder: List.of(c.routeOrder),
+      routeDisabled: List.of(c.routeDisabled),
+      serviceAddresses: Map.of(c.serviceAddresses),
+      serviceKeys: Map.of(c.serviceKeys),
+    );
+    for (final listener in List.of(_configListeners)) {
+      listener();
+    }
+  }
 
   bool get enabled => config.enabled;
   bool get fullMode => config.fullMode;
@@ -330,7 +434,7 @@ class Accelerator {
   /// - 自填线路 → 全部用途候选（用户自担，失败回退）
   List<AccelRoute> routes() {
     final out = <AccelRoute>[directRoute];
-    final mirrors = resolveMirrors(config.mirrorOrder, const []);
+    final mirrors = resolveMirrors(config.mirrorOrder, config.mirrorDisabled);
     for (final m in mirrors) {
       final uses = <AccelUse>{};
       if (m.supportsSearch) uses.add(AccelUse.api);
@@ -523,15 +627,21 @@ class Accelerator {
   /// 只能改写 API 的模板改写不了 github.com 登录地址，不参与。
   /// 个别代理对登录 POST 只会重定向/挂住，竞速里会被判失败
   /// 并由其它线路顶上，不再因个别线路不可用就整条排除。
+  /// 登录尝试资格分级：自填/自建 0、整站镜像 1、通用代理 2、
+  /// 改写不了登录地址 3（raw CDN / API 专用）。
+  int _authRank(AccelRoute r) {
+    if (r.isCustom || r.requiresRegistration) return 0;
+    if (r.supports(AccelUse.auth)) return 1; // 整站镜像 {path}
+    if (r.template.contains('{url}')) return 2; // 通用代理
+    return 3;
+  }
+
   List<AccelRoute> authAttemptRoutes() {
     if (!fullMode) return const [];
+    // 手动指定直连时尊重设置，登录也不走加速线路。
+    if (config.manualRouteId == 'direct') return const [];
     final all = routes().where((r) => !r.isDirect && r.usable).toList();
-    int rank(AccelRoute r) {
-      if (r.isCustom || r.requiresRegistration) return 0;
-      if (r.supports(AccelUse.auth)) return 1; // 整站镜像 {path}
-      if (r.template.contains('{url}')) return 2; // 通用代理
-      return 3; // raw CDN / API 专用，改写不了登录地址
-    }
+    int rank(AccelRoute r) => _authRank(r);
 
     final list = all.where((r) => rank(r) < 3).toList()
       ..sort((a, b) {
@@ -552,17 +662,187 @@ class Accelerator {
     return list.take(12).toList();
   }
 
+  /// 复核登录层缓存的胜出线路在当前配置下是否仍可用
+  /// （找茬 P1-3）：切安全档/关加速/手动直连/手动指定其它
+  /// 线路/禁用该线路（含镜像层禁用）/改了自填地址或密钥，
+  /// 任一成立都返回 null，调用方须弃用缓存走直连，不得把
+  /// device_code/Token 继续发给已不被允许的第三方。仍可用
+  /// 时返回按当前配置重建的线路（模板/密钥以当前为准）。
+  AccelRoute? revalidateAuthRoute(AccelRoute cached) {
+    if (!fullMode) return null;
+    final manual = config.manualRouteId;
+    if (manual == 'direct') return null;
+    if (manual.isNotEmpty && manual != cached.id) return null;
+    for (final route in routes()) {
+      if (route.id != cached.id) continue;
+      if (route.isDirect || !route.usable || _authRank(route) >= 3) {
+        return null;
+      }
+      // 地址/密钥变了等于换了运营方：旧胜出结论作废，须重新竞速。
+      if (route.template != cached.template ||
+          route.serviceKey != cached.serviceKey) {
+        return null;
+      }
+      return route;
+    }
+    return null;
+  }
+
+  /// 凭据路径顶层段：登录/会话/账号设置/注册/找回密码/
+  /// 退出/二次验证仪式等，永远直连官方地址，任何档位都
+  /// 不改写到加速线路，密码与二次验证码不经线路运营方
+  /// （找茬 P1-2 入口拦截、P1-3 页内跳转拦截共用此表，
+  /// 原生 WebViewPlatformView.kt 同口径镜像一份）。
+  static const credentialWebPathRoots = <String>[
+    '/login',
+    '/session',
+    '/sessions',
+    '/settings',
+    '/join',
+    '/signup',
+    '/password_reset',
+    '/account_recovery',
+    '/logout',
+    '/two-factor',
+    '/webauthn',
+    '/u2f',
+  ];
+
+  /// 路径归一（纯逻辑可单测）：多重百分号解码、反斜杠、
+  /// 重复斜杠、. 与 .. 段、小写一并收口，防 /%6cogin、
+  /// //login、/x/../login 等绕过凭据判定；解码失败保留
+  /// 原样继续判定，不抛错。
+  static String normalizeWebPath(String path) {
+    var p = path.trim();
+    for (var i = 0; i < 3; i++) {
+      try {
+        final decoded = Uri.decodeComponent(p);
+        if (decoded == p) break;
+        p = decoded;
+      } catch (_) {
+        break;
+      }
+    }
+    p = p.toLowerCase().replaceAll('\\', '/');
+    final segments = <String>[];
+    for (final seg in p.split('/')) {
+      if (seg.isEmpty || seg == '.') continue;
+      if (seg == '..') {
+        if (segments.isNotEmpty) segments.removeLast();
+        continue;
+      }
+      segments.add(seg);
+    }
+    return '/${segments.join('/')}';
+  }
+
+  /// 凭据页判定：只认顶层段（/owner/login 是仓库页不误拦），
+  /// 另含组织/企业设置 /orgs/<名>/settings 等账号级设置。
+  static bool isCredentialWebPath(String path) {
+    final p = normalizeWebPath(path);
+    for (final root in credentialWebPathRoots) {
+      if (p == root || p.startsWith('$root/')) return true;
+    }
+    return RegExp(r'^/(orgs|organizations|enterprises)/[^/]+/settings(/|$)')
+        .hasMatch(p);
+  }
+
+  /// 全部已知加速镜像域名（纯逻辑可单测）：内置目录全部
+  /// 线路（含默认关/用户已关的——手动打开其域名同样是
+  /// GitHub 镜像，凭据路径照样改直连）+ 自填 + 需注册
+  /// 自建地址。无关站点不在表内，页内 /login 不误拦。
+  List<WebMirrorSpec> webMirrorSpecs() {
+    final specs = <WebMirrorSpec>{};
+    for (final m in builtinMirrors) {
+      final spec = webMirrorSpecOfTemplate(m.urlTemplate);
+      if (spec != null) specs.add(spec);
+    }
+    for (final template in [
+      config.customTemplate,
+      ...config.serviceAddresses.values,
+    ]) {
+      final spec = webMirrorSpecOfTemplate(template);
+      if (spec != null) specs.add(spec);
+    }
+    return specs.toList();
+  }
+
+  /// 镜像域名下凭据路径 → github.com 直连地址（纯逻辑可
+  /// 单测，找茬 P1-3）：整站镜像页内相对跳转 /login 等在
+  /// 镜像域名解析、{url} 代理内嵌 /https://github.com/login、
+  /// 带模板前缀 /gh/login 三种形态都改回官方直连并保留
+  /// query/fragment；普通页内跳转、无关站点同名路径、
+  /// 已在 github.com 的地址一律返回 null 不误拦。
+  String? credentialDirectUrl(String url, {List<WebMirrorSpec>? specs}) {
+    final uri = Uri.tryParse(url.trim());
+    if (uri == null) return null;
+    final scheme = uri.scheme.toLowerCase();
+    if (scheme != 'http' && scheme != 'https') return null;
+    final host = uri.host.toLowerCase();
+    if (host.isEmpty || host == 'github.com') return null;
+    final matched = [
+      for (final spec in specs ?? webMirrorSpecs())
+        if (host == spec.host || host == 'www.${spec.host}') spec,
+    ];
+    if (matched.isEmpty) return null;
+    // 候选 GitHub 路径：原路径、剥模板前缀、剥内嵌官方地址。
+    final candidates = <String>{uri.path};
+    for (final spec in matched) {
+      final prefix = spec.prefix;
+      if (prefix.isNotEmpty &&
+          (uri.path.toLowerCase() == prefix ||
+              uri.path.toLowerCase().startsWith('$prefix/'))) {
+        candidates.add(uri.path.substring(prefix.length));
+      }
+    }
+    for (final candidate in List.of(candidates)) {
+      final embedded = RegExp(
+        r'^/(?:https?:/+)?github\.com(/.*)?$',
+        caseSensitive: false,
+      ).firstMatch(normalizeWebPath(candidate));
+      if (embedded != null) candidates.add(embedded.group(1) ?? '/');
+    }
+    for (final candidate in candidates) {
+      if (!isCredentialWebPath(candidate)) continue;
+      final path = normalizeWebPath(candidate);
+      // query/fragment 原样拼接保留编码，不经 Uri 构造二次编码。
+      return 'https://github.com$path'
+          '${uri.hasQuery ? '?${uri.query}' : ''}'
+          '${uri.hasFragment ? '#${uri.fragment}' : ''}';
+    }
+    return null;
+  }
+
+  /// 凭据 POST 被拦截后改走的官方 GET 页面（纯逻辑可单测）：
+  /// POST 本体（含密码）绝不经镜像、也无法原样重放，改开
+  /// 对应官方页面让用户在官方地址重新操作；/session 类
+  /// 回登录页，/logout 回首页，其余回同路径官方页。
+  static String credentialPostDirectPath(String path) {
+    final p = normalizeWebPath(path);
+    if (p == '/session' ||
+        p.startsWith('/session/') ||
+        p == '/sessions' ||
+        p.startsWith('/sessions/')) {
+      return '/login';
+    }
+    if (p == '/logout' || p.startsWith('/logout/')) return '/';
+    return p;
+  }
+
   /// 内置浏览器 GitHub 网页改写：仅全部加速档改写 github.com
-  /// 页面（含登录/授权/账号设置）；安全档与关闭时直连，
+  /// 普通页面；登录/授权/账号设置等凭据页永远直连不改写
+  /// （见 [isCredentialWebPath]）；安全档与关闭时直连，
   /// Cookie 只留在改写后的线路域名下，不串到无关域名。
   String webUrl(String url) {
     if (!fullMode) return url;
+    if (config.manualRouteId == 'direct') return url;
     final uri = Uri.tryParse(url);
     if (uri == null ||
         uri.scheme != 'https' ||
         uri.host.toLowerCase() != 'github.com') {
       return url;
     }
+    if (isCredentialWebPath(uri.path)) return url;
     final route = selected(AccelUse.web);
     if (route.isDirect) {
       // 未测速/无整站线路测通时，取首个整站镜像或自填尝试，
@@ -596,44 +876,51 @@ bool _probingAccel = false;
 
 /// 后台静默测速（含直连一起比）：复用镜像延迟探活，
 /// 另测直连与自填/CDN。加速关时调用方不得调用（不测速）。
-/// 返回合并结果供持久化（与 mirror_latency.json 同文件）。
+/// 返回单一延迟表快照供持久化（mirror_latency.json，
+/// 与 mirror_latency.json 同表）。
 Future<Map<String, int>> probeAccelerator() async {
   if (_probingAccel) {
-    return {...mirrorLatencyMs, ...accelLatencyMs};
+    return Map.of(mirrorLatencyMs);
   }
   _probingAccel = true;
   try {
     final accel = Accelerator.instance;
-    final usableIds = accel
-        .routes()
-        .where((r) => r.usable)
-        .map((r) => r.id)
-        .toSet();
+    // 测速池与下载池统一：已开启的下载镜像全测（旧实现
+    // 只测加速稳定组 10 条，其余已开启镜像从不测速、永远
+    // 排在未测区进不了尝试名单，用户体感镜像太少）。
     final mirrors = resolveMirrors(
       accel.config.mirrorOrder,
-      const [],
+      accel.config.mirrorDisabled,
       forDownload: true,
-    ).where((m) => usableIds.contains(m.id)).toList();
+    );
     Future<void> probeOne(String id, String url) async {
       final sw = Stopwatch()..start();
       HttpClient? client;
       try {
-        client = HttpClient()..connectionTimeout = const Duration(seconds: 4);
+        client = HttpClient()
+          ..connectionTimeout = const Duration(seconds: 4)
+          ..userAgent = 'GitApps (iOS)';
         final req = await client
             .getUrl(Uri.parse(url))
             .timeout(const Duration(seconds: 4));
         req.headers.set(HttpHeaders.rangeHeader, 'bytes=0-0');
         final resp = await req.close().timeout(const Duration(seconds: 4));
         sw.stop();
-        accelLatencyMs[id] = resp.statusCode >= 500
-            ? -1
-            : sw.elapsedMilliseconds;
+        // 与镜像探针同判据：仅 200/206 且非 text/html 算通，
+        // HTML 错误页/404/限流/网关错误一律判不可用。
+        mirrorLatencyMs[id] =
+            _isRouteProbeSuccess(
+              resp.statusCode,
+              resp.headers.contentType?.mimeType,
+            )
+            ? sw.elapsedMilliseconds
+            : -1;
         await resp.drain<void>().timeout(
           const Duration(seconds: 2),
           onTimeout: () {},
         );
       } catch (_) {
-        accelLatencyMs[id] = -1;
+        mirrorLatencyMs[id] = -1;
       } finally {
         client?.close(force: true);
       }
@@ -662,7 +949,7 @@ Future<Map<String, int>> probeAccelerator() async {
           ).apply('https://github.com/favicon.ico'),
         ),
     ]);
-    return {...mirrorLatencyMs, ...accelLatencyMs};
+    return Map.of(mirrorLatencyMs);
   } finally {
     _probingAccel = false;
   }

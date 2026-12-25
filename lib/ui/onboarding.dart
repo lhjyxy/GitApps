@@ -215,7 +215,24 @@ class _OnboardingPageState extends State<OnboardingPage> {
     iconFrameColor = s.iconFrameColor;
     hapticsEnabled = s.haptics;
     if (s.backgroundAutoUpdate != beforeBackground) {
-      PlatformBridge.instance.setBackgroundAutoUpdate(s.backgroundAutoUpdate);
+      final target = s.backgroundAutoUpdate;
+      PlatformBridge.instance.setBackgroundAutoUpdate(target).then((ok) {
+        if (!ok && mounted && s.backgroundAutoUpdate == target) {
+          // 原生登记失败回滚开关并明示，不假装后台任务已开。
+          widget.state.updateSettings(
+            (x) => x.backgroundAutoUpdate = beforeBackground,
+          );
+          setState(() {});
+          showBanner(
+            context,
+            tr(
+              '后台自动更新登记失败，开关已恢复',
+              'Background auto-update registration failed; switch restored',
+            ),
+            error: true,
+          );
+        }
+      });
     }
     if (mounted) setState(() {});
   }
@@ -223,6 +240,15 @@ class _OnboardingPageState extends State<OnboardingPage> {
   void _finish() {
     if (_finished) return;
     _finished = true;
+    // 迁移重开明示已在本页展示（更新引导页首）：完成/跳过
+    // 时才落已看标记并持久化，一次性不重复打扰；中途杀进程
+    // 未走到这里则下次更新引导仍明示。
+    if (shouldShowAccelReopenNotice(
+      s,
+      onboardingForUpdate: widget.state.onboardingForUpdate,
+    )) {
+      _update((x) => x.accelReopenNoticeShown = true);
+    }
     // 完成与跳过共用：记录当前版本为 lastSeen，同版本不再重弹，
     // 下次更新后再弹；已有设置不动。
     widget.state.completeOnboarding();
@@ -301,19 +327,46 @@ class _OnboardingPageState extends State<OnboardingPage> {
     );
   }
 
+  /// 加速扩池迁移重开线路的一次性明示（与安卓同文案）：
+  /// 明说曾被迁移重开、无法自动还原、请到加速线路页复查
+  /// 手动关闭；只对更新引导且未看过的用户出现一次。
+  Widget _accelReopenNotice() => DecorationListItem(
+    leading: const GlyphIcon(AppGlyphs.info),
+    title: Text(
+      tr(
+        '请复查加速线路：此前迁移曾重开你手动关闭的线路',
+        'Please re-check acceleration routes: an earlier migration re-enabled routes you had turned off',
+      ),
+    ),
+    subtitle: Text(
+      tr(
+        '此前一个版本的加速扩池迁移清掉了关闭名单，你手动关闭的加速线路与下载/搜索镜像可能已被重新开启，软件无法知道你原来关的是哪几条、不能自动还原。请到「设置 → 下载与更新 → 加速线路与优先级」逐条复查，不信任的线路请手动重新关闭（下载/搜索镜像在同页「镜像优先级」复查）。今后更新不会再重开你手动关闭的线路。此提示只出现一次。',
+        'An earlier acceleration-pool migration cleared the disabled list, so acceleration routes and download/search mirrors you had turned off yourself may have been re-enabled; the app cannot know which ones or restore them automatically. Please re-check each route in Settings → Downloads & updates → Acceleration routes & priority and turn off any you do not trust again (download/search mirrors under Mirror priority on the same page). Future updates will not re-enable routes you turn off. This notice appears only once.',
+      ),
+    ),
+  );
+
   /// GitHub 加速开关（v1.5.1.1 定版默认开+全部加速/全局模式，
   /// 引导页可关闭）：开=全部加速含登录走线路，关=不走加速；
   /// 安全档在设置里改。改动即时持久化，关了不被默认值顶回。
   Widget _accelSwitch(AppSettings s) => _switch(
     tr('GitHub 加速（全局模式）', 'GitHub acceleration (full mode)'),
     tr(
-      '默认开启：搜索、下载与登录都走加速线路，不占 VPN；'
-          '线路运营方理论上能看到登录过程，不想用可在这里关闭，'
-          '或到设置改安全档（登录直连）',
-      'On by default: search, downloads and sign-in use '
-          'acceleration routes, no VPN; route operators could '
-          'theoretically see sign-in, turn it off here or switch '
-          'to Safe mode (direct sign-in) in Settings',
+      '默认开启：搜索、下载、申请登录码与轮询都走加速线路，不占 VPN；'
+          '登录码与 Token 会经胜出线路运营方，运营方理论上可见；'
+          '授权页（输密码与二次验证码）永远直连 GitHub 官方地址。'
+          '不想用可在这里关闭，或到设置改安全档（登录全直连）。'
+          '今后你手动关闭的线路不会被更新自动重开，新增默认开启'
+          '的线路可在设置里逐条开启或恢复默认优先级',
+      'On by default: search, downloads, sign-in code and polling '
+          'use acceleration routes, no VPN; the device code and '
+          'token pass through the winning route operator, who could '
+          'theoretically see them; the authorization page (password '
+          'and two-factor code) always opens official GitHub '
+          'directly. Turn it off here or switch to Safe mode (fully '
+          'direct sign-in) in Settings. From now on, routes you '
+          'turn off manually are never re-enabled by updates; '
+          'newly default-on routes can be enabled in Settings',
     ),
     s.accelEnabled,
     (v) => _update((x) {
@@ -509,6 +562,13 @@ class _OnboardingPageState extends State<OnboardingPage> {
         // 更新相关选项（真设置即时生效）；首次版只列当前版本。
         return [
           if (widget.state.onboardingForUpdate) ...[
+            // 迁移重开一次性明示放更新页首位，看过完成/跳过
+            // 后落标记不再出现。
+            if (shouldShowAccelReopenNotice(
+              s,
+              onboardingForUpdate: widget.state.onboardingForUpdate,
+            ))
+              _accelReopenNotice(),
             _accelSwitch(s),
             _switch(
               tr('自动翻译', 'Auto-translate'),
@@ -844,7 +904,10 @@ class _OnboardingPageState extends State<OnboardingPage> {
             tr('翻译搜索', 'Translation search'),
             tr('母语词扩展英文搜仓库', 'Native word expansion English search repository'),
             s.translationSearch,
-            (v) => _update((x) => x.translationSearch = v),
+            (v) => _update((x) {
+              x.translationSearch = v;
+              if (v) x.autoTranslate = true; // 分项依赖总开关，联动开
+            }),
           ),
           _switch(
             tr('预加载', 'Preload'),
@@ -863,17 +926,6 @@ class _OnboardingPageState extends State<OnboardingPage> {
           ),
         ];
       case 4:
-        // 线程档位含当前值：设置滑杆调出的非档位值（如 20）
-        // 也能在引导页正确显示选中，不出现下标 -1。
-        final threadOptions = <int>{
-          4,
-          8,
-          16,
-          32,
-          64,
-          128,
-          s.downloadThreads,
-        }.toList()..sort();
         const methods = [
           'auto',
           'inApp',
@@ -893,15 +945,54 @@ class _OnboardingPageState extends State<OnboardingPage> {
             s.mirrorEnabled,
             (v) => _update((x) => x.mirrorEnabled = v),
           ),
-          _choice(
-            tr('下载线程', 'Download thread'),
-            tr(
-              '${s.downloadThreads} 线程（默认 32，上限 128）',
-              '${s.downloadThreads} threads (default 32, max 128)',
+          // 精确调节：原生步进 ±1 + 点数值输入，不再档位
+          // 单选，任意 1–128 都能调出。
+          DecorationListItem(
+            title: Text(
+              tr('下载线程', 'Download thread'),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
             ),
-            [for (final n in threadOptions) tr('$n 线程', '$n threads')],
-            threadOptions.indexOf(s.downloadThreads),
-            (v) => _update((x) => x.downloadThreads = threadOptions[v]),
+            subtitle: Text(
+              tr(
+                '${s.downloadThreads} 线程（默认 32，上限 128）',
+                '${s.downloadThreads} threads (default 32, max 128)',
+              ),
+            ),
+            trailing: NumberStepperTrailing(
+              value: s.downloadThreads.toDouble(),
+              valueLabel: '${s.downloadThreads}',
+              min: 1,
+              max: 128,
+              semanticLabel: tr('下载线程', 'Download thread'),
+              onChanged: (v) => _update((x) => x.downloadThreads = v.round()),
+              onTapValue: () async {
+                final v = await showAppNumberDialog(
+                  context,
+                  title: tr('下载线程数', 'Download threads'),
+                  value: s.downloadThreads.toDouble(),
+                  min: 1,
+                  max: 128,
+                  integer: true,
+                  suffixText: tr('线程', 'Thread'),
+                );
+                if (v != null) {
+                  _update((x) => x.downloadThreads = v.round());
+                }
+              },
+            ),
+            onPressed: () async {
+              final v = await showAppNumberDialog(
+                context,
+                title: tr('下载线程数', 'Download threads'),
+                value: s.downloadThreads.toDouble(),
+                min: 1,
+                max: 128,
+                integer: true,
+                suffixText: tr('线程', 'Thread'),
+              );
+              if (v != null) _update((x) => x.downloadThreads = v.round());
+            },
           ),
           _choice(
             tr('安装方式', 'Installation method'),
@@ -983,7 +1074,10 @@ class _OnboardingPageState extends State<OnboardingPage> {
               'It is enabled by default and can be translated into the target language. It can also be turned on and off in the browser menu.',
             ),
             s.browserTranslate,
-            (v) => _update((x) => x.browserTranslate = v),
+            (v) => _update((x) {
+              x.browserTranslate = v;
+              if (v) x.autoTranslate = true; // 分项依赖总开关，联动开
+            }),
           ),
         ];
       case 5:
@@ -1054,7 +1148,7 @@ class _OnboardingPageState extends State<OnboardingPage> {
         // 本地收藏不是 GitHub 星标：未登录时收藏了也只能说已收藏，
         // 不能显示「已星标」并禁用入口（假星标）。
         final localFavorite = widget.state.isFavorite('lhjyxy/GitApps');
-        final starred = loggedIn && localFavorite;
+        final starred = widget.state.isStarred('lhjyxy/GitApps');
         return [
           DecorationListItem(
             leading: const GlyphIcon(AppGlyphs.star),

@@ -38,6 +38,7 @@ class AppSettings {
     this.defaultTab = 0, // 0发现 1搜索 2已装 3收藏 4设置
     this.defaultCategory = 0, // 0推荐 1趋势 2最新 3最受欢迎
     this.targetArch = TargetArch.arm64,
+    this.downloadPlatform = DownloadPlatform.ios, // 下载包系统，iOS 版默认 iOS
     this.autoRecognize = false, // iOS 读不到已装列表，不做自动识别
     this.versionNameAutoAssociate =
         false, // 版本+下载名称双相同自动关联，默认关（lhj 2026-12-25 定版）
@@ -63,6 +64,7 @@ class AppSettings {
     this.mirrorTemplate = '',
     List<String>? mirrorOrder,
     List<String>? mirrorDisabled,
+    List<String>? mirrorUserDisabled,
     this.frameDiagnostics = false, // 帧率诊断开关，默认关（关时零采集）
     this.showSearchTab = true,
     this.showHomeSearchBox = true, // 首页上方搜索框，默认开可关
@@ -80,10 +82,15 @@ class AppSettings {
     this.accelMode = accelModeFull, // 默认全部加速（全局模式，含登录）；safe 安全档可在设置改
     this.accelFullAck = true, // 默认全局已在引导页明示可关闭；手动切全部加速仍弹风险确认
     this.accelDefaultApplied = true, // v1.5.1.1 默认开+全局一次性迁移标记，防重复强制
+    this.accelPoolV2Applied = true, // 旧扩池迁移标记（清关闭名单口径，已被 V3 取代，保留兼容）
+    this.accelPoolV3Applied = true, // 扩池保留用户关闭名单迁移标记（找茬 P1-5）
+    this.accelReopenNoticeShown =
+        true, // 迁移重开线路一次性明示已看标记（找茬 P1-4）；全新安装默认已看不打扰，旧存档缺字段待明示
     this.accelCustomTemplate = '', // 自填加速地址模板（https）
     this.accelManualRouteId = '', // 手动指定线路，空=自动选线
     List<String>? accelRouteOrder,
     List<String>? accelRouteDisabled,
+    List<String>? accelRouteUserDisabled,
     this.accelServiceAddresses = const {},
     this.searchMirrorAuto = true, // 搜索无结果/联网失败自动切镜像，默认开
     this.loadFailureWaitSeconds = 5, // 加载瞬时失败先重试，至少等这么久再报失败
@@ -154,7 +161,17 @@ class AppSettings {
            ? List.of(defaultAccelRouteDisabled)
            : [
                ...{...accelRouteDisabled},
-             ];
+             ],
+       mirrorUserDisabled = [
+         ...{
+           ...(mirrorUserDisabled ?? const <String>[]).where(
+             defaultMirrorOrder.contains,
+           ),
+         },
+       ],
+       accelRouteUserDisabled = [
+         ...{...(accelRouteUserDisabled ?? const <String>[])},
+       ];
 
   String themeMode;
   int seedColor;
@@ -168,6 +185,7 @@ class AppSettings {
   int defaultTab;
   int defaultCategory;
   TargetArch targetArch;
+  DownloadPlatform downloadPlatform; // 下载包系统，默认 iOS
   bool autoRecognize;
   bool versionNameAutoAssociate; // 历史/最新版本与已装相同且下载详情名称相同时自动关联，默认关
   bool autoCheckUpdates;
@@ -191,7 +209,8 @@ class AppSettings {
   String mirrorName;
   String mirrorTemplate;
   List<String> mirrorOrder; // 镜像优先级（下载+搜索共用，点按上移）
-  List<String> mirrorDisabled; // 已关闭的镜像 id
+  List<String> mirrorDisabled; // 已关闭的镜像 id（下载+搜索镜像池共用）
+  List<String> mirrorUserDisabled; // 用户手动关闭的镜像 id（迁移永不重开，P1-5）
   bool frameDiagnostics;
   bool showSearchTab;
   bool showHomeSearchBox;
@@ -209,10 +228,14 @@ class AppSettings {
   String accelMode;
   bool accelFullAck;
   bool accelDefaultApplied;
+  bool accelPoolV2Applied;
+  bool accelPoolV3Applied;
+  bool accelReopenNoticeShown; // 迁移重开线路明示已看（一次性，P1-4）
   String accelCustomTemplate;
   String accelManualRouteId;
   List<String> accelRouteOrder; // 加速优先级，默认免注册稳定组在前
   List<String> accelRouteDisabled; // 加速线路单独关闭名单
+  List<String> accelRouteUserDisabled; // 用户手动关闭的加速线路 id（迁移永不重开，P1-5）
   Map<String, String> accelServiceAddresses; // 需注册自建服务地址
   bool searchMirrorAuto;
   int loadFailureWaitSeconds; // 0~30 秒，默认 5；0=失败立即显示
@@ -295,10 +318,17 @@ class AppSettings {
     accelMode = fresh.accelMode;
     accelFullAck = fresh.accelFullAck;
     accelDefaultApplied = fresh.accelDefaultApplied;
+    accelPoolV2Applied = fresh.accelPoolV2Applied;
+    accelPoolV3Applied = fresh.accelPoolV3Applied;
+    // 恢复默认是用户显式动作，不重新弹迁移重开明示。
+    accelReopenNoticeShown = fresh.accelReopenNoticeShown;
     accelCustomTemplate = fresh.accelCustomTemplate;
     accelManualRouteId = fresh.accelManualRouteId;
     accelRouteOrder = List.of(fresh.accelRouteOrder);
     accelRouteDisabled = List.of(fresh.accelRouteDisabled);
+    // 恢复默认是用户显式动作：手动关闭记录随之清掉，
+    // 之后再手动关的重新记录、迁移仍不重开。
+    accelRouteUserDisabled = List.of(fresh.accelRouteUserDisabled);
     accelServiceAddresses = Map.of(fresh.accelServiceAddresses);
   }
 
@@ -315,6 +345,7 @@ class AppSettings {
     'defaultTab': defaultTab,
     'defaultCategory': defaultCategory,
     'targetArch': targetArch.id,
+    'downloadPlatform': downloadPlatform.id,
     'autoRecognize': autoRecognize,
     'versionNameAutoAssociate': versionNameAutoAssociate,
     'autoCheckUpdates': autoCheckUpdates,
@@ -338,6 +369,7 @@ class AppSettings {
     'mirrorTemplate': mirrorTemplate,
     'mirrorOrder': mirrorOrder,
     'mirrorDisabled': mirrorDisabled,
+    'mirrorUserDisabled': mirrorUserDisabled,
     'frameDiagnostics': frameDiagnostics,
     'showSearchTab': showSearchTab,
     'showHomeSearchBox': showHomeSearchBox,
@@ -355,10 +387,14 @@ class AppSettings {
     'accelMode': accelMode,
     'accelFullAck': accelFullAck,
     'accelDefaultApplied': accelDefaultApplied,
+    'accelPoolV2Applied': accelPoolV2Applied,
+    'accelPoolV3Applied': accelPoolV3Applied,
+    'accelReopenNoticeShown': accelReopenNoticeShown,
     'accelCustomTemplate': accelCustomTemplate,
     'accelManualRouteId': accelManualRouteId,
     'accelRouteOrder': accelRouteOrder,
     'accelRouteDisabled': accelRouteDisabled,
+    'accelRouteUserDisabled': accelRouteUserDisabled,
     'accelServiceAddresses': accelServiceAddresses,
     'searchMirrorAuto': searchMirrorAuto,
     'loadFailureWaitSeconds': loadFailureWaitSeconds,
@@ -426,6 +462,8 @@ class AppSettings {
       defaultTab: safeInt(j['defaultTab']).clamp(0, 4),
       defaultCategory: safeInt(j['defaultCategory']).clamp(0, 4),
       targetArch: TargetArch.arm64, // iOS 真机固定 arm64，旧配置不带入其他架构
+      // 下载包系统默认 iOS：缺字段/坏值回落 iOS，用户选过其它系统持久化保留。
+      downloadPlatform: DownloadPlatform.fromId(safeStr(j['downloadPlatform'])),
       autoRecognize: false, // iOS 系统不允许读取已装列表
       // 版本+下载名称自动关联默认关：旧数据无字段/坏值一律关，
       // 只有用户在设置/引导页明确打开才生效（导入配置同口径）。
@@ -543,6 +581,26 @@ class AppSettings {
           ? safeBool(j['accelFullAck'])
           : true,
       accelDefaultApplied: safeBool(j['accelDefaultApplied']),
+      accelPoolV2Applied: safeBool(j['accelPoolV2Applied']),
+      accelPoolV3Applied: safeBool(j['accelPoolV3Applied']),
+      // 迁移重开明示（P1-4）：旧存档/旧备份缺字段=还没看过，
+      // 更新引导页一次性明示；全新安装空存档不打扰；已看过
+      // 以显式字段持久化，之后不再重复弹。
+      accelReopenNoticeShown: j['accelReopenNoticeShown'] is bool
+          ? safeBool(j['accelReopenNoticeShown'])
+          : j.isEmpty,
+      mirrorUserDisabled:
+          (j['mirrorUserDisabled'] is List
+                  ? (j['mirrorUserDisabled'] as List)
+                  : const [])
+              .whereType<String>()
+              .toList(),
+      accelRouteUserDisabled:
+          (j['accelRouteUserDisabled'] is List
+                  ? (j['accelRouteUserDisabled'] as List)
+                  : const [])
+              .whereType<String>()
+              .toList(),
       accelCustomTemplate:
           isValidAccelTemplate(safeStr(j['accelCustomTemplate']))
           ? safeStr(j['accelCustomTemplate']).trim()
@@ -712,3 +770,86 @@ String tabBarDisplayLabel({
   if (selectedLabelOnly && !selected) return '';
   return label;
 }
+
+/// 扩池迁移只开启「现在默认开且用户没手动关过」的线路
+/// （纯逻辑可单测，找茬 P1-5）：关闭名单里属于当前默认关
+/// 的保留、用户手动关过的保留，其余（旧默认关、新默认开、
+/// 且无手动关闭记录）才从关闭名单移除即开启。下载/搜索
+/// 镜像池与加速线路池共用同一口径。
+List<String> reopenDefaultOpenOnly({
+  required List<String> disabled,
+  required List<String> userDisabled,
+  required List<String> defaultDisabled,
+}) {
+  final user = userDisabled.toSet();
+  final defaults = defaultDisabled.toSet();
+  return [
+    for (final id in disabled)
+      if (defaults.contains(id) || user.contains(id)) id,
+  ];
+}
+
+/// 把当前关闭名单里「现在默认开却关着」的条目记为用户手动
+/// 关闭（导入备份/历史数据无手动记录时的保守口径）：宁可
+/// 不自动开启，也绝不静默重开用户因不信任关掉的线路；
+/// 用户想开可在设置里逐条开启或恢复默认优先级。
+void seedUserClosedFromDisabled(AppSettings settings) {
+  for (final id in settings.mirrorDisabled) {
+    if (!defaultMirrorDisabled.contains(id) &&
+        !settings.mirrorUserDisabled.contains(id)) {
+      settings.mirrorUserDisabled.add(id);
+    }
+  }
+  for (final id in settings.accelRouteDisabled) {
+    if (!defaultAccelRouteDisabled.contains(id) &&
+        !settings.accelRouteUserDisabled.contains(id)) {
+      settings.accelRouteUserDisabled.add(id);
+    }
+  }
+}
+
+/// 加速扩池迁移 V3（纯逻辑，load 时调用并落盘，找茬 P1-5）：
+/// 只开启新增默认开且用户没手动关过的线路，绝不清用户
+/// 手动关闭名单。
+/// - 未迁过 V3 的老用户：先把现有「默认开却关着」保守记为
+///   用户手动关闭（历史无记录、无法区分旧默认与手动关闭，
+///   按保留关闭名单处理），再按 [reopenDefaultOpenOnly]
+///   只开启新增默认开且无手动关闭记录的线路；目录新增的
+///   线路本就不在关闭名单里，天然默认开。V2 标记一并置真，
+///   旧清名单迁移永不再跑。
+/// - 全新安装：构造默认已是扩池后口径，只补标记。
+/// - 之后用户在设置里手动关的线路记入 userDisabled 名单，
+///   任何后续扩池迁移都不得重开（UI 开关须同步记录）。
+/// 返回是否改动（需落盘）。
+bool migrateAccelPoolPreservingUserClosed(
+  AppSettings settings, {
+  required bool hadStoredSettings,
+}) {
+  if (settings.accelPoolV3Applied) return false;
+  settings.accelPoolV3Applied = true;
+  settings.accelPoolV2Applied = true;
+  if (!hadStoredSettings) return true;
+  seedUserClosedFromDisabled(settings);
+  settings.mirrorDisabled = reopenDefaultOpenOnly(
+    disabled: settings.mirrorDisabled,
+    userDisabled: settings.mirrorUserDisabled,
+    defaultDisabled: defaultMirrorDisabled,
+  );
+  settings.accelRouteDisabled = reopenDefaultOpenOnly(
+    disabled: settings.accelRouteDisabled,
+    userDisabled: settings.accelRouteUserDisabled,
+    defaultDisabled: defaultAccelRouteDisabled,
+  );
+  return true;
+}
+
+/// 扩池迁移曾可能重开用户手动关闭的线路且无法还原时，
+/// 是否在更新引导页一次性明示（纯逻辑可单测，找茬 P1-4）。
+/// 只在更新引导（已有设置、版本变化）且还没看过时明示；
+/// 全新安装/已看过不重复打扰。明示后由引导页完成/跳过时
+/// 置 [AppSettings.accelReopenNoticeShown] 并持久化，中途
+/// 杀进程未完成则下次仍明示，不假装看过。
+bool shouldShowAccelReopenNotice(
+  AppSettings settings, {
+  required bool onboardingForUpdate,
+}) => onboardingForUpdate && !settings.accelReopenNoticeShown;

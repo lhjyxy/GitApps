@@ -56,7 +56,7 @@ void main() {
       defaultMirrorDisabled,
       forSearch: true,
     );
-    expect(search.map((m) => m.id), contains('hackclub_api'));
+    expect(search.map((m) => m.id), isNot(contains('hackclub_api'))); // 扩池核实后默认关
     expect(search.map((m) => m.id), isNot(contains('kkgithub')));
   });
 

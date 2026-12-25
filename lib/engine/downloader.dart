@@ -86,7 +86,10 @@ typedef DownloadProgress = void Function(
 
 /// 文件名净化：只取 basename，白名单字符（字母/数字/CJK 与 ._-+()[]），
 /// 其余替换为 _；拒绝 . / .. / 空名与 .part/.meta 等引擎保留后缀，
-/// 长度封顶保留扩展名。防 ../ 穿越与绝对路径落盘。
+/// 按 UTF-8 字节截断到 ≤200 并保留扩展名（旧实现按字符数
+/// 180 封顶，180 个 CJK 字符是 540 字节，超文件系统 255
+/// 字节上限落盘直接失败；200 字节给 .partN/.meta.json
+/// 等引擎后缀留足余量）。防 ../ 穿越与绝对路径落盘。
 String safeDownloadFileName(String raw) {
   var name = raw.trim().replaceAll('\\', '/');
   name = name.split('/').last;
@@ -108,10 +111,23 @@ String safeDownloadFileName(String raw) {
       RegExp(r'\.part\d+$').hasMatch(lower)) {
     name = '${name}_file';
   }
-  if (name.length > 180) {
+  if (utf8.encode(name).length > 200) {
     final dot = name.lastIndexOf('.');
     final ext = dot > 0 && name.length - dot <= 12 ? name.substring(dot) : '';
-    name = '${name.substring(0, 180 - ext.length)}$ext';
+    final stem = ext.isEmpty ? name : name.substring(0, dot);
+    // 主干按 rune 逐个装进字节预算，绝不切碎多字节字符。
+    final budget = 200 - utf8.encode(ext).length;
+    final buf = StringBuffer();
+    var used = 0;
+    for (final rune in stem.runes) {
+      final ch = String.fromCharCode(rune);
+      final bytes = utf8.encode(ch).length;
+      if (used + bytes > budget) break;
+      buf.write(ch);
+      used += bytes;
+    }
+    final trimmedStem = buf.toString().replaceAll(RegExp(r'[. ]+$'), '');
+    name = '${trimmedStem.isEmpty ? 'download' : trimmedStem}$ext';
   }
   return name;
 }
@@ -229,10 +245,27 @@ bool isFatalLineError(Object e) {
         .firstMatch(text);
     if (m != null) {
       final status = int.parse(m.group(1)!);
-      return status < 500; // 4xx 确定性失败；5xx 瞬时可重试
+      // 403/408/416/429 多为并发限流、签名过期或 Range
+      // 兼容问题：探针已证明文件存在时，一块被拒不等于
+      // 整线死亡。降并发回队尾重试，见 _segmented。
+      if (status == 403 || status == 408 || status == 416 || status == 429) {
+        return false;
+      }
+      return status < 500; // 其余 4xx 确定性失败；5xx 瞬时可重试
     }
   }
   return false;
+}
+
+/// 是否并发限流/Range 兼容类拒绝（403/408/416/429）：
+/// 这类错误立刻重试同一块只会继续撞限流，应降并发、
+/// 回队尾、稍等再试，而不是判整线死亡或四连重试。
+bool isRateLimitLineError(Object e) {
+  if (e is! HttpException) return false;
+  final m = RegExp(r'(?:range not honored:|HTTP )\s*(\d{3})').firstMatch('$e');
+  if (m == null) return false;
+  final status = int.parse(m.group(1)!);
+  return status == 403 || status == 408 || status == 416 || status == 429;
 }
 
 /// 是否连接类失败（供 UI 一键镜像重试判定）。
@@ -533,12 +566,17 @@ class _Probe {
     this.etag = '',
     this.lastModified = '',
     this.contentType = '',
+    this.probeRejected = false,
   });
   final int total;
   final bool rangeSupported;
   final String etag;
   final String lastModified;
   final String contentType;
+
+  /// 探针被拒（403/405/416/501）退单连接真试：此时
+  /// contentType 是拒绝页的 html，不能当镜像错误页截杀。
+  final bool probeRejected;
 }
 
 /// 下载停滞判定（开源参数口径，移动端收紧）：
@@ -625,6 +663,13 @@ class DownloadEngine {
   /// 放弃该线路切下一个镜像源；已在下载（有新字节）不受影响。
   static const zeroByteSwitchTimeout = Duration(seconds: 5);
 
+  /// 多线程慢启动：首批至多 8 条连接，块成功后逐步
+  /// 加到设置线程数。多条连接同秒涌向镜像/GitHub 签名
+  /// 地址易触发并发限流（403/429），一块被拒旧实现就判
+  /// 整线死亡 0 字节换线；慢启动 + 限流降并发回队尾，
+  /// 好线路仍能爬满设置线程数。
+  static const initialWorkers = 8;
+
   final Set<HttpClient> _activeClients = {};
   DownloadCancelToken? _token;
 
@@ -657,6 +702,9 @@ class DownloadEngine {
 
   HttpClient _newClient() {
     final client = _clientFactory()
+      // 关 gzip 自动解压：Range 偏移是压缩域字节，自动解压会让
+      // have 数解压后字节、分片错位（镜像兼容雷，aria2/curl 同口径）。
+      ..autoUncompress = false
       ..connectionTimeout = const Duration(seconds: 10)
       ..userAgent = userAgent.isEmpty ? null : userAgent
       ..maxConnectionsPerHost = maxConnections + 2;
@@ -877,8 +925,11 @@ class DownloadEngine {
     required void Function(_ProgressTracker) onTracker,
   }) async {
     final probe = await _probe(url);
-    final isIpa = dest.path.toLowerCase().endsWith('.ipa');
-    if (isIpa && probe.contentType.contains('text/html')) {
+    final lowerDest = dest.path.toLowerCase();
+    final isIpa = lowerDest.endsWith('.ipa') || lowerDest.endsWith('.tipa');
+    if (isIpa &&
+        !probe.probeRejected &&
+        probe.contentType.contains('text/html')) {
       throw DownloadException(
         tr(
           '该线路返回的是网页而非安装包（镜像错误页），已换线路',
@@ -1155,7 +1206,9 @@ class DownloadEngine {
         final range = _parseContentRange(
           response.headers.value('content-range'),
         );
-        if (range != null && range.start == 0 && range.total > 0) {
+        if (range != null && range.start == 0) {
+          // Content-Range: bytes 0-0/* 也算支持分片，总长
+          // 由 expectedSize 兜底，不降单连接。
           total = range.total;
           supported = true;
         }
@@ -1166,6 +1219,20 @@ class DownloadEngine {
       _closeClient(client);
       if (status == 502 || status == 503 || status == 504) {
         throw _TransientGateway(status);
+      }
+      // 探针被拒不等于文件下不了：部分镜像对 bytes=0-0
+      // 探针回 403/405/416/501，正常 GET 却能下。此时
+      // 按「不支持分片」退单连接真试一次，单连接再被拒
+      // 才算本线路失败；旧实现探针一拒整线 0 字节换线。
+      if (status == 403 || status == 405 || status == 416 || status == 501) {
+        return _Probe(
+          total: 0,
+          rangeSupported: false,
+          etag: etag,
+          lastModified: lastModified,
+          contentType: contentType,
+          probeRejected: true,
+        );
       }
       if (status >= 400) {
         throw DownloadException(
@@ -1178,6 +1245,9 @@ class DownloadEngine {
                   '下载服务器返回 HTTP $status，可换镜像重试',
                   'The download server returns HTTP $status, you can change the mirror and try again.',
                 ),
+          // 429/5xx 是瞬时限流/网关错误：本线路退避重试，
+          // 不当确定性失败立即换线。
+          transient: status == 429 || status >= 500,
         );
       }
       return _Probe(
@@ -1257,13 +1327,40 @@ class DownloadEngine {
     // 避免其余块继续写文件与合并/清理竞态。
     var failed = false;
     var rangeIgnored = false;
-    Future<void> runWorker() async {
+    // 单块失败回队尾轮次：瞬时失败（重置/5xx/单块超时
+    // 重试耗尽）先把该块放回队尾让其他连接继续下，
+    // 不因一块拖垮整条好线路频繁换节点；同一块回队
+    // 3 轮仍失败、或确定性失败/整线看门狗判死，
+    // 才放弃本线路换下一条。
+    final chunkFailureRounds = <int, int>{};
+    // 慢启动 + 限流降并发（见 initialWorkers）：首批至多
+    // 8 条连接，块成功后逐步加到设置线程数；撞 403/429
+    // 限流时把并发上限减半（1 秒内只减一次，防同批失败
+    // 一口气砍到 1），超限连接领完当前块后退出。
+    final initialDownloaded = downloaded;
+    // 慢启动上限从首批起步，成功爬坡才抬高；限流减半
+    // 减的是当前上限（从设置线程数减时首批 8 下毫无作用，
+    // 限流信号会被吞）。
+    var maxWorkers = math.min(
+      initialWorkers,
+      workers.clamp(1, math.max(1, queue.length)),
+    );
+    var spawnedWorkers = 0;
+    var activeWorkers = 0;
+    var chunkSuccesses = 0;
+    var consecutiveChunkFailures = 0;
+    var lastReduceAt = DateTime.fromMillisecondsSinceEpoch(0);
+    Object? firstWorkerError;
+    final workersDone = Completer<void>();
+    late void Function() spawnWorker;
+    Future<void> runWorker(int workerIndex) async {
       // 每条连接复用同一个 HttpClient 领多块（keep-alive）：
       // 旧实现每段新建连接做 TLS 握手，块越多尾部越拖；
       // 出错才关掉重建。
       HttpClient? client;
       try {
         while (!failed) {
+          if (activeWorkers > maxWorkers) return;
           if (queueHead >= queue.length) return;
           final i = queue[queueHead++];
           inFlight++;
@@ -1284,6 +1381,55 @@ class DownloadEngine {
               // 停滞快速重开、不退避（见 _segmentWithRetry）。
               isTail: () => remainingChunks() <= 2,
             );
+            chunkSuccesses++;
+            consecutiveChunkFailures = 0;
+            // 慢启动爬坡：每成功 2 块抬高一条上限并补员，
+            // 直到设置线程数；限流降下来的上限同法恢复。
+            if (chunkSuccesses % 2 == 0 && maxWorkers < workers) {
+              maxWorkers++;
+              if (activeWorkers < maxWorkers &&
+                  queue.length - queueHead > inFlight) {
+                spawnWorker();
+              }
+            }
+          } catch (e) {
+            if (e is _RangeIgnored ||
+                e is DownloadCancelledException ||
+                failed ||
+                _lineDead ||
+                isFatalLineError(e)) {
+              rethrow;
+            }
+            final rounds = (chunkFailureRounds[i] ?? 0) + 1;
+            chunkFailureRounds[i] = rounds;
+            if (rounds >= 3) rethrow;
+            consecutiveChunkFailures++;
+            // 零进展失败预算：整线一块都没下成却连续失败
+            // 多次，说明本线路真下不了，放弃换线；不能让
+            // 多块轮流回队尾把镜像打爆、把换线拖到
+            // 看门狗超时。已有数据进账时不设预算，靠
+            // 单块轮次与整线看门狗收尾。
+            if (downloaded <= initialDownloaded &&
+                consecutiveChunkFailures > math.max(8, workers * 2)) {
+              rethrow;
+            }
+            // 回队尾：本连接已在重试内关闭，下一块重建；
+            // 其他连接不受影响继续进数据。
+            client = null;
+            queue.add(i);
+            if (isRateLimitLineError(e)) {
+              final now = DateTime.now();
+              if (now.difference(lastReduceAt) >= const Duration(seconds: 1)) {
+                lastReduceAt = now;
+                maxWorkers = math.max(
+                  1,
+                  math.min(maxWorkers, activeWorkers) ~/ 2,
+                );
+              }
+              // 限流冷却：本连接等 1 秒再领下一块，
+              // 不立刻再撞限流。
+              await _delay(const Duration(seconds: 1));
+            }
           } finally {
             inFlight--;
           }
@@ -1300,9 +1446,41 @@ class DownloadEngine {
       }
     }
 
+    spawnWorker = () {
+      final index = spawnedWorkers++;
+      activeWorkers++;
+      runWorker(index)
+          .then(
+            (_) {},
+            onError: (Object e) {
+              firstWorkerError ??= e;
+            },
+          )
+          .whenComplete(() {
+            activeWorkers--;
+            if (activeWorkers == 0 && !workersDone.isCompleted) {
+              final err = firstWorkerError;
+              if (err != null) {
+                workersDone.completeError(err);
+              } else {
+                workersDone.complete();
+              }
+            }
+          });
+    };
     try {
-      final workerCount = workers.clamp(1, math.max(1, queue.length));
-      await Future.wait([for (var w = 0; w < workerCount; w++) runWorker()]);
+      if (queue.isEmpty) {
+        // 续传已下满：无块可领，直接合并。
+      } else {
+        final firstBatch = math.min(
+          math.min(initialWorkers, maxWorkers),
+          queue.length,
+        );
+        for (var w = 0; w < firstBatch; w++) {
+          spawnWorker();
+        }
+        await workersDone.future;
+      }
     } catch (_) {
       if (rangeIgnored) throw _RangeIgnored();
       rethrow;
@@ -1381,6 +1559,9 @@ class DownloadEngine {
         lastError = e;
         // 连接被拒绝等本线路确定性失败：不退避重试，立即切线路。
         if (isFatalLineError(e)) break;
+        // 限流拒绝不在本块四连重试撞墙：交回队尾降并发
+        // 冷却后再试（见 _segmented）。
+        if (isRateLimitLineError(e)) break;
         // 分片停滞超时重开一次仍停滞：本线路已假死，
         // 不再重试拖时间，抛错由外层换新线路继续下。
         // 尾块多给一次快速重开机会（3 秒一轮成本低）。
@@ -1559,7 +1740,12 @@ class DownloadEngine {
             '下载服务器返回 HTTP ${response.statusCode}，可换镜像重试',
             'The download server returns HTTP ${response.statusCode}, you can change the mirror and try again.',
           ),
-          transient: response.statusCode == 429 || response.statusCode >= 500,
+          // 403 与分片口径一致按限流瞬时错误重试，
+          // 不一击换线（小文件/单连接线路同理）。
+          transient:
+              response.statusCode == 403 ||
+              response.statusCode == 429 ||
+              response.statusCode >= 500,
         );
       }
       var append = false;

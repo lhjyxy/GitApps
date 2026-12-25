@@ -23,6 +23,7 @@ final class GitAppsWebViewFactory: NSObject, FlutterPlatformViewFactory {
         let params = args as? [String: Any] ?? [:]
         return GitAppsWebView(frame: frame, viewId: viewId,
                               url: params["url"] as? String ?? "",
+                              mirrorSpecs: params["mirrorSpecs"] as? [String] ?? [],
                               messenger: messenger)
     }
     func createArgsCodec() -> FlutterMessageCodec & NSObjectProtocol {
@@ -35,6 +36,7 @@ final class GitAppsWebView: NSObject, FlutterPlatformView, WKNavigationDelegate,
     private let webView: WKWebView
     private let channel: FlutterMethodChannel
     private var progressObservation: NSKeyValueObservation?
+    private let mirrorSpecs: [(host: String, prefix: String)]
     private var desktopMode = false
     private var textZoom = 100
 
@@ -42,7 +44,15 @@ final class GitAppsWebView: NSObject, FlutterPlatformView, WKNavigationDelegate,
         "ipa", "tipa", "zip", "tar", "gz", "xz", "7z",
     ]
 
-    init(frame: CGRect, viewId: Int64, url: String, messenger: FlutterBinaryMessenger) {
+    init(frame: CGRect, viewId: Int64, url: String,
+         mirrorSpecs: [String], messenger: FlutterBinaryMessenger) {
+        self.mirrorSpecs = mirrorSpecs.compactMap { encoded in
+            let parts = encoded.split(separator: "|", maxSplits: 1,
+                                      omittingEmptySubsequences: false)
+            guard let host = parts.first, !host.isEmpty else { return nil }
+            return (host: String(host).lowercased(),
+                    prefix: parts.count > 1 ? String(parts[1]).lowercased() : "")
+        }
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .default()
         config.allowsInlineMediaPlayback = true
@@ -229,6 +239,98 @@ final class GitAppsWebView: NSObject, FlutterPlatformView, WKNavigationDelegate,
 
     // MARK: - WKNavigationDelegate
 
+    // 凭据页原生预拦截：镜像域名下登录/会话/设置等路径在请求
+    // 发出前改回 github.com 直连；POST 本体不重放，改开官方
+    // GET 页。与 Dart Accelerator.credentialDirectUrl 同口径。
+    private func credentialDirectURL(for request: URLRequest) -> URL? {
+        guard let url = request.url,
+              let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https",
+              let host = url.host?.lowercased(),
+              host != "github.com" else { return nil }
+        let matched = mirrorSpecs.filter {
+            host == $0.host || host == "www.\($0.host)"
+        }
+        guard !matched.isEmpty else { return nil }
+        var candidates: [String] = [url.path]
+        for spec in matched where !spec.prefix.isEmpty {
+            let lower = url.path.lowercased()
+            if lower == spec.prefix || lower.hasPrefix(spec.prefix + "/") {
+                candidates.append(String(url.path.dropFirst(spec.prefix.count)))
+            }
+        }
+        for candidate in candidates {
+            let normalized = Self.normalizeWebPath(candidate)
+            if let range = normalized.range(
+                of: #"^/(?:https?:/+)?github\.com(/.*)?$"#,
+                options: .regularExpression) {
+                _ = range
+                let suffix = normalized
+                    .replacingOccurrences(
+                        of: #"^/(?:https?:/+)?github\.com"#,
+                        with: "", options: .regularExpression)
+                candidates.append(suffix.isEmpty ? "/" : suffix)
+            }
+        }
+        for candidate in candidates where Self.isCredentialWebPath(candidate) {
+            var path = Self.normalizeWebPath(candidate)
+            if (request.httpMethod ?? "GET").uppercased() == "POST" {
+                if path == "/session" || path.hasPrefix("/session/")
+                    || path == "/sessions" || path.hasPrefix("/sessions/") {
+                    path = "/login"
+                } else if path == "/logout" || path.hasPrefix("/logout/") {
+                    path = "/"
+                }
+            }
+            var components = URLComponents()
+            components.scheme = "https"
+            components.host = "github.com"
+            components.path = path
+            components.percentEncodedQuery = url.query
+            components.percentEncodedFragment = url.fragment
+            return components.url
+        }
+        return nil
+    }
+
+    private static func normalizeWebPath(_ raw: String) -> String {
+        var path = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        for _ in 0..<3 {
+            guard let decoded = path.removingPercentEncoding,
+                  decoded != path else { break }
+            path = decoded
+        }
+        path = path.lowercased().replacingOccurrences(of: "\\", with: "/")
+        while path.contains("//") {
+            path = path.replacingOccurrences(of: "//", with: "/")
+        }
+        var segments: [String] = []
+        for segment in path.split(separator: "/", omittingEmptySubsequences: true) {
+            if segment == "." { continue }
+            if segment == ".." {
+                if !segments.isEmpty { segments.removeLast() }
+                continue
+            }
+            segments.append(String(segment))
+        }
+        return "/" + segments.joined(separator: "/")
+    }
+
+    private static func isCredentialWebPath(_ raw: String) -> Bool {
+        let path = normalizeWebPath(raw)
+        let roots = ["/login", "/session", "/sessions", "/settings",
+                     "/join", "/signup", "/password_reset",
+                     "/account_recovery", "/logout", "/two-factor",
+                     "/webauthn", "/u2f"]
+        if roots.contains(where: { path == $0 || path.hasPrefix($0 + "/") }) {
+            return true
+        }
+        return path.range(
+            of: #"^/(orgs|organizations|enterprises)/[^/]+/settings(/|$)"#,
+            options: .regularExpression) != nil
+    }
+
+
     func webView(_ webView: WKWebView,
                  decidePolicyFor navigationAction: WKNavigationAction,
                  decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
@@ -239,6 +341,11 @@ final class GitAppsWebView: NSObject, FlutterPlatformView, WKNavigationDelegate,
         if scheme != "http" && scheme != "https" && scheme != "about" {
             channel.invokeMethod("external", arguments: url.absoluteString)
             decisionHandler(.cancel)
+            return
+        }
+        if let direct = credentialDirectURL(for: navigationAction.request) {
+            decisionHandler(.cancel)
+            webView.load(URLRequest(url: direct))
             return
         }
         let ext = url.pathExtension.lowercased()

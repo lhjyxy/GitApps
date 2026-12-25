@@ -155,7 +155,7 @@ void main() {
       );
       expect(
         isFatalLineError(const HttpException('range not honored: 403')),
-        isTrue,
+        isFalse, // 403 按限流处理：降并发回队尾，不判整线死亡
       );
       expect(isFatalLineError(DownloadCancelledException()), isFalse);
     });
