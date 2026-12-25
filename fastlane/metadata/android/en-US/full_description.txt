@@ -1,0 +1,1 @@
+GitApps is an open-source app store for Android that browses GitHub releases, translates app descriptions, searches in Chinese for English apps, and installs and updates APKs in one tap. Built-in accelerator routes and mirror catalogue help when GitHub is slow or unreachable. Free and open source, no ads, Android 9+. Developer: lhjyxy99.
