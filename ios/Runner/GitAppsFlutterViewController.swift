@@ -80,9 +80,9 @@ extension GitAppsFlutterViewController: UIDropInteractionDelegate {
                             .handleIncomingFile(dest, isInitial: false)
                     }
                 }
-            } else if provider.canLoadObject(ofClass: URL.self) {
-                _ = provider.loadObject(ofClass: URL.self) { url, _ in
-                    guard let url else { return }
+            } else if provider.canLoadObject(ofClass: NSURL.self) {
+                _ = provider.loadObject(ofClass: NSURL.self) { object, _ in
+                    guard let url = object as? URL else { return }
                     DispatchQueue.main.async {
                         GitAppsPlatformChannel.shared.handleIncoming(
                             urlString: url.absoluteString, isInitial: false)

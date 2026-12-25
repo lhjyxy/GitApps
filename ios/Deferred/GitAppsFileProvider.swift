@@ -6,9 +6,12 @@ import FileProvider
 import Foundation
 
 @available(iOS 16.0, *)
-final class GitAppsFileProvider: NSFileProviderReplicatedExtension {
+final class GitAppsFileProvider: NSObject, NSFileProviderReplicatedExtension {
     let domain: NSFileProviderDomain
-    init(domain: NSFileProviderDomain) { self.domain = domain }
+    required init(domain: NSFileProviderDomain) {
+        self.domain = domain
+        super.init()
+    }
 
     func invalidate() {}
 

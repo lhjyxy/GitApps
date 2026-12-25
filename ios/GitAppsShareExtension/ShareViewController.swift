@@ -41,9 +41,9 @@ final class ShareViewController: SLComposeServiceViewController {
             }
             return
         }
-        if provider.canLoadObject(ofClass: URL.self) {
-            _ = provider.loadObject(ofClass: URL.self) { [weak self] url, _ in
-                guard let self, let url else {
+        if provider.canLoadObject(ofClass: NSURL.self) {
+            _ = provider.loadObject(ofClass: NSURL.self) { [weak self] object, _ in
+                guard let self, let url = object as? URL else {
                     self?.handle(providers: providers, index: index + 1)
                     return
                 }
@@ -54,8 +54,8 @@ final class ShareViewController: SLComposeServiceViewController {
         }
         if provider.canLoadObject(ofClass: NSString.self) {
             _ = provider.loadObject(ofClass: NSString.self) { [weak self] text, _ in
-                guard let self, let text = text as String?,
-                      let url = Self.firstURL(in: text) else {
+                guard let self, let nsText = text as? NSString,
+                      let url = Self.firstURL(in: nsText as String) else {
                     self?.handle(providers: providers, index: index + 1)
                     return
                 }

@@ -22,7 +22,8 @@ final class GitAppsSystemFeatures: NSObject {
     static let shared = GitAppsSystemFeatures()
     private let logger = Logger(subsystem: "com.lhjyxy99.gitapps", category: "system")
     private var webAuthSession: ASWebAuthenticationSession?
-    private var scannerDelegate: ScannerDelegate?
+    // 类型擦除：ScannerDelegate 仅 iOS 16+ 可用，存储属性不能标 @available
+    private var scannerDelegate: NSObject?
     private var speechEngine: AVAudioEngine?
     private var speechTask: SFSpeechRecognitionTask?
     private var bgSession: URLSession?
