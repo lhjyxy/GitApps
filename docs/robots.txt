@@ -1,0 +1,3 @@
+User-agent: *
+Allow: /
+Sitemap: https://lhjyxy.github.io/GitApps/sitemap.xml
