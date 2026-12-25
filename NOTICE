@@ -21,4 +21,9 @@ Third-party components:
 - Forui (https://github.com/duobaseio/forui), licensed under MIT.
   Only typography/icon pairing rules were referenced; no code included.
 - Flutter (https://github.com/flutter/flutter), BSD-3-Clause.
-- Dhizuku-API (https://github.com/iamr0s/Dhizuku-API), MIT.
+
+iOS preview note:
+- This iOS developer preview does not yet integrate SideSign, minimuxer,
+  em_proxy, Feather or ZsignSwift code. If AGPL-3.0 upstream components
+  are integrated later, the iOS edition as a whole must be distributed
+  under AGPL-3.0 with corresponding source made available.

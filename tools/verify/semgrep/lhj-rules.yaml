@@ -1,0 +1,74 @@
+# lhj 定版规则（Semgrep CE，只跑自写规则，不拉 Registry）
+# 用法：semgrep scan --config tools/verify/semgrep --error --metrics=off --jobs 1 .
+# 注意：单文件分析证明不了开关真持久化；WARNING 命中必须在交付说明逐条处置。
+rules:
+  - id: lhj-no-ui-codename-in-strings
+    languages: [generic]
+    severity: ERROR
+    message: "UI1/UI2/UI3 是对话叫法，禁止出现在用户可见文案里。"
+    pattern-regex: '["''][^"''\n]*\bUI[123]\b[^"''\n]*["'']'
+    paths:
+      include:
+        - "lib/**/*.dart"
+        - "android/app/src/main/**/*.kt"
+        - "android/app/src/main/res/**/*.xml"
+        - "**/*.arb"
+      exclude:
+        - "**/test/**"
+        - "**/*.md"
+  - id: lhj-token-to-log-dart
+    languages: [generic]
+    severity: ERROR
+    message: "Token/密码/密钥禁止进日志（Dart）。"
+    pattern-regex: '(?i)\b(print|debugPrint|log)\s*\([^)]*(token|password|secret|authorization|api[_-]?key)'
+    paths:
+      include: ["lib/**/*.dart"]
+  - id: lhj-token-plaintext-storage
+    languages: [generic]
+    severity: ERROR
+    message: "Token 禁止明文存普通 prefs，必须走安全存储。例外只许安全存储封装文件本身，精确排除并注释理由。"
+    pattern-regex: '(?i)(putString|setString)\s*\(\s*["''][^"'']*(token|password|secret)[^"'']*["'']'
+    paths:
+      include:
+        - "lib/**/*.dart"
+        - "android/app/src/main/**/*.kt"
+  - id: lhj-hardcoded-secret-assignment
+    languages: [generic]
+    severity: ERROR
+    message: "疑似硬编码密钥/密码；真密钥走安全存储或构建时注入。"
+    pattern-regex: '(?i)\b(api[_-]?key|secret|password|passwd|access[_-]?token)\b\s*[=:]\s*["''][A-Za-z0-9._\-+/=]{12,}["'']'
+    paths:
+      exclude:
+        - "**/test/**"
+        - "**/*example*"
+        - "**/*sample*"
+  - id: lhj-dead-click-handler
+    languages: [generic]
+    severity: ERROR
+    message: "空点击处理 = 死入口。要么接真功能，要么删入口，要么明确标注未实现。"
+    pattern-regex: '\bon(Click|Pressed|Tap|LongPress)\s*[=:]\s*(\{\s*\}|\(\)\s*\{\s*\})'
+    paths:
+      include:
+        - "lib/**/*.dart"
+        - "android/app/src/main/**/*.kt"
+  - id: lhj-switch-without-persistence-hint
+    languages: [generic]
+    severity: WARNING
+    message: "开关回调里没看到持久化/生效调用，疑似假开关：必须人工追踪到持久化+即时生效，或补真机验证记录。"
+    patterns:
+      - pattern-regex: '(?is)\b(Switch|SwitchListTile|Checkbox|CheckboxListTile)\b.{0,400}?\bon(CheckedChange|Changed)\s*[=:]\s*(\{[^}]*\}|\(\)\s*\{[^}]*\})'
+      - pattern-not-regex: '(?i)(prefs|datastore|sharedpreferences|securestorage|hive|isar|settings\.|store\.|save|persist|write)'
+    paths:
+      include:
+        - "lib/**/*.dart"
+        - "android/app/src/main/**/*.kt"
+  - id: lhj-cleartext-http-url
+    languages: [generic]
+    severity: WARNING
+    message: "明文 http 地址：镜像/加速线路须说明来源与完整性校验，下载物必须验 hash/签名。"
+    pattern-regex: 'http://(?!localhost|127\.0\.0\.1|schemas\.android\.com)[A-Za-z0-9.\-]+'
+    paths:
+      include:
+        - "lib/**/*.dart"
+        - "android/app/src/main/**/*.kt"
+        - "android/app/src/main/res/**/*.xml"

@@ -7,6 +7,8 @@ import 'package:flutter/widgets.dart';
 import 'package:prism_ui/icons/icons.dart';
 import 'package:prism_ui/prism_ui.dart';
 
+import 'l10n.dart';
+
 final _noLoading = ValueNotifier<bool>(false);
 
 ScaffoldBar prismBar(BuildContext context, Widget appBar) {
@@ -19,25 +21,31 @@ ScaffoldBar prismBar(BuildContext context, Widget appBar) {
 }
 
 /// 液态玻璃返回按钮（prism_ui 真接法）：TonalButtonTheme(glass: true)
-/// 给图标按钮套圆形 LiquidGlass 底（bar 档 44 方/图标 24），
+/// 给图标按钮套圆形 LiquidGlass 底。用库内 section 档（36 方/图标 20）
+/// 而非 bar 档（44/24），视觉克制不抢标题；外层 44 居中保留点按区。
 /// 箭头用库内 Glyphs.arrowBack。全软件返回按钮统一用此组件；
 /// 玻璃档位关时 LiquidGlassScope 自动降级为普通填充。
 class GlassBackButton extends StatelessWidget {
-  const GlassBackButton({super.key, this.onPressed, this.tooltip = '返回'});
+  const GlassBackButton({super.key, this.onPressed, this.tooltip});
 
   final VoidCallback? onPressed;
-  final String tooltip;
+  final String? tooltip;
 
   @override
   Widget build(BuildContext context) {
-    return TonalButtonTheme(
-      glass: true,
-      size: TonalButtonSize.bar,
-      child: AppBarActionButton(
-        data: IconButtonData(
-          glyph: Glyphs.arrowBack,
-          tooltip: tooltip,
-          onPressed: onPressed ?? () => Navigator.of(context).maybePop(),
+    return SizedBox.square(
+      dimension: 44,
+      child: Center(
+        child: TonalButtonTheme(
+          glass: true,
+          size: TonalButtonSize.section,
+          child: AppBarActionButton(
+            data: IconButtonData(
+              glyph: Glyphs.arrowBack,
+              tooltip: tooltip ?? tr('返回', 'Back'),
+              onPressed: onPressed ?? () => Navigator.of(context).maybePop(),
+            ),
+          ),
         ),
       ),
     );

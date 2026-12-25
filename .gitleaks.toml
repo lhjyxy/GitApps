@@ -1,0 +1,29 @@
+title = "lhj"
+[extend]
+useDefault = true
+
+[[rules]]
+id = "lhj-signing-password-literal"
+description = "签名密码不许写死在构建脚本/源码"
+regex = '''(?i)(storePassword|keyPassword|signingPassword|keystorePassword)\s*[=:]\s*["'][^"']+["']'''
+keywords = ["storepassword", "keypassword", "signingpassword", "keystorepassword"]
+
+[[rules]]
+id = "lhj-token-in-url"
+description = "Token/密码不许进 URL 查询串"
+regex = '''(?i)[?&](access_token|refresh_token|token|password|api_key)=[A-Za-z0-9._\-]{8,}'''
+keywords = ["access_token", "refresh_token", "token=", "password=", "api_key="]
+
+# 2026-12-24 首次接入处置：编译产物目录不入源码包，扫它只会命中二进制噪声；
+# 源码目录 lib/test/android/app/src/third_party/tools/assets 逐个扫过。
+[[allowlists]]
+description = "build/.gradle/.dart_tool 编译产物（2026-12-24）"
+paths = ['''^build/''', '''^\.gradle/''', '''^\.dart_tool/''', '''^android/\.gradle/''', '''^android/build/''', '''^android/app/build/''']
+
+# 2026-12-24：QQ 反馈群公开邀请链接的 authKey 是群分享参数、设计上公开，
+# 不是账号凭据；generic-api-key 误报，仅豁免该文件该参数。
+[[allowlists]]
+description = "QQ 群公开邀请链接 authKey（2026-12-24）"
+paths = ['''(^|/)lib/ui/settings_about\.dart$''', '''^ui/settings_about\.dart$''']
+regexTarget = "line"
+regexes = ['''qun\.qq\.com/universal-share.*authKey=''']

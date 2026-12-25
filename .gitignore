@@ -46,9 +46,3 @@ app.*.map.json
 
 # Widget Preview related
 .widget_preview/
-
-# Signing / local
-**/*.keystore
-**/*.jks
-key.properties
-android/local.properties

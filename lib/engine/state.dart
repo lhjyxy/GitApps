@@ -3,19 +3,28 @@
 /// 持久化为 supportDir 下 JSON，原子写（先写 .tmp 再 rename）。
 library;
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 
+import 'accelerator.dart';
 import 'api.dart';
+import 'avatar_cache.dart';
 import 'downloader.dart';
 import 'github_auth.dart';
+import 'github_preload.dart';
 import 'install_collect.dart';
+import 'ios_install.dart' as ios;
+import 'ios_records.dart' as iosr;
+import 'mirrors.dart';
 import 'models.dart';
 import 'platform.dart';
 import 'recognition_logic.dart';
 import 'settings.dart';
+import 'l10n.dart';
+import 'translate.dart';
 import 'update_logic.dart';
 
 /// 单个应用的更新检查结果（缓存持久化）。
@@ -28,6 +37,9 @@ class UpdateInfo {
     this.assetName = '',
     this.assetUrl = '',
     this.assetSize = 0,
+    this.altAssetName = '',
+    this.altAssetUrl = '',
+    this.altAssetSize = 0,
     this.pickReason = '',
     this.checkedAt = 0,
   });
@@ -39,11 +51,26 @@ class UpdateInfo {
   final String assetName;
   final String assetUrl;
   final int assetSize;
+
+  /// 无可安装 IPA 时的 zip 兜底资产（模块类应用用 zip 安装）：
+  /// 只供应用库单独一栏下载，不算可更新提示。
+  final String altAssetName;
+  final String altAssetUrl;
+  final int altAssetSize;
   final String pickReason;
   final int checkedAt;
 
   bool get hasUpdate => verdict == VersionVerdict.newer;
-  bool get canOneTapUpdate => hasUpdate && assetUrl.isNotEmpty;
+
+  /// 有新版且有可安装 IPA：才算可更新提示（计数/角标/顶栏）。
+  bool get hasIpaUpdate => hasUpdate && assetUrl.isNotEmpty;
+
+  /// 有新版但无可更新 IPA 资产（zip 安装类）：不提示更新，
+  /// 只在应用库可更新下方单独一栏（默认收缩）里列出。
+  bool get hasNonIpaUpdate => hasUpdate && assetUrl.isEmpty;
+
+  bool get canOneTapUpdate => hasIpaUpdate;
+  bool get canDownloadAlt => hasNonIpaUpdate && altAssetUrl.isNotEmpty;
 
   Map<String, Object?> toJson() => {
     'packageName': packageName,
@@ -53,6 +80,9 @@ class UpdateInfo {
     'assetName': assetName,
     'assetUrl': assetUrl,
     'assetSize': assetSize,
+    'altAssetName': altAssetName,
+    'altAssetUrl': altAssetUrl,
+    'altAssetSize': altAssetSize,
     'pickReason': pickReason,
     'checkedAt': checkedAt,
   };
@@ -68,6 +98,9 @@ class UpdateInfo {
     assetName: safeStr(j['assetName']),
     assetUrl: safeStr(j['assetUrl']),
     assetSize: safeInt(j['assetSize']),
+    altAssetName: safeStr(j['altAssetName']),
+    altAssetUrl: safeStr(j['altAssetUrl']),
+    altAssetSize: safeInt(j['altAssetSize']),
     pickReason: safeStr(j['pickReason']),
     checkedAt: safeInt(j['checkedAt']),
   );
@@ -123,9 +156,28 @@ class AppState extends ChangeNotifier {
       _githubToken!.isNotEmpty;
   String? authError;
 
+  /// 收藏入口显示名：登录后是 GitHub 星标，未登录是本地收藏。
+  String get favoriteLabel =>
+      isLoggedIn ? tr('星标', 'Stars') : tr('收藏', 'Favorites');
+
   /// 登录代次：退出/新登录递增，迟到的恢复结果不覆盖当前状态。
   int _authGeneration = 0;
-  bool _restoringLogin = false;
+  int _restoringGeneration = -1;
+
+  /// 安全存储 Token 读写串行链：登录落盘/退出删除/失效清理
+  /// 按发起顺序执行且执行前复查代次，杜绝「退出后迟到的登录
+  /// 把 Token 写回」「新登录后迟到的删除把新 Token 删掉」。
+  Future<void> _authStoreChain = Future<void>.value();
+
+  Future<T> _serializedAuthStore<T>(Future<T> Function() op) {
+    final task = _authStoreChain.then((_) => op());
+    _authStoreChain = task.then((_) {}, onError: (_) {});
+    return task;
+  }
+
+  /// 收藏本地变更序号：星标同步拉取期间本地收藏被切换时，
+  /// 旧同步结果作废重拉，不复活已取消/不删刚收藏的条目。
+  int _favoriteMutationSeq = 0;
 
   /// 已同步星标的 fullName 小写集（持久化）：sync 时据此移除已取消星标，
   /// 本地独有收藏不在此集内、不会被误删。
@@ -138,10 +190,21 @@ class AppState extends ChangeNotifier {
 
   /// 待确认安装：拉起安装器前落盘，回前台确认真实装上才收录。
   final Map<String, PendingInstall> pendingInstalls = {};
+
+  /// iOS 安装/续签记录（bundleId → 记录）：iOS 读不到已装列表，
+  /// 应用库以此为准，到期提醒与一键续签都走这里。
+  final Map<String, iosr.IosInstallRecord> iosRecords = {};
   final Map<String, UpdateInfo> updateCache = {};
 
   List<InstalledApp> installedApps = const [];
   bool installedLoaded = false;
+
+  /// 已装关联修订号：主页/搜索/收藏等卡片只监听它原地刷新
+  /// 已安装标记，不整页重刷；识别/关联/卸载确认后递增。
+  /// 旧逻辑卡片不监听状态，识别完成后主页仍显示下载、
+  /// 进详情页才显示已安装（lhj 2026-12-25 报告）。
+  final ValueNotifier<int> installedRevision = ValueNotifier<int>(0);
+  void _bumpInstalledRevision() => installedRevision.value++;
   bool recognizing = false;
   String? recognizeError;
   bool checkingUpdates = false;
@@ -150,14 +213,227 @@ class AppState extends ChangeNotifier {
   String? installNotice;
   String? updateError;
 
+  /// GitApps 自身新版提示：后台静默检查发现的新版 tag（持久化，
+  /// 重启后红点仍在）；只提示不自动下载，点关于页才下载安装。
+  String? selfUpdateTag;
+  List<String> searchHistory = [];
+
+  /// 主要界面旧缓存（main_page_cache.json）：发现页各分类首屏 +
+  /// 账号公开资料。网速慢/断网先显示旧的，联网后台更新替换；
+  /// 次要界面（详情/搜索结果等）不缓存，省内存。发现每分类封顶 30 条。
+  final Map<int, List<Repo>> discoverCache = {};
+
+  /// 各分类缓存落盘时间（毫秒）：缓存与预加载结合的判据——
+  /// 新鲜缓存不重复预加载/后台更新，预加载优先补无缓存与最旧的分类，
+  /// 预加载拉到的新数据回写缓存，断网/重启先显示旧的。
+  final Map<int, int> discoverCacheAt = {};
+  GithubUser? _cachedProfile;
+
+  /// 缓存新鲜窗口：窗口内切分类直接用缓存，不再联网后台更新。
+  static const discoverCacheFreshWindow = Duration(minutes: 10);
+
+  bool isDiscoverCacheFresh(int category, {DateTime? now}) {
+    final at = discoverCacheAt[category];
+    if (at == null || (discoverCache[category]?.isEmpty ?? true)) {
+      return false;
+    }
+    final age = (now ?? DateTime.now()).millisecondsSinceEpoch - at;
+    return age >= 0 && age < discoverCacheFreshWindow.inMilliseconds;
+  }
+
+  /// 预加载分类顺序：无缓存的先补，其次最旧的先刷新；
+  /// 当前分类与新鲜缓存不占预加载名额（调用方跳过新鲜项）。
+  List<int> preloadCategoryOrder(int current, {int categoryCount = 5}) {
+    final order = [
+      for (var c = 0; c < categoryCount; c++)
+        if (c != current) c,
+    ];
+    order.sort((a, b) {
+      final aAt = discoverCache[a]?.isNotEmpty == true
+          ? (discoverCacheAt[a] ?? 0)
+          : -1;
+      final bAt = discoverCache[b]?.isNotEmpty == true
+          ? (discoverCacheAt[b] ?? 0)
+          : -1;
+      return aAt != bAt ? aAt.compareTo(bAt) : a.compareTo(b);
+    });
+    return order;
+  }
+
+  void _saveMainCache() => _writeJson('main_page_cache.json', {
+    'discover': {
+      for (final e in discoverCache.entries)
+        '${e.key}': [for (final r in e.value.take(30)) r.toJson()],
+    },
+    'discoverAt': {
+      for (final e in discoverCacheAt.entries) '${e.key}': e.value,
+    },
+    if (_cachedProfile != null) 'profile': _cachedProfile!.toJson(),
+  });
+
+  /// 发现页某分类拿到新数据后落盘（空结果不覆盖旧缓存）。
+  /// 预加载与正常加载共用此入口：谁先拉到新数据谁回写缓存并刷新时间戳。
+  void saveDiscoverCache(int category, List<Repo> items) {
+    if (items.isEmpty) return;
+    discoverCache[category] = items.take(30).toList();
+    discoverCacheAt[category] = DateTime.now().millisecondsSinceEpoch;
+    _saveMainCache();
+  }
+
+  void _saveProfileCache(GithubUser user) {
+    _cachedProfile = user;
+    _saveMainCache();
+  }
+
+  void _clearProfileCache() {
+    _cachedProfile = null;
+    _saveMainCache();
+  }
+
+  int selfUpdateCheckedAt = 0;
+  bool _selfChecking = false;
+  int _lastSelfAttemptAt = 0;
+
+  /// 已装版本串（带通道标签）：预览版拼 -preview，正式版不拼。
+  static String get _installedSelfVersion =>
+      selfIsPreview ? '$selfVersion-preview' : selfVersion;
+
+  bool get hasSelfUpdate {
+    final tag = selfUpdateTag;
+    if (tag == null || tag.isEmpty) return false;
+    // 按已装通道判定：同基数正式版对 betaN 不是新版不亮红点
+    // （旧版存下的 v1.5.0 误报提示靠这里失效并在启动时清掉）；
+    // 正式版 1.5.0 对 3.2.x -preview 是通道升级，数字更小也算新版。
+    return isNewerSelfUpdate(tag: tag, installedVersion: _installedSelfVersion);
+  }
+
   final ValueNotifier<DownloadState> download = ValueNotifier(
     const DownloadState(),
   );
 
   File _file(String name) => File('$supportDir/$name');
 
+  /// 上次完成启动配置页时记录的版本（onboarding_version.json，
+  /// 不进设置备份：导入旧配置不能冒充已看过新版引导）。
+  /// 0/空 = 从未记录（全新安装，或本功能上线前的老用户）。
+  int _lastSeenVersionCode = 0;
+  String _lastSeenVersion = '';
+  int get lastSeenVersionCode => _lastSeenVersionCode;
+  String get lastSeenVersion => _lastSeenVersion;
+
+  /// 本次弹引导是因为更新了软件（已有设置、版本与上次记录不同），
+  /// 引导页据此提示已有设置已保留；全新安装/重装为 false。
+  bool onboardingForUpdate = false;
+
+  /// 是否需要弹启动配置页：未完成，或版本已变化（load 时判定）。
+  bool get needsOnboarding => !settings.onboardingDone;
+
+  /// 完成/跳过启动配置页：标记完成并记录当前版本，之后同版本
+  /// 启动不再弹；下次更新（versionCode/version 任一变化）再弹一次。
+  /// 只在完成时记录——中途杀进程下次启动仍会弹，不假装看过。
+  void completeOnboarding() {
+    _lastSeenVersionCode = selfVersionCode;
+    _lastSeenVersion = selfVersion;
+    onboardingForUpdate = false;
+    _writeJson('onboarding_version.json', {
+      'lastSeenVersionCode': _lastSeenVersionCode,
+      'lastSeenVersion': _lastSeenVersion,
+    });
+    updateSettings((x) => x.onboardingDone = true);
+  }
+
   Future<void> load() async {
+    AvatarDiskCache.instance.configure(supportDir);
+    // 首次安装/重装后无 settings.json：必须弹启动配置页。
+    // fromJson 缺字段默认 onboardingDone=true 是给老用户升级（文件在、
+    // 只是旧版没这个字段）用的，不能套到全新安装头上。
+    final settingsFileExisted = await _file('settings.json').exists();
     settings = AppSettings.fromJson(await _readJson('settings.json'));
+    // v1.5.1.1 定版：加速默认打开且全局模式，引导页可关闭。
+    // 老用户一次性迁移到开+全部加速并落盘标记，之后用户在
+    // 引导页/设置里关掉或改安全档都尊重，不再重复强制；
+    // 全新安装构造默认已是开+全局，只补标记防关后被顶回。
+    if (!settings.accelDefaultApplied) {
+      settings.accelDefaultApplied = true;
+      if (settingsFileExisted) {
+        settings.accelEnabled = true;
+        settings.accelMode = accelModeFull;
+        settings.accelFullAck = true;
+      }
+      _writeJson('settings.json', settings.toJson());
+    }
+    // 下载镜像默认打开 + 多线程默认 32（上限 128，lhj
+    // 2026-12-25 定版）：老用户一次性迁移并落盘标记，
+    // 之后在设置/引导页关镜像或改线程数都尊重，不重复
+    // 强制；全新安装构造默认已是开+32，只补标记。
+    if (!settings.mirrorDefaultApplied || !settings.threadsDefaultApplied) {
+      if (settingsFileExisted) {
+        if (!settings.mirrorDefaultApplied) settings.mirrorEnabled = true;
+        if (!settings.threadsDefaultApplied) settings.downloadThreads = 32;
+      }
+      settings.mirrorDefaultApplied = true;
+      settings.threadsDefaultApplied = true;
+      _writeJson('settings.json', settings.toJson());
+    }
+    // 更新后重新弹启动配置页：已有设置原样保留，只把完成标记
+    // 在内存里重置（不立即落盘，靠 lastSeen 不匹配下次仍能判定）；
+    // 完成/跳过时 completeOnboarding 记录新版本后同版本不再弹。
+    // 老用户无 lastSeen 记录（本功能上线前）同样视为版本变化弹一次，
+    // 之后即有记录。降级安装 version 不同也弹（版本变化即弹）。
+    final seen = await _readJson('onboarding_version.json');
+    _lastSeenVersionCode = safeInt(seen['lastSeenVersionCode']);
+    _lastSeenVersion = safeStr(seen['lastSeenVersion']);
+    final versionChanged =
+        _lastSeenVersionCode != selfVersionCode ||
+        _lastSeenVersion != selfVersion;
+    onboardingForUpdate = settingsFileExisted && versionChanged;
+    if (!settingsFileExisted || versionChanged) {
+      settings.onboardingDone = false;
+    }
+    final mainCache = await _readJson('main_page_cache.json');
+    final cachedDiscover = mainCache['discover'];
+    if (cachedDiscover is Map) {
+      for (final e in cachedDiscover.entries) {
+        final category = int.tryParse('${e.key}');
+        if (category == null || e.value is! List) continue;
+        final items = [
+          for (final item in e.value as List)
+            if (item is Map) Repo.fromCacheJson(item.cast<String, dynamic>()),
+        ].where((r) => r.fullName.contains('/')).take(30).toList();
+        if (items.isNotEmpty) discoverCache[category] = items;
+      }
+    }
+    final cachedAt = mainCache['discoverAt'];
+    if (cachedAt is Map) {
+      for (final e in cachedAt.entries) {
+        final category = int.tryParse('${e.key}');
+        if (category == null || !discoverCache.containsKey(category)) {
+          continue;
+        }
+        final at = safeInt(e.value);
+        if (at > 0) discoverCacheAt[category] = at;
+      }
+    }
+    final cachedProfile = mainCache['profile'];
+    if (cachedProfile is Map) {
+      final user = GithubUser.fromJson(cachedProfile.cast<String, dynamic>());
+      if (user.login.isNotEmpty) _cachedProfile = user;
+    }
+    _applyTranslateConfig();
+    _applyMirrorConfig();
+    _applyAccelConfig();
+    loadAccelServiceKeys();
+    // 界面多语种运行时翻译：译文缓存落 supportDir，翻译走用户
+    // 配置的引擎链（顺序/开关真生效，force 跳过文字系统粗判）。
+    L10n.setting = settings.language;
+    L10n.configureRuntime(
+      cacheDir: supportDir,
+      translator: (text, target) async => (await Translator.instance.translate(
+        text,
+        target: target,
+        force: true,
+      )).text,
+    );
     for (final e in (await _readJson('favorites.json')).entries) {
       if (e.value is Map) {
         final repo = Repo.fromCacheJson(
@@ -174,18 +450,34 @@ class AppState extends ChangeNotifier {
     }
     for (final e in (await _readJson('matches.json')).entries) {
       if (e.value is Map) {
-        matches[e.key] = MatchRecord.fromJson(
+        final record = MatchRecord.fromJson(
           (e.value as Map).cast<String, dynamic>(),
         );
+        // key 以记录内包名为准：旧数据/导入若 key 与包名不一致，
+        // 按文件 key 存会留一条查不到的幽灵记录（如自身 skipped
+        // 躲在异名 key 下），归一后 ensureSelfAssociation 才能覆盖。
+        final key = record.packageName.isNotEmpty ? record.packageName : e.key;
+        matches[key] = record;
       }
     }
     for (final e in (await _readJson('install_records.json')).entries) {
       if (e.value is Map) {
-        installRecords[e.key] = InstallRecord.fromJson(
+        final record = InstallRecord.fromJson(
           (e.value as Map).cast<String, dynamic>(),
         );
+        final key = record.packageName.isNotEmpty ? record.packageName : e.key;
+        installRecords[key] = record;
       }
     }
+    for (final e in (await _readJson('ios_install_records.json')).entries) {
+      if (e.value is Map) {
+        final record = iosr.IosInstallRecord.fromJson(
+          (e.value as Map).cast<String, dynamic>(),
+        );
+        if (record.bundleId.isNotEmpty) iosRecords[record.bundleId] = record;
+      }
+    }
+    ensureSelfAssociation();
     for (final e in (await _readJson('update_cache.json')).entries) {
       if (e.value is Map) {
         updateCache[e.key] = UpdateInfo.fromJson(
@@ -208,24 +500,116 @@ class AppState extends ChangeNotifier {
         downloadedPackages[e.key] = (e.value as Map).cast<String, Object?>();
       }
     }
+    final history = await _readJson('search_history.json');
+    searchHistory = [
+      for (final e
+          in (history['items'] is List ? history['items'] as List : const []))
+        if (e is String && e.trim().isNotEmpty) e.trim(),
+    ].take(12).toList();
+    final selfUpdate = await _readJson('self_update.json');
+    selfUpdateTag = safeStr(selfUpdate['tag']).isEmpty
+        ? null
+        : safeStr(selfUpdate['tag']);
+    selfUpdateCheckedAt = safeInt(selfUpdate['checkedAt']);
+    if (!hasSelfUpdate && selfUpdateTag != null) {
+      // 已升级到该版（或更高）：清掉旧提示，红点不残留。
+      selfUpdateTag = null;
+      _saveSelfUpdate();
+    }
+    unawaited(syncIosSystemSurfaces());
+    // 上次测得的镜像延迟先载入：进软件第一下载就按旧序排，
+    // 本轮后台静默重测完再更新（官方直连仍默认优先）。
+    for (final e in (await _readJson('mirror_latency.json')).entries) {
+      if (e.value is num) {
+        mirrorLatencyMs[e.key] = (e.value as num).toInt();
+        accelLatencyMs[e.key] = (e.value as num).toInt();
+      }
+    }
+    // 上次测得的翻译引擎速度先载入：进软件第一次翻译就按旧测速
+    // 优先最快的，本轮后台重测完再更新。
+    Translator.instance.restoreLatencyMs({
+      for (final e in (await _readJson('translate_latency.json')).entries)
+        if (e.value is num) e.key: (e.value as num).toInt(),
+    });
     notifyListeners();
+    // 每次进软件后台静默连接性测试（lhj 定版）：延迟 2 秒不抢
+    // 首屏，只测已开启的下载镜像，结果持久化供下次先用。
+    Future<void>.delayed(const Duration(seconds: 2), () async {
+      // 加速开启：含直连一起测、自动选线；加速关时不做加速
+      // 测速，仅当镜像功能本身开启才沿旧口径测镜像延迟排序。
+      if (settings.accelEnabled) {
+        await probeAcceleratorNow();
+        return;
+      }
+      if (!settings.mirrorEnabled &&
+          !settings.mirrorAutoSwitch &&
+          !settings.searchMirrorAuto) {
+        return;
+      }
+      final enabled = resolveMirrors(
+        settings.mirrorOrder,
+        settings.mirrorDisabled,
+        forDownload: true,
+      );
+      final result = await probeMirrorLatency(enabled);
+      if (result.isNotEmpty) _writeJson('mirror_latency.json', result);
+    });
+    // 冷启动立即后台读已装列表并识别（不阻塞首屏）：主页/
+    // 搜索卡片第一时间就能标已安装，不必先进应用库/详情页
+    // 才触发（lhj 2026-12-25：已装 LocalSend 主页仍显示下载）。
+    unawaited(refreshInstalled());
     // 恢复登录态（不阻塞启动）：Token 从 Keystore 读，回读用户与星标合并。
     restoreGithubLogin();
+    // 进入软件后台自动检查自身更新：延迟几秒不抢启动网络，
+    // 节流见 checkSelfUpdateBackground，只亮红点不弹窗不下载。
+    Future<void>.delayed(const Duration(seconds: 3), checkSelfUpdateBackground);
+    // 内置浏览器 GitHub 常用位置预下载：延迟不抢启动，预加载与
+    // 内置浏览器任一关掉都不预热（设置真生效）；原生 6 小时节流，
+    // 外壳资源进 WebView 共享缓存，慢网打开只补页面内容。
+    // 翻译测速+预加载：打开软件延迟 4 秒不抢首屏，后台测速
+    // 各类翻译（已开启引擎并发短句真翻译计时），之后优先用
+    // 测速最快的；测速顺带预热必应会话/微软令牌。预加载关时
+    // 不发后台测速请求（设置真生效），全部引擎关闭时无可测。
+    Future<void>.delayed(const Duration(seconds: 4), () async {
+      if (!settings.preloadEnabled) return;
+      final result = await Translator.instance.probeEngineSpeeds();
+      if (result.isNotEmpty) {
+        _writeJson('translate_latency.json', result);
+        notifyListeners(); // 设置页引擎测速毫秒刷新
+      }
+    });
+    Future<void>.delayed(const Duration(seconds: 6), () {
+      if (!settings.preloadEnabled || !settings.useBuiltInBrowser) return;
+      PlatformBridge.instance.preloadGithubWeb(
+        commonGithubPreloadUrls(login: githubUser?.login ?? ''),
+      );
+    });
   }
 
   Future<void> restoreGithubLogin() async {
-    if (_restoringLogin) return;
-    _restoringLogin = true;
     final generation = _authGeneration;
+    // 同代次恢复不重入；代次已变（退出后重登/回前台重试）时
+    // 新恢复取代旧恢复，旧恢复靠代次检查自行作废，不被
+    // 「正在恢复」标志挡掉导致登录态永远恢复不了。
+    if (_restoringGeneration == generation) return;
+    _restoringGeneration = generation;
     try {
       final token = await PlatformBridge.instance.secureRead('github_token');
       if (generation != _authGeneration) return;
       if (token == null || token.isEmpty) return;
+      // 旧资料先显示（设置账号块/我的页头像名称不空白），
+      // 联网回读成功后替换；Token 真失效才清。
+      if (_cachedProfile != null) {
+        _githubToken = token;
+        githubUser = _cachedProfile;
+        notifyListeners();
+      }
       try {
         final user = await GithubAuth.instance.fetchUser(token);
         if (generation != _authGeneration) return;
         _githubToken = token;
         githubUser = user;
+        _saveProfileCache(user);
         authError = null;
         notifyListeners();
         await syncStarred();
@@ -235,21 +619,34 @@ class AppState extends ChangeNotifier {
           // Token 真失效：清安全存储与登录态。
           _githubToken = null;
           githubUser = null;
-          await PlatformBridge.instance.secureDelete('github_token');
+          _clearProfileCache();
+          // 串行删除且执行前复查代次：期间若已新登录，
+          // 绝不删掉新登录刚落盘的 Token。
+          await _serializedAuthStore(() async {
+            if (generation == _authGeneration) {
+              await PlatformBridge.instance.secureDelete('github_token');
+            }
+          });
         } else {
           // 断网/限流：保留 Token 与登录态待重试，绝不误清。
           _githubToken = token;
-          authError = '登录状态恢复失败（${e.message}），已保留登录，联网后自动重试';
+          authError = tr(
+            '登录状态恢复失败（${e.message}），已保留登录，联网后自动重试',
+            'Login status restoration failed (${e.message}), login has been retained, and will be automatically retried after connecting to the Internet.',
+          );
         }
         notifyListeners();
       } catch (_) {
         if (generation != _authGeneration) return;
         _githubToken = token;
-        authError = '登录状态恢复失败，已保留登录，联网后自动重试';
+        authError = tr(
+          '登录状态恢复失败，已保留登录，联网后自动重试',
+          'Login status restoration failed. Login has been retained. Automatically retry after connecting to the Internet.',
+        );
         notifyListeners();
       }
     } finally {
-      _restoringLogin = false;
+      if (_restoringGeneration == generation) _restoringGeneration = -1;
     }
   }
 
@@ -257,23 +654,55 @@ class AppState extends ChangeNotifier {
   /// 空 token 不算登录；安全存储写失败明确报错、不假装已登录。
   Future<void> completeGithubLogin(String token) async {
     if (token.isEmpty) {
-      throw GithubAuthException('登录失败：未拿到有效 Token');
+      throw GithubAuthException(
+        tr('登录失败：未拿到有效 Token', 'Login failed: No valid token was obtained'),
+      );
     }
     final generation = ++_authGeneration;
     final user = await GithubAuth.instance.fetchUser(token);
-    final stored = await PlatformBridge.instance.secureStore(
-      'github_token',
-      token,
-    );
+    // 落盘走串行链且执行前复查代次：回读期间已退出/被更新的
+    // 登录取代时，绝不把 Token 写回安全存储（旧逻辑先写后查，
+    // 退出后重启又自动登录）。代次过期返回 null 静默作废。
+    final stored = await _serializedAuthStore<bool?>(() async {
+      if (generation != _authGeneration) return null;
+      return PlatformBridge.instance.secureStore('github_token', token);
+    });
+    if (stored == null) return;
     if (!stored) {
-      throw GithubAuthException('安全存储写入失败，未能保存登录状态，请重试');
+      throw GithubAuthException(
+        tr(
+          '安全存储写入失败，未能保存登录状态，请重试',
+          'Failed to write to secure storage, failed to save login status, please try again',
+        ),
+      );
     }
     if (generation != _authGeneration) return;
     _githubToken = token;
     githubUser = user;
+    _saveProfileCache(user);
     authError = null;
     notifyListeners();
     await syncStarred();
+  }
+
+  /// 刷新账号资料（头像/名称/简介/粉丝关注等真数据）：
+  /// 在内置浏览器改完资料回来下拉刷新即同步；失败如实记 authError。
+  Future<void> refreshGithubProfile() async {
+    final token = _githubToken;
+    if (token == null || token.isEmpty) return;
+    final generation = _authGeneration;
+    try {
+      final user = await GithubAuth.instance.fetchUser(token);
+      if (generation != _authGeneration || _githubToken != token) return;
+      githubUser = user;
+      _saveProfileCache(user);
+      authError = null;
+      notifyListeners();
+    } catch (e) {
+      if (generation != _authGeneration) return;
+      authError = '$e';
+      notifyListeners();
+    }
   }
 
   String? _favoriteKey(String fullName) {
@@ -293,9 +722,16 @@ class AppState extends ChangeNotifier {
     final token = _githubToken;
     if (token == null || token.isEmpty) return;
     final generation = _authGeneration;
+    final mutationSeq = _favoriteMutationSeq;
     try {
       final starred = await GithubAuth.instance.fetchStarred(token);
       if (generation != _authGeneration || _githubToken != token) return;
+      if (mutationSeq != _favoriteMutationSeq) {
+        // 拉取期间本地收藏被切换：旧快照作废重拉，
+        // 不复活刚取消的、不删刚收藏的。
+        await syncStarred();
+        return;
+      }
       final newKeys = <String>{};
       for (final repo in starred) {
         final lower = repo.fullName.toLowerCase();
@@ -320,9 +756,8 @@ class AppState extends ChangeNotifier {
             latestTag: local.latestTag,
             latestDate: local.latestDate,
             downloadCount: local.downloadCount,
-            hasAndroidInstaller: local.hasAndroidInstaller,
-            installerUnknown:
-                local.installerUnknown && !local.hasAndroidInstaller,
+            hasIosInstaller: local.hasIosInstaller,
+            installerUnknown: local.installerUnknown && !local.hasIosInstaller,
           );
         }
       }
@@ -334,6 +769,7 @@ class AppState extends ChangeNotifier {
       _starredKeys
         ..clear()
         ..addAll(newKeys);
+      authError = null;
       _saveStarredKeys();
       _saveFavorites();
       notifyListeners();
@@ -352,21 +788,33 @@ class AppState extends ChangeNotifier {
     GithubAuth.instance.cancelPolling();
     _githubToken = null;
     githubUser = null;
+    _clearProfileCache();
     _starredKeys.clear();
     _saveStarredKeys();
     notifyListeners();
-    final deleted = await PlatformBridge.instance.secureDelete('github_token');
+    // 串行删除：与迟到的登录落盘按发起顺序执行，退出必在
+    // 其之前的登录落盘之后删；退出之后的新登录落盘排在删除
+    // 之后，不会被这次删除误删。
+    final deleted = await _serializedAuthStore(
+      () => PlatformBridge.instance.secureDelete('github_token'),
+    );
     if (!deleted) {
-      authError = '已退出登录，但安全存储中的 Token 删除失败，请重试退出';
+      authError = tr(
+        '已退出登录，但安全存储中的 Token 删除失败，请重试退出',
+        'You have logged out, but the Token deletion in the secure storage failed, please try logging out again.',
+      );
       notifyListeners();
     }
     return deleted;
   }
 
-  void _saveFavorites() => _writeJson(
-    'favorites.json',
-    favorites.map((k, v) => MapEntry(k, v.toJson())),
-  );
+  void _saveFavorites() {
+    unawaited(syncIosSystemSurfaces());
+    _writeJson(
+      'favorites.json',
+      favorites.map((k, v) => MapEntry(k, v.toJson())),
+    );
+  }
 
   Future<Map<String, dynamic>> _readJson(String name) async {
     final file = _file(name);
@@ -383,7 +831,10 @@ class AppState extends ChangeNotifier {
           if (!await bak.exists()) await file.copy(bak.path);
         }
       } catch (_) {}
-      persistError = '$name 数据损坏，已备份为 $name.bak 并以空数据启动';
+      persistError = tr(
+        '$name 数据损坏，已备份为 $name.bak 并以空数据启动',
+        '$name data is damaged, has been backed up as $name.bak and started with empty data',
+      );
       return {};
     }
   }
@@ -405,7 +856,7 @@ class AppState extends ChangeNotifier {
         await tmp.writeAsString(encoded, flush: true);
         await tmp.rename(_file(name).path);
       } catch (e) {
-        persistError = '$name 保存失败：$e';
+        persistError = tr('$name 保存失败：$e', '$name Save failed: $e');
         try {
           if (await tmp.exists()) await tmp.delete();
         } catch (_) {}
@@ -422,8 +873,155 @@ class AppState extends ChangeNotifier {
     _saveUpdateCache();
   }
 
+  /// 翻译配置同步：目标语种 auto 时按界面语言/系统语种解析
+  /// （各国用户默认译到自己的语言），引擎链随之特调。
+  void _applyTranslateConfig() {
+    final locale = PlatformDispatcher.instance.locale;
+    Translator.instance.configure(
+      settings.translateEngineOrder,
+      settings.translateEngineDisabled,
+      target: resolveTranslateTarget(
+        settings.translateTarget,
+        settings.language,
+        locale.languageCode,
+        locale.countryCode ?? '',
+      ),
+    );
+  }
+
+  /// 镜像优先级同步到 Api，并把首个已开启下载镜像写回旧单选字段
+  /// （mirrorId/Name/Template），兼容旧逻辑与备份口径。
+  void _applyMirrorConfig() {
+    Api.instance.configureMirrors(
+      settings.mirrorOrder,
+      settings.mirrorDisabled,
+    );
+    final first = resolveMirrors(
+      settings.mirrorOrder,
+      settings.mirrorDisabled,
+      forDownload: true,
+    ).firstOrNull;
+    if (first != null &&
+        (settings.mirrorTemplate.isEmpty ||
+            builtinMirrors.any(
+              (m) => m.urlTemplate == settings.mirrorTemplate,
+            ))) {
+      settings.mirrorId = first.id;
+      settings.mirrorName = first.name;
+      settings.mirrorTemplate = first.urlTemplate;
+    }
+  }
+
+  /// GitHub 加速配置同步到选线层（关时选线恒直连、不测速）。
+  void _applyAccelConfig() {
+    Accelerator.instance.configure(
+      AccelConfig(
+        enabled: settings.accelEnabled,
+        mode: settings.accelMode,
+        customTemplate: settings.accelCustomTemplate,
+        manualRouteId: settings.accelManualRouteId,
+        mirrorOrder: settings.mirrorOrder,
+        mirrorDisabled: settings.mirrorDisabled,
+        routeOrder: settings.accelRouteOrder,
+        routeDisabled: settings.accelRouteDisabled,
+        serviceAddresses: settings.accelServiceAddresses,
+        serviceKeys: _accelServiceKeys,
+      ),
+    );
+  }
+
+  /// 需注册加速服务密钥（安全存储，与 GitHub Token 分开）。
+  final Map<String, String> _accelServiceKeys = {};
+
+  Future<void> loadAccelServiceKeys() async {
+    for (final svc in accelServices) {
+      final key = await PlatformBridge.instance.secureRead(
+        'accel_key_${svc.id}',
+      );
+      if (key != null && key.isNotEmpty) _accelServiceKeys[svc.id] = key;
+    }
+    _applyAccelConfig();
+  }
+
+  bool hasAccelServiceKey(String serviceId) =>
+      (_accelServiceKeys[serviceId] ?? '').isNotEmpty;
+
+  /// 保存/清除某加速服务密钥：只进安全存储，不进设置 JSON、
+  /// 不进备份导出。
+  Future<void> setAccelServiceKey(String serviceId, String key) async {
+    if (key.trim().isEmpty) {
+      _accelServiceKeys.remove(serviceId);
+      await PlatformBridge.instance.secureDelete('accel_key_$serviceId');
+    } else {
+      _accelServiceKeys[serviceId] = key.trim();
+      await PlatformBridge.instance.secureStore(
+        'accel_key_$serviceId',
+        key.trim(),
+      );
+    }
+    _applyAccelConfig();
+    notifyListeners();
+  }
+
+  bool accelProbing = false;
+  int accelProbedAt = 0;
+
+  /// 手动/进软件测速：含直连一起比，结果持久化并刷新界面。
+  /// 加速关时不测（返回空），不偷偷发测速请求。
+  Future<Map<String, int>> probeAcceleratorNow() async {
+    if (!settings.accelEnabled || accelProbing) return const {};
+    accelProbing = true;
+    notifyListeners();
+    try {
+      final result = await probeAccelerator();
+      accelProbedAt = DateTime.now().millisecondsSinceEpoch;
+      if (result.isNotEmpty) _writeJson('mirror_latency.json', result);
+      return result;
+    } finally {
+      accelProbing = false;
+      notifyListeners();
+    }
+  }
+
+  /// 打开「版本+下载名称自动关联」开关时立即本地重判现有
+  /// 待确认记录（不联网）：双相同且无歧义的直接自动关联；
+  /// 已跳过/已解除/已确认的不动，用户决定不被开关覆盖。
+  void _applyVersionNameAutoAssociate() {
+    var changed = false;
+    for (final app in installedApps) {
+      if (app.packageName == selfPackage) continue;
+      final record = matches[app.packageName];
+      if (record == null ||
+          record.status != 'pending' ||
+          record.candidates.isEmpty) {
+        continue;
+      }
+      final ranked = rankCandidates(app, record.candidates);
+      if (verdictFor(app, ranked, versionNameAutoAssociate: true) != 'auto') {
+        continue;
+      }
+      matches[app.packageName] = MatchRecord(
+        packageName: app.packageName,
+        status: 'auto',
+        fullName: ranked.first.fullName,
+        confidence: adjustedConfidence(app, ranked.first),
+        candidates: ranked,
+        time: record.time,
+      );
+      changed = true;
+    }
+    if (changed) _saveMatches();
+  }
+
   void updateSettings(void Function(AppSettings s) change) {
+    final versionNameAutoWas = settings.versionNameAutoAssociate;
     change(settings);
+    if (!versionNameAutoWas && settings.versionNameAutoAssociate) {
+      _applyVersionNameAutoAssociate();
+    }
+    _applyTranslateConfig();
+    _applyMirrorConfig();
+    _applyAccelConfig();
     notifyListeners();
     _writeJson('settings.json', settings.toJson());
   }
@@ -450,6 +1048,54 @@ class AppState extends ChangeNotifier {
 
   bool isFavorite(String fullName) => _favoriteKey(fullName) != null;
 
+  /// 是否真在 GitHub 星标集内（与本地独有收藏区分）。
+  bool isStarred(String fullName) =>
+      _starredKeys.contains(fullName.toLowerCase());
+
+  /// 本地独有收藏：已收藏但还没真加入 GitHub 星标的仓库。
+  /// 登录后弹窗第 2 页 / 收藏页一键加入星标只处理这一批，
+  /// 已星标的不重复打接口；未登录时全部收藏都在此列，
+  /// 入口只在登录后显示。按仓库名排序，弹窗里顺序稳定。
+  List<Repo> get localOnlyFavorites =>
+      favorites.values.where((r) => !isStarred(r.fullName)).toList()..sort(
+        (a, b) => a.fullName.toLowerCase().compareTo(b.fullName.toLowerCase()),
+      );
+
+  /// 确保已星标（登录后给 GitApps 点星标用）：已星标直接成功；
+  /// 本地独有收藏只补打 star 接口，绝不走 toggle 把收藏翻掉；
+  /// 未收藏走 toggle 真加星标。返回 null=成功，否则错误说明。
+  Future<String?> ensureStarred(Repo repo) async {
+    if (!isLoggedIn) return tr('未登录', 'Not signed in');
+    if (isStarred(repo.fullName)) return null;
+    if (!isFavorite(repo.fullName)) {
+      authError = null;
+      await toggleFavorite(repo);
+      return isStarred(repo.fullName)
+          ? null
+          : (authError ?? tr('星标失败，请稍后重试', 'Star failed; please retry later'));
+    }
+    final token = _githubToken!;
+    final generation = _authGeneration;
+    try {
+      await GithubAuth.instance.star(token, repo.fullName);
+      if (generation != _authGeneration || _githubToken != token) {
+        return tr('登录状态已变化，请重新登录', 'Login state changed; please sign in again');
+      }
+      _starredKeys.add(repo.fullName.toLowerCase());
+      authError = null;
+      _saveStarredKeys();
+      notifyListeners();
+      return null;
+    } catch (e) {
+      if (generation != _authGeneration) {
+        return tr('登录状态已变化，请重新登录', 'Login state changed; please sign in again');
+      }
+      authError = tr('星标同步失败：$e', 'Star sync failed: $e');
+      notifyListeners();
+      return authError;
+    }
+  }
+
   final Map<String, Future<void>> _toggleChains = {};
 
   /// 未登录：本地收藏。登录后：收藏=GitHub 星标（真 API），
@@ -466,67 +1112,351 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> _toggleFavoriteOnce(Repo repo) async {
+    _favoriteMutationSeq++;
+    final lower = repo.fullName.toLowerCase();
     final existingKey = _favoriteKey(repo.fullName);
     final wasFavorite = existingKey != null;
+    // 是否真在 GitHub 星标里（同步过/登录后加过）：本地独有
+    // 收藏不在星标集内，取消时只删本地，绝不打 unstar 接口
+    // ——旧逻辑对本地收藏也调 unstar，404/失败回滚导致
+    // 登录后本地收藏删不掉。
+    final wasStarred = _starredKeys.contains(lower);
     final previousRepo = wasFavorite ? favorites[existingKey] : null;
     if (wasFavorite) {
       favorites.remove(existingKey);
-      _starredKeys.remove(repo.fullName.toLowerCase());
+      _starredKeys.remove(lower);
     } else {
       favorites[repo.fullName] = repo;
     }
     notifyListeners();
     _saveFavorites();
+    if (wasStarred) _saveStarredKeys();
     final token = _githubToken;
     if (token == null || token.isEmpty) return;
+    if (wasFavorite && !wasStarred) return; // 本地独有：已删完
     try {
       if (wasFavorite) {
         await GithubAuth.instance.unstar(token, repo.fullName);
       } else {
         await GithubAuth.instance.star(token, repo.fullName);
-        _starredKeys.add(repo.fullName.toLowerCase());
+        _starredKeys.add(lower);
       }
       _saveStarredKeys();
     } catch (e) {
-      // 回滚本地镜像与真实星标一致。
+      // 回滚本地镜像与真实星标一致（星标集只恢复原本真星标的）。
       if (wasFavorite) {
         favorites[repo.fullName] = previousRepo ?? repo;
-        _starredKeys.add(repo.fullName.toLowerCase());
+        if (wasStarred) _starredKeys.add(lower);
       } else {
         final key = _favoriteKey(repo.fullName);
         if (key != null) favorites.remove(key);
+        _starredKeys.remove(lower);
       }
-      authError = '星标同步失败：$e';
+      authError = tr('星标同步失败：$e', 'Star sync failed: $e');
       _saveFavorites();
       _saveStarredKeys();
       notifyListeners();
     }
   }
 
-  void _saveMatches() => _writeJson(
-    'matches.json',
-    matches.map((k, v) => MapEntry(k, v.toJson())),
-  );
+  void _saveMatches() {
+    _bumpInstalledRevision();
+    _writeJson('matches.json', matches.map((k, v) => MapEntry(k, v.toJson())));
+  }
 
-  void _saveInstallRecords() => _writeJson(
-    'install_records.json',
-    installRecords.map((k, v) => MapEntry(k, v.toJson())),
-  );
+  void _saveInstallRecords() {
+    _bumpInstalledRevision();
+    _writeJson(
+      'install_records.json',
+      installRecords.map((k, v) => MapEntry(k, v.toJson())),
+    );
+  }
 
   void _savePendingInstalls() => _writeJson(
     'pending_installs.json',
     pendingInstalls.map((k, v) => MapEntry(k, v.toJson())),
   );
 
-  void _saveUpdateCache() => _writeJson(
-    'update_cache.json',
-    updateCache.map((k, v) => MapEntry(k, v.toJson())),
-  );
+  void _saveUpdateCache() {
+    _bumpInstalledRevision();
+    _writeJson(
+      'update_cache.json',
+      updateCache.map((k, v) => MapEntry(k, v.toJson())),
+    );
+  }
 
-  /// 应用关联到的仓库：GitApps 安装记录优先，其次自动识别/用户确认。
+  /// GitApps 自身包名：应用库必须把自己关联到自家仓库，
+  /// 不能靠后端识别（包名作者段 lhjyxy99 与仓库作者 lhjyxy
+  /// 不一致，识别只会给待确认/未识别，lhj 2026-12-25 报告）。
+  static const selfPackage = 'com.lhjyxy99.gitapps';
+
+  /// 应用关联到的仓库：GitApps 安装记录优先，其次自动识别/用户确认；
+  /// 自身包名确定性关联自家仓库（用户明确解除关联时尊重墓碑）。
   String? linkedFullName(InstalledApp app) =>
-      installRecords[app.packageName]?.fullName ??
-      matches[app.packageName]?.linkedFullName;
+      linkedFullNameForPackage(app.packageName);
+
+  /// 把自身关联落盘为 confirmed（已有正确关联/解除墓碑不动），
+  /// 应用库列表、更新检查、详情已安装判定共用同一记录。
+  /// skipped/pending/none/auto/关联到别的仓库一律覆盖——跳过
+  /// 确认不是解除关联（lhj 2026-12-25 报告自身仍在待确认/
+  /// 已跳过里、候选自家仓库只有 62%）；只有用户明确解除
+  /// （unlinked 墓碑）才不认回。所有能回写 matches/
+  /// installRecords 的路径（识别、跳过、确认、手动关联、
+  /// 待确认安装收录、清除识别、导入备份、加载）都经此或
+  /// 自身守卫，不许把自身写回非 confirmed 状态。
+  void ensureSelfAssociation() {
+    // 清掉异名 key 下的自身幽灵记录（key 大小写不同或记录内
+    // 包名是自身但 key 不是），防列表/计数读到旧 skipped。
+    final ghosts = matches.keys
+        .where(
+          (k) =>
+              k != selfPackage &&
+              (k.toLowerCase() == selfPackage ||
+                  matches[k]?.packageName == selfPackage),
+        )
+        .toList();
+    for (final k in ghosts) {
+      matches.remove(k);
+    }
+    final record = matches[selfPackage];
+    if (record?.status == 'unlinked') {
+      if (ghosts.isNotEmpty) _saveMatches();
+      return;
+    }
+    if (ghosts.isEmpty &&
+        record?.status == 'confirmed' &&
+        record?.fullName == selfRepo &&
+        installRecords[selfPackage]?.fullName == selfRepo) {
+      return;
+    }
+    final now = DateTime.now().millisecondsSinceEpoch;
+    matches[selfPackage] = MatchRecord(
+      packageName: selfPackage,
+      status: 'confirmed',
+      fullName: selfRepo,
+      confidence: 1,
+      candidates: record?.candidates ?? const [],
+      time: now,
+    );
+    installRecords[selfPackage] = InstallRecord(
+      packageName: selfPackage,
+      fullName: selfRepo,
+      versionName: selfVersion,
+      tag: 'v$selfVersion',
+      time: now,
+    );
+    _saveMatches();
+    _saveInstallRecords();
+  }
+
+  // ---- 识别候选补拉：星标/下载量/最新与历史版本/资产名 ----
+  /// 会话内已补拉候选缓存（fullName 小写 → 元信息模板），
+  /// 同仓库被多个应用/多轮识别引用不重复联网；失败不缓存可重试。
+  final Map<String, MatchCandidate> _enrichedCandidateCache = {};
+  final Set<String> _enrichingPackages = {};
+
+  bool _candidateNeedsEnrichment(MatchCandidate c) =>
+      c.latestTag.isEmpty ||
+      c.historyTags.isEmpty ||
+      c.assetNames.isEmpty ||
+      c.downloads == 0;
+
+  /// 补拉单个候选的仓库+Release 信息（两路并行、整体 12 秒封顶）。
+  /// 任一路失败只用另一路；全失败/超时返回原候选，识别照常
+  /// 按原置信度判定，不假数据、不拖垮整轮。
+  Future<MatchCandidate> _enrichCandidate(MatchCandidate candidate) async {
+    final key = candidate.fullName.toLowerCase();
+    final cached = _enrichedCandidateCache[key];
+    if (cached != null) return mergeCandidateMeta(candidate, cached);
+    if (!_candidateNeedsEnrichment(candidate)) return candidate;
+    Repo? repo;
+    var releases = const <Release>[];
+    await Future.wait<void>([
+      () async {
+        try {
+          repo = await Api.instance.repo(
+            candidate.owner,
+            candidate.repo,
+            timeout: const Duration(seconds: 8),
+          );
+        } catch (_) {
+          // 仓库信息补不到：保留候选原星标/简介，Release 路继续。
+        }
+      }(),
+      () async {
+        try {
+          releases = await Api.instance.releases(
+            candidate.owner,
+            candidate.repo,
+            timeout: const Duration(seconds: 8),
+          );
+        } catch (_) {
+          // Release 补不到：历史版本保持空，不编造。
+        }
+      }(),
+    ]).timeout(const Duration(seconds: 12), onTimeout: () => <void>[]);
+    if (repo == null && releases.isEmpty) return candidate;
+    final assetDownloads = releases.fold<int>(
+      0,
+      (sum, r) => sum + r.assets.fold<int>(0, (s, a) => s + a.downloadCount),
+    );
+    List<String> dedup(Iterable<String> values, int cap) {
+      final seen = <String>{};
+      return [
+        for (final v in values)
+          if (v.isNotEmpty && seen.add(v.toLowerCase())) v,
+      ].take(cap).toList();
+    }
+
+    final enriched = mergeCandidateMeta(
+      candidate,
+      MatchCandidate(
+        owner: candidate.owner,
+        repo: candidate.repo,
+        confidence: candidate.confidence,
+        stars: repo?.stars ?? 0,
+        description: repo?.description ?? '',
+        // 下载量取后端汇总与近 20 个 Release 资产汇总的大者，
+        // 两者都是真实观测下限，不相加防重复计数。
+        downloads: assetDownloads > (repo?.downloadCount ?? 0)
+            ? assetDownloads
+            : (repo?.downloadCount ?? 0),
+        latestTag: (repo?.latestTag.isNotEmpty ?? false)
+            ? repo!.latestTag
+            : (releases.isEmpty ? '' : releases.first.tag),
+        historyTags: dedup(releases.map((r) => r.tag), 20),
+        releaseNames: dedup(releases.map((r) => r.name), 20),
+        // IPA 资产名优先（下载详情名称判定最相关），其余资产随后。
+        assetNames: dedup([
+          for (final r in releases)
+            for (final a in r.assets)
+              if (a.isIpa) a.name,
+          for (final r in releases)
+            for (final a in r.assets)
+              if (!a.isIpa) a.name,
+        ], 40),
+      ),
+    );
+    if (_enrichedCandidateCache.length >= 100) {
+      _enrichedCandidateCache.remove(_enrichedCandidateCache.keys.first);
+    }
+    _enrichedCandidateCache[key] = enriched;
+    return enriched;
+  }
+
+  /// 对一批（应用, 候选列表）靠前候选有限并发补拉（4 路）。
+  /// [tryConsume] 是本轮补拉预算闸：返回 false 的候选不再补拉，
+  /// 防整表识别把匿名配额/网络拖垮；已自动关联的应用不补拉
+  /// （候选列表不会展示），弱候选（加权 <0.20）不补拉。
+  Future<void> _enrichCandidateLists(
+    List<(InstalledApp, List<MatchCandidate>)> entries, {
+    required bool Function() tryConsume,
+    bool enrichEvenIfAuto = false,
+  }) async {
+    final tasks = <(int, int)>[]; // (entries 下标, 候选下标)
+    for (var i = 0; i < entries.length; i++) {
+      final (app, candidates) = entries[i];
+      if (!enrichEvenIfAuto &&
+          verdictFor(
+                app,
+                candidates,
+                versionNameAutoAssociate: settings.versionNameAutoAssociate,
+              ) ==
+              'auto') {
+        continue;
+      }
+      for (var j = 0; j < candidates.length && j < 3; j++) {
+        if (!_candidateNeedsEnrichment(candidates[j])) continue;
+        if (adjustedConfidence(app, candidates[j]) < 0.20) continue;
+        // 会话缓存命中不联网，不占本轮预算。
+        final cached = _enrichedCandidateCache.containsKey(
+          candidates[j].fullName.toLowerCase(),
+        );
+        if (!cached && !tryConsume()) break;
+        tasks.add((i, j));
+      }
+    }
+    var next = 0;
+    Future<void> worker() async {
+      while (next < tasks.length) {
+        final (i, j) = tasks[next++];
+        entries[i].$2[j] = await _enrichCandidate(entries[i].$2[j]);
+      }
+    }
+
+    await Future.wait([
+      for (var i = 0; i < 4 && i < tasks.length; i++) worker(),
+    ]);
+    // 补拉后按新证据重排序（版本+名称双相同者升到最前）。
+    for (final (app, candidates) in entries) {
+      final ranked = rankCandidates(app, candidates);
+      candidates
+        ..clear()
+        ..addAll(ranked);
+    }
+  }
+
+  /// 打开待确认/已跳过候选列表时补拉已存候选的元信息
+  /// （旧版本存下的候选没有下载量/版本字段）：只填字段落盘，
+  /// pending 且开关打开、补出版本+名称双相同无歧义时自动关联
+  /// （开关默认关，关时只补字段展示、保持待确认）；
+  /// skipped 是用户跳过确认，不借补拉自动关联（自身除外，
+  /// 自身 skipped 由 ensureSelfAssociation 直接覆盖）。
+  Future<void> enrichMatchCandidates(String packageName) async {
+    if (packageName == selfPackage) {
+      ensureSelfAssociation();
+      return;
+    }
+    if (!_enrichingPackages.add(packageName)) return;
+    try {
+      final record = matches[packageName];
+      if (record == null || record.candidates.isEmpty) return;
+      final app = installedApps
+          .where((a) => a.packageName == packageName)
+          .firstOrNull;
+      if (app == null) return;
+      final candidates = [...record.candidates];
+      var budget = 3;
+      // 用户已打开列表要看元信息：即使判定已是 auto（如
+      // skipped 记录补出强证据）也补字段展示，只是不借此
+      // 改 skipped 状态。
+      await _enrichCandidateLists(
+        [(app, candidates)],
+        tryConsume: () => budget-- > 0,
+        enrichEvenIfAuto: true,
+      );
+      // 补拉期间记录已被确认/解除/跳过：不覆盖用户新决定，
+      // 只在状态未变时回写候选字段。
+      final current = matches[packageName];
+      if (current == null || current.status != record.status) return;
+      var status = current.status;
+      var fullName = current.fullName;
+      var confidence = current.confidence;
+      if (status == 'pending' &&
+          verdictFor(
+                app,
+                candidates,
+                versionNameAutoAssociate: settings.versionNameAutoAssociate,
+              ) ==
+              'auto') {
+        status = 'auto';
+        fullName = candidates.first.fullName;
+        confidence = adjustedConfidence(app, candidates.first);
+      }
+      matches[packageName] = MatchRecord(
+        packageName: packageName,
+        status: status,
+        fullName: fullName,
+        confidence: confidence,
+        candidates: candidates,
+        time: current.time,
+      );
+      _saveMatches();
+      notifyListeners();
+    } finally {
+      _enrichingPackages.remove(packageName);
+    }
+  }
 
   /// 回到前台/安装完成返回：重读已装版本，本地重算更新状态
   /// （已装=最新立即消角标，不依赖旧缓存），再按设置联网复查。
@@ -573,6 +1503,9 @@ class AppState extends ChangeNotifier {
           assetName: old.assetName,
           assetUrl: old.assetUrl,
           assetSize: old.assetSize,
+          altAssetName: old.altAssetName,
+          altAssetUrl: old.altAssetUrl,
+          altAssetSize: old.altAssetSize,
           pickReason: old.pickReason,
           checkedAt: old.checkedAt,
         );
@@ -580,9 +1513,32 @@ class AppState extends ChangeNotifier {
       }
     }
     if (changed) _saveUpdateCache();
+    _reevaluatePendingMatches();
+    _bumpInstalledRevision();
     notifyListeners();
+    _schedulePendingRecheck();
     if (settings.autoRecognize) await recognizeInstalled(force: false);
     if (settings.autoCheckUpdates) await checkAllUpdates(force: false);
+    // 回前台也顺带后台查自身更新（内部节流，不打扰）。
+    checkSelfUpdateBackground();
+  }
+
+  bool _pendingRecheckScheduled = false;
+
+  /// 系统安装器返回时安装可能还没落盘：回前台首读没确认到
+  /// 待确认安装时，延迟再读一次确认，避免装好了界面还停在
+  /// 「直接安装/待确认」要等下次回前台才变。
+  void _schedulePendingRecheck() {
+    if (_pendingRecheckScheduled || pendingInstalls.isEmpty) return;
+    _pendingRecheckScheduled = true;
+    Future<void>.delayed(const Duration(seconds: 3), () async {
+      _pendingRecheckScheduled = false;
+      if (pendingInstalls.isEmpty) return;
+      installedApps = await PlatformBridge.instance.installedApps();
+      installedLoaded = true;
+      _confirmPendingInstalls();
+      notifyListeners();
+    });
   }
 
   /// 安装收录确认：已装列表重读后，待确认安装真实装上/更新到位才
@@ -595,7 +1551,15 @@ class AppState extends ChangeNotifier {
     var dirty = false;
     for (final pending in pendingInstalls.values.toList()) {
       final installed = byPackage[pending.packageName];
-      if (installConfirmed(pending, installed)) {
+      if (pending.packageName == selfPackage &&
+          installConfirmed(pending, installed)) {
+        // 自身待确认安装（自更新/从别处装的同包名包）不许把
+        // 关联写到别的仓库：确定性关联自家仓库（解除墓碑除外，
+        // ensureSelfAssociation 内部尊重），只清待确认记录。
+        pendingInstalls.remove(pending.packageName);
+        dirty = true;
+        ensureSelfAssociation();
+      } else if (installConfirmed(pending, installed)) {
         final already =
             installRecords[pending.packageName]?.fullName == pending.fullName;
         installRecords[pending.packageName] = InstallRecord(
@@ -642,13 +1606,58 @@ class AppState extends ChangeNotifier {
       }
     }
     if (cacheDirty) _saveUpdateCache();
+    // 收录回写后兜底：自身关联不被任何收录路径带偏。
+    ensureSelfAssociation();
     return collected;
+  }
+
+  /// 本地重判已有待确认记录（不联网）：识别规则升级后，
+  /// 旧 pending 里已有强证据的直接自动关联（如 LocalSend
+  /// 包名尾段带 _app 后缀），不等手动重新识别。skipped/
+  /// unlinked/confirmed 是用户决定，不动。
+  void _reevaluatePendingMatches() {
+    var changed = false;
+    for (final app in installedApps) {
+      if (app.packageName == selfPackage) continue;
+      if (installRecords.containsKey(app.packageName)) continue;
+      final record = matches[app.packageName];
+      if (record == null ||
+          record.status != 'pending' ||
+          record.candidates.isEmpty) {
+        continue;
+      }
+      final ranked = rankCandidates(app, record.candidates);
+      if (verdictFor(
+            app,
+            ranked,
+            versionNameAutoAssociate: settings.versionNameAutoAssociate,
+          ) !=
+          'auto') {
+        continue;
+      }
+      matches[app.packageName] = MatchRecord(
+        packageName: app.packageName,
+        status: 'auto',
+        fullName: ranked.first.fullName,
+        confidence: adjustedConfidence(app, ranked.first),
+        candidates: ranked,
+        time: record.time,
+      );
+      changed = true;
+    }
+    if (changed) {
+      _saveMatches();
+      _bumpInstalledRevision();
+    }
   }
 
   Future<void> refreshInstalled() async {
     installedApps = await PlatformBridge.instance.installedApps();
     installedLoaded = true;
     _confirmPendingInstalls();
+    ensureSelfAssociation();
+    _reevaluatePendingMatches();
+    _bumpInstalledRevision();
     notifyListeners();
     if (settings.autoRecognize) {
       await recognizeInstalled(force: false);
@@ -659,12 +1668,21 @@ class AppState extends ChangeNotifier {
   /// force=false 只认没有记录的；force=true 手动重新识别
   /// （用户确认过的不动，解除过关联的重新试）。隐私开关关时不发送。
   Future<void> recognizeInstalled({required bool force}) async {
-    if (!settings.autoRecognize || recognizing) return;
+    if (recognizing || (!force && !settings.autoRecognize)) return;
+    // 手动重新识别是明确重新关联意图：清自身解除墓碑后
+    // 确定性认回（与解除弹窗「手动重新识别才会再试」一致）；
+    // 自动识别（force=false）尊重墓碑不复活。
+    if (force && matches[selfPackage]?.status == 'unlinked') {
+      matches.remove(selfPackage);
+    }
+    ensureSelfAssociation();
     final targets =
         installedApps.where((app) {
+            if (app.packageName == selfPackage) return false;
             if (installRecords.containsKey(app.packageName)) return false;
             final record = matches[app.packageName];
-            if (record?.status == 'skipped') return false; // 不确认：不再反复识别/弹
+            // 不确认：自动识别不再反复弹；手动重新识别（force）允许重试。
+            if (record?.status == 'skipped' && !force) return false;
             if (force) return record?.status != 'confirmed';
             if (record == null) return true;
             // 缓存：已识别/待确认不重复请求；未识别的 7 天后才重试。
@@ -680,23 +1698,49 @@ class AppState extends ChangeNotifier {
     notifyListeners();
     try {
       final now = DateTime.now().millisecondsSinceEpoch;
+      // 后端没认出/候选太弱的应用收集起来走搜索引擎二轮召回，
+      // 最近安装优先、单轮限量，防匿名配额被整表搜索烧光。
+      final fallbackTargets = <InstalledApp>[];
+      ApiException? backendError;
+      var backendSucceeded = false;
+      // 本轮候选补拉预算（靠前候选补星标/下载量/版本/资产名）：
+      // 手动重新识别给足，自动识别克制，防整表烧匿名配额。
+      var enrichBudget = force ? 36 : 18;
+      bool tryConsumeEnrich() => enrichBudget-- > 0;
       for (var i = 0; i < targets.length; i += 25) {
         final batch = targets.skip(i).take(25).toList();
-        Map<String, List<MatchCandidate>> result;
+        var result = <String, List<MatchCandidate>>{};
         try {
-          result = await Api.instance.externalMatch(batch);
-        } on ApiException {
-          // 失败自动重试一次（退避 2s），仍失败才报错；已完成批次已落盘。
-          await Future<void>.delayed(const Duration(seconds: 2));
-          result = await Api.instance.externalMatch(batch);
+          try {
+            result = await Api.instance.externalMatch(batch);
+          } on ApiException catch (e) {
+            if (!isRetryableLoadFailure(e)) rethrow;
+            // 瞬时失败自动重试一次（退避 2s）；400 等确定性失败不重试。
+            await Future<void>.delayed(const Duration(seconds: 2));
+            result = await Api.instance.externalMatch(batch);
+          }
+          backendSucceeded = true;
+        } on ApiException catch (e) {
+          // 单批后端失败不拖垮整轮：这批转搜索引擎二轮召回，
+          // 其余批次照常走后端；全失败才在最后如实报错。
+          backendError = e;
         }
-        for (final app in batch) {
-          final candidates = rankCandidates(
-            app,
-            result[app.packageName] ?? const [],
-          );
+        // 先整批收集候选并有限并发补拉元信息，再逐个判定落盘：
+        // 补出的历史版本/资产名在开关打开时可能触发版本+名称
+        // 自动关联（默认关，关时只进待确认），
+        // 补拉失败保留原候选按原置信度判定，不拖垮整批。
+        final batchEntries = <(InstalledApp, List<MatchCandidate>)>[
+          for (final app in batch)
+            (app, rankCandidates(app, result[app.packageName] ?? const [])),
+        ];
+        await _enrichCandidateLists(batchEntries, tryConsume: tryConsumeEnrich);
+        for (final (app, candidates) in batchEntries) {
           final top = candidates.isEmpty ? null : candidates.first;
-          final verdict = verdictFor(app, candidates);
+          final verdict = verdictFor(
+            app,
+            candidates,
+            versionNameAutoAssociate: settings.versionNameAutoAssociate,
+          );
           matches[app.packageName] = MatchRecord(
             packageName: app.packageName,
             status: verdict,
@@ -705,20 +1749,117 @@ class AppState extends ChangeNotifier {
             candidates: candidates,
             time: now,
           );
+          if (verdict == 'none' ||
+              (verdict == 'pending' &&
+                  top != null &&
+                  adjustedConfidence(app, top) < 0.55)) {
+            fallbackTargets.add(app);
+          }
         }
         _saveMatches();
+        _bumpInstalledRevision();
         notifyListeners();
       }
-    } on ApiException catch (e) {
-      recognizeError = '识别失败（已自动重试）：${e.message}，可下拉刷新或点重新识别';
+      var fallbackFound = 0;
+      final fallbackCap = force ? 20 : 12;
+      for (final app in fallbackTargets.take(fallbackCap)) {
+        final searched = await _searchRecognitionCandidates(app);
+        if (searched.isEmpty) continue;
+        final merged = mergeCandidates(app, [
+          ...?matches[app.packageName]?.candidates,
+          ...searched,
+        ]).take(8).toList();
+        // 搜索候选已带星标/下载量/最新版，补历史版本/资产名后
+        // 再判定：开关打开时版本+名称双相同可自动关联（默认关）。
+        await _enrichCandidateLists([
+          (app, merged),
+        ], tryConsume: tryConsumeEnrich);
+        final top = merged.first;
+        final verdict = verdictFor(
+          app,
+          merged,
+          versionNameAutoAssociate: settings.versionNameAutoAssociate,
+        );
+        if (verdict == 'none') continue;
+        matches[app.packageName] = MatchRecord(
+          packageName: app.packageName,
+          status: verdict,
+          fullName: top.fullName,
+          confidence: adjustedConfidence(app, top),
+          candidates: merged,
+          time: now,
+        );
+        fallbackFound++;
+        _saveMatches();
+        _bumpInstalledRevision();
+        notifyListeners();
+      }
+      if (backendError != null && !backendSucceeded && fallbackFound == 0) {
+        recognizeError = tr(
+          '识别失败：${backendError.message}，可下拉刷新或点重新识别',
+          'Recognition failed: ${backendError.message}, you can pull down to refresh or tap to re-identify',
+        );
+      }
     } finally {
+      // 识别回写后兜底自身关联（识别期间用户明确解除的墓碑
+      // 由 ensureSelfAssociation 内部尊重，不复活）。
+      ensureSelfAssociation();
       recognizing = false;
       notifyListeners();
     }
   }
 
+  /// 搜索引擎二轮召回：后端 external-match 没认出时，按软件名/
+  /// 包名尾段/作者段多路走完整搜索链（后端索引→GitHub 直连→
+  /// 镜像、翻译扩展、模糊排序），结果转候选合并。单路失败继续
+  /// 下一路；找到强证据候选提前收工省配额。无强证据只进待确认。
+  Future<List<MatchCandidate>> _searchRecognitionCandidates(
+    InstalledApp app,
+  ) async {
+    final repos = <String, Repo>{};
+    for (final query in recognitionSearchQueries(app)) {
+      try {
+        final result = await Api.instance.search(
+          query,
+          0,
+          translationSearch:
+              settings.autoTranslate && settings.translationSearch,
+          searchMirror: settings.searchMirrorAuto,
+          preferredMirrorTemplate: settings.mirrorTemplate,
+        );
+        for (final repo in result.items) {
+          repos.putIfAbsent(repo.fullName.toLowerCase(), () => repo);
+        }
+      } on ApiException {
+        // 单路搜索失败继续下一路，不整单放弃。
+        continue;
+      }
+      final ranked = rankRecognitionRepos(app, repos.values.toList());
+      if (ranked.isNotEmpty &&
+          hasStrongRecognitionEvidence(
+            app,
+            searchCandidate(app, ranked.first),
+            versionNameAutoAssociate: settings.versionNameAutoAssociate,
+          )) {
+        break;
+      }
+    }
+    return rankRecognitionRepos(app, repos.values.toList())
+        .map((repo) => searchCandidate(app, repo))
+        .where((c) => c.confidence >= 0.40)
+        .take(8)
+        .toList();
+  }
+
   /// 不确认：跳过自动确认，状态持久化，之后可手动关联。
+  /// GitApps 自身不认 skipped：跳过不是解除关联，自身永远
+  /// 确定性关联自家仓库（已明确解除的墓碑保持不动）。
   void skipMatch(String packageName) {
+    if (packageName == selfPackage) {
+      ensureSelfAssociation();
+      notifyListeners();
+      return;
+    }
     final old = matches[packageName];
     matches[packageName] = MatchRecord(
       packageName: packageName,
@@ -733,6 +1874,15 @@ class AppState extends ChangeNotifier {
   }
 
   void confirmMatch(String packageName, MatchCandidate candidate) {
+    // 自身只许确认自家仓库（解除墓碑后手动确认自家仓库即
+    // 明确重新关联）；确认到别的仓库一律挡回确定性关联，
+    // 不让旧候选列表/竞态把自身关联带偏。
+    if (packageName == selfPackage &&
+        candidate.fullName.toLowerCase() != selfRepo.toLowerCase()) {
+      ensureSelfAssociation();
+      notifyListeners();
+      return;
+    }
     if (matches[packageName]?.fullName != candidate.fullName) {
       updateCache.remove(packageName); // 改关联清旧更新缓存
       _saveUpdateCache();
@@ -746,6 +1896,26 @@ class AppState extends ChangeNotifier {
       time: DateTime.now().millisecondsSinceEpoch,
     );
     _saveMatches();
+    // 自身确认自家仓库后补齐安装记录，两处口径一致。
+    if (packageName == selfPackage) ensureSelfAssociation();
+    notifyListeners();
+  }
+
+  /// 手动移除一条待确认安装记录（取消安装后清理用）：
+  /// 只删记录并落盘，不卸载应用、不删已下载包、不动关联。
+  /// 正常装好时由 _confirmPendingInstalls 自动删除，无需手动。
+  void removePendingInstall(String packageName) {
+    if (pendingInstalls.remove(packageName) == null) return;
+    _savePendingInstalls();
+    notifyListeners();
+  }
+
+  /// 清除全部待确认安装记录（数据管理用）：只删记录并落盘，
+  /// 不卸载应用、不删已下载包、不动关联。
+  void clearPendingInstalls() {
+    if (pendingInstalls.isEmpty) return;
+    pendingInstalls.clear();
+    _savePendingInstalls();
     notifyListeners();
   }
 
@@ -769,6 +1939,15 @@ class AppState extends ChangeNotifier {
   /// 调用方须先经后端接口验证仓库存在，验证失败不许调用本方法假关联。
   void linkManually(String packageName, String fullName) {
     if (!fullName.contains('/')) return;
+    // 自身只许手动关联自家仓库（解除墓碑后手动关联自家仓库
+    // 即明确重新关联）；关联到别的仓库挡回确定性关联，
+    // 调用方横幅须以 linkedFullNameForPackage 实际结果为准。
+    if (packageName == selfPackage &&
+        fullName.toLowerCase() != selfRepo.toLowerCase()) {
+      ensureSelfAssociation();
+      notifyListeners();
+      return;
+    }
     if (linkedFullNameForPackage(packageName) != fullName) {
       updateCache.remove(packageName); // 改关联清旧更新缓存
       _saveUpdateCache();
@@ -781,24 +1960,46 @@ class AppState extends ChangeNotifier {
       time: DateTime.now().millisecondsSinceEpoch,
     );
     _saveMatches();
+    if (packageName == selfPackage) ensureSelfAssociation();
     notifyListeners();
   }
 
-  String? linkedFullNameForPackage(String packageName) =>
-      installRecords[packageName]?.fullName ??
-      matches[packageName]?.linkedFullName;
+  String? linkedFullNameForPackage(String packageName) {
+    if (packageName == selfPackage &&
+        matches[packageName]?.status != 'unlinked') {
+      return selfRepo;
+    }
+    return installRecords[packageName]?.fullName ??
+        matches[packageName]?.linkedFullName;
+  }
 
-  /// 仓库当前关联的已装应用（无则 null）。
+  /// 仓库当前关联的已装应用（无则 null，大小写不敏感）。
   InstalledApp? linkedAppForRepo(String fullName) {
+    final key = fullName.toLowerCase();
     for (final app in installedApps) {
-      if (linkedFullName(app) == fullName) return app;
+      if (linkedFullName(app)?.toLowerCase() == key) return app;
     }
     return null;
   }
 
+  /// 已安装且已关联仓库的 fullName 小写集（首页/搜索页
+  /// 隐藏已安装过滤与卡片已安装标记共用同一口径）。
+  Set<String> get installedRepoKeys => {
+    for (final app in installedApps)
+      if (linkedFullName(app) != null) linkedFullName(app)!.toLowerCase(),
+  };
+
+  bool isRepoInstalled(String fullName) =>
+      installedRepoKeys.contains(fullName.toLowerCase());
+
   void clearRecognition() {
-    matches.clear();
+    // 只清自动识别结果；手动确认关联与解除关联墓碑保留，
+    // 否则用户明确解除过的应用会被自动重新关联。
+    matches.removeWhere(
+      (_, r) => r.status != 'confirmed' && r.status != 'unlinked',
+    );
     updateCache.clear();
+    ensureSelfAssociation();
     _saveMatches();
     _saveUpdateCache();
     notifyListeners();
@@ -824,18 +2025,37 @@ class AppState extends ChangeNotifier {
     notifyListeners();
     var failures = 0;
     try {
-      for (final app in linked) {
-        try {
-          await checkUpdate(app);
-        } catch (_) {
-          failures++;
+      // 有限并行（4 路）：逐个串行时每个应用后端+GitHub 兜底
+      // 最长数十秒，应用多时检查像卡死；自身走自更新通道
+      // 同步红点，不重复走普通仓库检查。
+      var next = 0;
+      Future<void> worker() async {
+        while (next < linked.length) {
+          final app = linked[next++];
+          try {
+            if (app.packageName == selfPackage) {
+              await _fetchLatestSelfRelease();
+            } else {
+              await checkUpdate(app);
+            }
+          } catch (_) {
+            failures++;
+          }
         }
       }
+
+      await Future.wait([
+        for (var i = 0; i < 4 && i < linked.length; i++) worker(),
+      ]);
     } finally {
       checkingUpdates = false;
       _lastUpdateCheckAt = DateTime.now();
     }
-    if (failures > 0) updateError = '$failures 个应用检查失败，稍后重试';
+    if (failures > 0)
+      updateError = tr(
+        '$failures 个应用检查失败，稍后重试',
+        '$failures app checks failed, try again later',
+      );
     _saveUpdateCache();
     notifyListeners();
   }
@@ -843,15 +2063,24 @@ class AppState extends ChangeNotifier {
   Future<UpdateInfo> checkUpdate(InstalledApp app) async {
     final fullName = linkedFullName(app);
     if (fullName == null) {
-      throw ApiException('尚未关联仓库');
+      throw ApiException(
+        tr('尚未关联仓库', 'Not yet associated with the repository'),
+      );
     }
     final parts = fullName.split('/');
     if (parts.length != 2 || parts.any((part) => part.trim().isEmpty)) {
-      throw ApiException('关联仓库格式不对：$fullName');
+      throw ApiException(
+        tr(
+          '关联仓库格式不对：$fullName',
+          'The associated repository format is incorrect: $fullName',
+        ),
+      );
     }
     final releases = await Api.instance.releases(parts[0], parts[1]);
     if (releases.isEmpty) {
-      throw ApiException('该仓库没有 Release');
+      throw ApiException(
+        tr('该仓库没有 Release', 'There is no Release in this repository'),
+      );
     }
     final stable = releases.where((r) => !r.prerelease).toList();
     if (stable.isEmpty) {
@@ -861,7 +2090,10 @@ class AppState extends ChangeNotifier {
         fullName: fullName,
         latestTag: releases.first.tag,
         verdict: VersionVerdict.unknown,
-        pickReason: '只有预发布版 ${releases.first.tag}，未自动推送',
+        pickReason: tr(
+          '只有预发布版 ${releases.first.tag}，未自动推送',
+          'Only pre-release version ${releases.first.tag}, not automatically pushed',
+        ),
         checkedAt: DateTime.now().millisecondsSinceEpoch,
       );
       updateCache[app.packageName] = info;
@@ -869,7 +2101,17 @@ class AppState extends ChangeNotifier {
       notifyListeners();
       return info;
     }
-    final latest = stable.first;
+    // 不假设列表顺序（后端可能按发布时间排、维护版排在新版前）：
+    // 按版本全序取最高正式版，判不了版本的排最后。
+    final latest =
+        ([...stable]..sort((a, b) {
+              final cmp = compareVersionTags(a.tag, b.tag);
+              if (cmp == null) {
+                return compareVersionTags(a.tag, a.tag) == null ? 1 : -1;
+              }
+              return -cmp;
+            }))
+            .first;
     final compare = compareVersions(
       latestTag: latest.tag,
       installedVersion: app.versionName,
@@ -879,6 +2121,11 @@ class AppState extends ChangeNotifier {
       settings.targetArch,
       order: settings.pickOrder,
     );
+    // 无可安装 IPA（zip 安装的模块类应用）：记 zip 兜底资产供
+    // 应用库单独一栏下载；这类不算可更新提示（见 hasNonIpaUpdate）。
+    final alt = pick.asset == null
+        ? pickZipAsset(latest.assets, settings.targetArch)
+        : null;
     final info = UpdateInfo(
       packageName: app.packageName,
       fullName: fullName,
@@ -887,6 +2134,9 @@ class AppState extends ChangeNotifier {
       assetName: pick.asset?.name ?? '',
       assetUrl: pick.asset?.url ?? '',
       assetSize: pick.asset?.size ?? 0,
+      altAssetName: alt?.name ?? '',
+      altAssetUrl: alt?.url ?? '',
+      altAssetSize: alt?.size ?? 0,
       pickReason: pick.reason,
       checkedAt: DateTime.now().millisecondsSinceEpoch,
     );
@@ -900,7 +2150,9 @@ class AppState extends ChangeNotifier {
       settings.mirrorEnabled && settings.mirrorTemplate.isNotEmpty
       ? Mirror(
           id: settings.mirrorId,
-          name: settings.mirrorName.isEmpty ? '镜像' : settings.mirrorName,
+          name: settings.mirrorName.isEmpty
+              ? tr('镜像', 'Mirror')
+              : settings.mirrorName,
           urlTemplate: settings.mirrorTemplate,
         )
       : null;
@@ -912,6 +2164,46 @@ class AppState extends ChangeNotifier {
 
   bool _downloadBusy = false;
   DownloadCancelToken? _activeCancelToken;
+  String _liveActivityId = '';
+  int _liveActivityLastUpdateMs = 0;
+
+  /// 同步 iOS 系统面：小组件快照（最近到期记录+热门仓库）与
+  /// Spotlight 索引（收藏仓库）。只写真实已有数据，缺失显示空状态。
+  Future<void> syncIosSystemSurfaces() async {
+    try {
+      await _syncIosSystemSurfacesInner();
+    } catch (_) {
+      // 系统面同步失败不影响主功能（测试环境无通道、扩展被剥离等）。
+    }
+  }
+
+  Future<void> _syncIosSystemSurfacesInner() async {
+    final records = iosr.sortedByUrgency(iosRecords.values.toList());
+    final expiring = records
+        .where((r) => !r.isPermanent && r.expiresAt != null)
+        .firstOrNull;
+    final hot = <String>[
+      for (final category in [1, 0, 3])
+        for (final repo in discoverCache[category] ?? const <Repo>[])
+          repo.fullName,
+    ];
+    final seen = <String>{};
+    hot.retainWhere(seen.add);
+    await PlatformBridge.instance.updateWidgetSnapshot(
+      expiryAppName: expiring?.repoFullName,
+      expiryAtMs: expiring?.expiresAt?.millisecondsSinceEpoch,
+      hotRepos: hot.take(3).toList(),
+    );
+    await PlatformBridge.instance.indexSpotlight([
+      for (final repo in favorites.values.take(100))
+        {
+          'id': 'repo:${repo.fullName}',
+          'title': repo.fullName,
+          'description': repo.description,
+          'keywords': [repo.name, repo.owner, ...repo.topics.take(5)],
+        },
+    ]);
+  }
 
   /// 是否有下载/安装进行中（UI 取消按钮显隐用）。
   bool get downloadRunning => _downloadBusy;
@@ -926,7 +2218,7 @@ class AppState extends ChangeNotifier {
       fileName: download.value.fileName,
       downloaded: download.value.downloaded,
       total: download.value.total,
-      status: '正在取消…',
+      status: tr('正在取消…', 'Canceling…'),
       segments: download.value.segments,
     );
     return true;
@@ -940,7 +2232,7 @@ class AppState extends ChangeNotifier {
       File('$downloadDir/${downloadedFileName(asset)}');
 
   /// 是否已下载且可复用：文件在、大小一致、记录绑定 repo/tag 一致
-  /// （传了才比对；downloadAsset 内部必传）、APK 头为 PK。
+  /// （传了才比对；downloadAsset 内部必传）、IPA 头为 PK。
   /// digest 哈希在 downloadAsset 复用前异步强校验。
   bool isDownloaded(ReleaseAsset asset, {String? repo, String? tag}) {
     final safeName = downloadedFileName(asset);
@@ -948,6 +2240,13 @@ class AppState extends ChangeNotifier {
     if (record == null) return false;
     if (repo != null && '${record['repo'] ?? ''}' != repo) return false;
     if (tag != null && '${record['tag'] ?? ''}' != tag) return false;
+    // 复用绑定来源 URL：同名文件来自别的地址（浏览器下载
+    // 同名包、资产地址已换）绝不复用旧文件冒充本次下载；
+    // 无大小资产（浏览器下载）旧记录无 URL 时身份不可核实，
+    // 不复用、重新下载。
+    final recordedUrl = '${record['url'] ?? ''}';
+    if (recordedUrl.isNotEmpty && recordedUrl != asset.url) return false;
+    if (asset.size <= 0 && recordedUrl.isEmpty) return false;
     final recordedSize = record['size'];
     if (asset.size > 0 &&
         recordedSize is num &&
@@ -956,40 +2255,48 @@ class AppState extends ChangeNotifier {
     }
     if (asset.digest.isNotEmpty &&
         '${record['digest'] ?? ''}'.isNotEmpty &&
-        '${record['digest']}' != asset.digest) {
+        '${record['digest']}'.trim().toLowerCase() !=
+            asset.digest.trim().toLowerCase()) {
       return false;
     }
     final f = File('$downloadDir/$safeName');
     if (!f.existsSync()) return false;
     final len = f.lengthSync();
     if (asset.size > 0 ? len != asset.size : len <= 0) return false;
-    if (asset.isApk && !hasZipHeaderSync(f)) return false;
+    if (asset.isIpa && !hasZipHeaderSync(f)) return false;
     return true;
   }
 
-  void _recordDownloaded(ReleaseAsset asset, String? repo, String? tag) {
+  /// 保存已下载记录。[verifiedDigest] 必须是已对落盘文件校验
+  /// 通过的 digest（复用时资产无 digest 则传记录里已验的旧
+  /// digest，不被空值覆盖丢掉；新下载无 digest 传空，不沿用
+  /// 同名旧文件的 digest 冒充新文件已校验）。
+  void _recordDownloaded(
+    ReleaseAsset asset,
+    String? repo,
+    String? tag, {
+    required String verifiedDigest,
+  }) {
     downloadedPackages[downloadedFileName(asset)] = {
       'repo': repo ?? '',
       'tag': tag ?? '',
       'size': asset.size,
-      'digest': asset.digest,
+      'digest': verifiedDigest.trim().toLowerCase(),
       'assetName': asset.name,
+      'url': asset.url,
       'time': DateTime.now().millisecondsSinceEpoch,
     };
     _writeJson('downloaded_packages.json', downloadedPackages);
   }
 
-  Future<bool> _verifyDigest(File file, ReleaseAsset asset) async {
-    final digest = asset.digest.trim().toLowerCase();
-    if (digest.isEmpty) return true;
-    if (!digest.startsWith('sha256:')) return true; // 未知算法不假校验
-    final expected = digest.substring('sha256:'.length);
-    if (expected.length != 64) return true;
-    return await sha256HexOfFile(file) == expected;
-  }
+  /// digest 严格校验：为空=无从校验放行；非空但算法未知/格式
+  /// 畸形一律不通过（fail-closed，旧逻辑对未知算法与畸形
+  /// 长度直接放行）。见 downloader.matchesSha256Digest。
+  Future<bool> _verifyDigest(File file, String digest) =>
+      matchesSha256Digest(file, digest);
 
-  /// 清理已下载包（设置入口）：删下载目录 APK 及其分片/元数据与记录，
-  /// 返回删除的 APK 数。下载进行中拒绝（返回 -1），防删正在写的文件。
+  /// 清理已下载包（设置入口）：删下载目录 IPA 及其分片/元数据与记录，
+  /// 返回删除的 IPA 数。下载进行中拒绝（返回 -1），防删正在写的文件。
   int clearDownloadedPackages() {
     if (_downloadBusy) return -1;
     var count = 0;
@@ -998,11 +2305,13 @@ class AppState extends ChangeNotifier {
       for (final e in dir.listSync()) {
         if (e is! File) continue;
         final lower = e.path.toLowerCase();
-        if (lower.endsWith('.apk')) {
-          e.deleteSync();
-          count++;
-        } else if (lower.contains('.apk.part') ||
-            lower.endsWith('.apk.meta.json')) {
+        if (lower.endsWith('.ipa')) {
+          try {
+            e.deleteSync();
+            count++;
+          } catch (_) {}
+        } else if (lower.contains('.ipa.part') ||
+            lower.endsWith('.ipa.meta.json')) {
           try {
             e.deleteSync();
           } catch (_) {}
@@ -1027,11 +2336,30 @@ class AppState extends ChangeNotifier {
     String line = 'auto', // auto / direct / mirror（自定义安装）
     bool? autoInstall,
     String installMethod = 'installer', // installer=跟随设置 / system/root/shizuku/thirdParty/openWith/downloadOnly
+    int? connectionsOverride,
   }) async {
-    if (_downloadBusy) {
-      throw ApiException('已有下载在进行，请等它完成');
+    if (_downloadBusy || _pendingInstallBusy) {
+      throw ApiException(
+        tr(
+          '已有下载在进行，请等它完成',
+          'The download is already in progress, please wait for it to complete',
+        ),
+      );
     }
     _downloadBusy = true;
+    if (settings.liveActivities) {
+      final started = await PlatformBridge.instance.startLiveActivity(
+        enabled: true,
+        kind: 'download',
+        title: repoFullName ?? asset.name,
+        progress: 0,
+        statusText: tr('下载中', 'Downloading'),
+        bundleId: packageName ?? expectedPackageName ?? '',
+      );
+      _liveActivityId = started.ok ? started.id : '';
+    } else {
+      _liveActivityId = '';
+    }
     final cancelToken = DownloadCancelToken();
     _activeCancelToken = cancelToken;
     final dest = _downloadedFile(asset);
@@ -1039,7 +2367,7 @@ class AppState extends ChangeNotifier {
       fileName: asset.name,
       total: asset.size,
       running: true,
-      status: '连接中…',
+      status: tr('连接中…', 'Connecting…'),
     );
     try {
       // 已下载复用：绑定 repo/tag/大小一致才复用（防同名同大小装错包），
@@ -1049,56 +2377,148 @@ class AppState extends ChangeNotifier {
         repo: repoFullName ?? '',
         tag: tag ?? '',
       );
-      if (reused && !await _verifyDigest(dest, asset)) {
+      // 复用校验的 digest：资产自带优先；资产无 digest（后端
+      // 列表）时用保存记录里的 digest 验文件，文件被同大小
+      // 替换也能发现（旧逻辑只验资产 digest，记录 digest
+      // 存了却从不校验）。
+      final savedDigest =
+          '${downloadedPackages[downloadedFileName(asset)]?['digest'] ?? ''}';
+      var verifiedDigest = asset.digest.isNotEmpty
+          ? asset.digest
+          : (reused ? savedDigest : '');
+      if (reused && !await _verifyDigest(dest, verifiedDigest)) {
         reused = false;
         try {
           await dest.delete();
         } catch (_) {}
         downloadedPackages.remove(downloadedFileName(asset));
         _writeJson('downloaded_packages.json', downloadedPackages);
+        verifiedDigest = asset.digest;
       }
       if (!reused) {
-        // 线路顺序：当前镜像 → 其他可用镜像（最多2）→ 直连；失败自动回退。
+        // 线路顺序按设置镜像优先级：已开启下载镜像（最多 8 个，
+        // 后端探活 down 的跳过）→ 直连；失败自动回退。
+        // 自定义选「镜像」视为明确同意走镜像；自动模式仍受
+        // mirrorEnabled 总开关约束，不绕过风险确认。
         final urls = <String>[];
-        final active = line == 'direct' ? null : activeMirror;
-        if (line == 'mirror' && active == null) {
-          throw ApiException('还没选择镜像，先在设置里选镜像或改直连');
-        }
-        if (active != null) {
-          urls.add(active.apply(asset.url));
-          if (settings.mirrorAutoSwitch) {
+        // GitHub 镜像只适用于 GitHub 地址：浏览器下载的任意
+        // 网页文件走镜像既下不到、又把地址发给第三方镜像，
+        // 非 GitHub 地址一律直连（自定义选镜像也不例外）。
+        final assetHost = Uri.tryParse(asset.url)?.host.toLowerCase() ?? '';
+        final isGithubAsset =
+            assetHost == 'github.com' ||
+            assetHost.endsWith('.github.com') ||
+            assetHost.endsWith('.githubusercontent.com');
+        // 官方优先（lhj 定版）：自动模式默认先走官方直连，
+        // 失败或 5 秒零数据后真切换到按连接延迟排序的镜像源；
+        // 镜像自动切换关且未开镜像时只走官方。显式选镜像则
+        // 镜像在前、官方兜底。
+        final useMirrors =
+            isGithubAsset &&
+            (line == 'mirror' ||
+                (line == 'auto' &&
+                    (settings.accelEnabled ||
+                        settings.mirrorEnabled ||
+                        settings.mirrorAutoSwitch)));
+        if (useMirrors) {
+          // 多线路切换：自动切换开，或用户显式选了镜像线路
+          // （镜像重试/自定义安装）时，至多 8 个镜像依次切换、
+          // 最终回退直连；自动模式且自动切换关才只走首选镜像。
+          final multiLine = settings.mirrorAutoSwitch || line == 'mirror';
+          var ordered = resolveMirrors(
+            settings.mirrorOrder,
+            settings.mirrorDisabled,
+            forDownload: true,
+          );
+          if (multiLine) {
             try {
-              final mirrors = await Api.instance.mirrors();
-              for (final m
-                  in mirrors
-                      .where((m) => m.status != 'down' && m.id != active.id)
-                      .take(2)) {
-                urls.add(m.apply(asset.url));
-              }
+              final probed = await Api.instance.mirrors();
+              final down = {
+                for (final m in probed)
+                  if (m.status == 'down') m.id,
+              };
+              ordered = ordered.where((m) => !down.contains(m.id)).toList();
             } catch (_) {}
-            urls.add(asset.url); // 自动切换最终回退直连
+          }
+          // 按进软件时后台测得的连接延迟排序（低延迟在前，
+          // 测失败/未测的保持原优先级排后）。
+          ordered = sortMirrorsByLatency(ordered);
+          final mirrorUrls = <String>[];
+          final custom = activeMirror;
+          if (custom != null &&
+              !builtinMirrors.any((m) => m.urlTemplate == custom.urlTemplate)) {
+            mirrorUrls.add(custom.apply(asset.url));
+          }
+          final limit = multiLine ? 8 : 1;
+          for (final m in ordered.take(limit)) {
+            final u = m.apply(asset.url);
+            if (!mirrorUrls.contains(u)) mirrorUrls.add(u);
+          }
+          if (line == 'mirror') {
+            if (mirrorUrls.isEmpty) {
+              throw ApiException(
+                tr(
+                  '没有已开启的下载镜像，先在设置镜像优先级里开启一个',
+                  'There is no open download mirror. First open one in setting mirror priority.',
+                ),
+              );
+            }
+            urls.addAll(mirrorUrls);
+            urls.add(asset.url);
+          } else if (!multiLine) {
+            // 开了镜像但关了自动切换：只走首选镜像（用户定版）。
+            urls.addAll(mirrorUrls.isEmpty ? [asset.url] : mirrorUrls);
+          } else if (settings.accelEnabled &&
+              Accelerator.instance.selected(AccelUse.download).id != 'direct') {
+            // 加速开启且测速选出非直连线路：所选线路优先，
+            // 官方直连与镜像随后真切换兜底（5 秒零数据换线
+            // 沿用下载引擎）。校验口径不变。
+            final route = Accelerator.instance.selected(AccelUse.download);
+            urls.add(route.apply(asset.url));
+            urls.add(asset.url);
+            for (final u in mirrorUrls) {
+              if (!urls.contains(u)) urls.add(u);
+            }
+          } else {
+            // 官方优先，镜像按延迟真切换兜底。
+            urls.add(asset.url);
+            urls.addAll(mirrorUrls);
           }
         } else {
           urls.add(asset.url);
-          // 镜像自动切换默认开：直连失败也自动换镜像（自定义选直连时不换）。
-          if (settings.mirrorAutoSwitch && line == 'auto') {
-            try {
-              final mirrors = await Api.instance.mirrors();
-              for (final m
-                  in mirrors.where((m) => m.status != 'down').take(2)) {
-                urls.add(m.apply(asset.url));
-              }
-            } catch (_) {}
-          }
         }
         await Api.instance.download(
           urls,
           dest,
           expectedSize: asset.size,
-          connections: settings.downloadThreads,
+          // 引擎内逐线路校验 digest：镜像给错包换下一条线路，
+          // 不等全部下完才在安装前发现。
+          expectedDigest: asset.digest,
+          connections:
+              connectionsOverride ??
+              ((packageName == selfPackage ||
+                      expectedPackageName == selfPackage ||
+                      repoFullName == selfRepo)
+                  ? 4
+                  : settings.downloadThreads),
           cancelToken: cancelToken,
           onProgress:
               (downloaded, total, speedBps, status, [segments = const []]) {
+                if (settings.liveActivities && _liveActivityId.isNotEmpty) {
+                  final nowMs = DateTime.now().millisecondsSinceEpoch;
+                  if (nowMs - _liveActivityLastUpdateMs >= 1000) {
+                    _liveActivityLastUpdateMs = nowMs;
+                    final denom = total > 0 ? total : asset.size;
+                    unawaited(
+                      PlatformBridge.instance.updateLiveActivity(
+                        id: _liveActivityId,
+                        title: repoFullName ?? asset.name,
+                        progress: denom > 0 ? downloaded / denom : -1,
+                        statusText: status,
+                      ),
+                    );
+                  }
+                }
                 download.value = DownloadState(
                   fileName: asset.name,
                   downloaded: downloaded,
@@ -1111,12 +2531,10 @@ class AppState extends ChangeNotifier {
               },
         );
       }
-      if (!reused && !await _verifyDigest(dest, asset)) {
-        try {
-          await dest.delete();
-        } catch (_) {}
-        throw ApiException('下载包哈希校验失败（与 GitHub digest 不一致），已删除，请重试');
-      }
+      // 不再重复校验：新下载已由引擎逐线路验过 digest
+      // （合并同遍哈希），复用路径已在上方验过——旧逻辑
+      // 这里再读全文件算一遍哈希，下载到 100% 后还要
+      // 干等数秒才拉起安装（lhj 2026-12-25 尾部等半天）。
       // 忙碌守卫在安装完成前不释放：running 保持 true 到安装结束。
       download.value = DownloadState(
         fileName: asset.name,
@@ -1124,32 +2542,66 @@ class AppState extends ChangeNotifier {
         total: asset.size,
         running: true,
         donePath: dest.path,
-        status: reused ? '已下载，准备安装…' : '下载完成，准备安装…',
+        status: reused
+            ? tr('已下载，准备安装…', 'Downloaded, ready to install…')
+            : tr('下载完成，准备安装…', 'Download completed, ready to install...'),
       );
-      _recordDownloaded(asset, repoFullName, tag);
-      // 非 APK 资产永不触发安装链，只下载保存。
+      _recordDownloaded(
+        asset,
+        repoFullName,
+        tag,
+        verifiedDigest: verifiedDigest,
+      );
+      // 非 IPA 资产永不触发安装链，只下载保存。
       final shouldInstall =
-          asset.isApk && (autoInstall ?? settings.autoInstall);
-      // 安装方式：installer 跟随设置（系统默认/Root/Shizuku/第三方）。
+          asset.isIpa && (autoInstall ?? settings.autoInstall);
+      // 安装方式：installer 跟随设置中的 iOS 安装方式。
       final method = installMethod == 'installer'
           ? settings.installMethod
           : installMethod;
-      final willInstall = shouldInstall && method != 'downloadOnly';
-      if (willInstall && repoFullName != null) {
-        // 安装收录：先解析包名并快照安装前版本，记待确认；
-        // 回前台重读已装确认真实装上才收录进应用库，取消不假收录。
-        final apkInfo = await PlatformBridge.instance.apkPackageInfo(dest.path);
-        final pkg = apkInfo?.packageName ?? packageName;
-        // 包名核实：待确认入口打开仓库下载，包名相同才自动确认关联
-        // （确认收录时移出待确认）；不同明确提示，不关联待确认应用。
-        if (expectedPackageName != null &&
-            pkg != null &&
-            pkg != expectedPackageName) {
-          installNotice = '下载包包名 $pkg 与待确认应用 $expectedPackageName 不同，未自动关联';
+      // 下载完成后校验/解析期间点取消：不再拉起安装。
+      if (cancelToken.isCancelled) {
+        download.value = DownloadState(
+          fileName: asset.name,
+          downloaded: asset.size,
+          total: asset.size,
+          donePath: dest.path,
+          status: tr('已取消安装，安装包已保留', 'Install canceled, package kept'),
+        );
+        return dest.path;
+      }
+      var willInstall = shouldInstall && method != 'downloadOnly';
+      var installPkg = '';
+      if (willInstall) {
+        // 包名 fail-closed：安装前必须从 IPA 本身解析出包名；
+        // 解析失败/包名为空一律停止安装（旧逻辑解析失败时
+        // pkg=null 不算不一致，照样拉起安装，未核实包可被
+        // 静默通道装上；且 repoFullName 为空时整段核实被跳过）。
+        // 调用方声明的 packageName 只作预期参考，绝不冒充
+        // IPA 真实包名写入待确认关联。
+        final ipaInfo = await PlatformBridge.instance.ipaPackageInfo(dest.path);
+        final pkg = ipaInfo?.packageName ?? '';
+        installPkg = pkg;
+        final expected = expectedPackageName ?? packageName;
+        if (pkg.isEmpty) {
+          installNotice = tr(
+            '无法解析下载包的包名，已停止安装，安装包已保留',
+            'Could not parse the package name of the downloaded IPA; installation stopped, package kept',
+          );
+          willInstall = false;
+        } else if (expected != null && pkg != expected) {
+          installNotice = tr(
+            '下载包包名 $pkg 与预期 $expected 不同，已停止安装且未自动关联',
+            'The download package name $pkg is different from the expected $expected; installation stopped and not automatically associated.',
+          );
+          willInstall = false;
         } else if (expectedPackageName != null && pkg == expectedPackageName) {
-          installNotice = '包名核实一致，装好后自动关联并收录到应用库';
+          installNotice = tr(
+            '包名核实一致，安装后会写入安装记录',
+            'Bundle ID verified; an install record will be saved after installation.',
+          );
         }
-        if (pkg != null && pkg.isNotEmpty) {
+        if (willInstall && repoFullName != null && pkg.isNotEmpty) {
           if (!installedLoaded) {
             installedApps = await PlatformBridge.instance.installedApps();
             installedLoaded = true;
@@ -1163,76 +2615,61 @@ class AppState extends ChangeNotifier {
             fullName: repoFullName,
             tag: tag ?? '',
             assetName: asset.name,
-            apkVersionName: apkInfo?.versionName ?? '',
-            apkVersionCode: apkInfo?.versionCode ?? 0,
+            ipaVersionName: ipaInfo?.versionName ?? '',
+            ipaVersionCode: ipaInfo?.versionCode ?? 0,
             beforeVersionName: before?.versionName ?? '',
             beforeVersionCode: before?.versionCode ?? 0,
+            beforeLastUpdateTime: before?.lastUpdateTime ?? 0,
             time: DateTime.now().millisecondsSinceEpoch,
           );
           _savePendingInstalls();
           notifyListeners();
         }
       }
-      if (willInstall && method == 'auto') {
-        await _installAuto(dest.path);
-      } else if (willInstall) {
-        switch (method) {
-          case 'root':
-            final (ok, error) = await PlatformBridge.instance.rootInstall(
-              dest.path,
-            );
-            if (!ok) throw ApiException('$error；包已保留，可改系统安装器重试');
-            await _collectAfterSilentInstall();
-          case 'shizuku':
-            final (ok, error) = await PlatformBridge.instance.shizukuInstall(
-              dest.path,
-            );
-            if (!ok) throw ApiException('$error；包已保留，可改系统安装器重试');
-            await _collectAfterSilentInstall();
-          case 'dhizuku':
-            final (ok, error) = await PlatformBridge.instance.dhizukuInstall(
-              dest.path,
-            );
-            if (!ok) throw ApiException('$error；包已保留，可改系统安装器重试');
-            await _collectAfterSilentInstall();
-          case 'thirdParty':
-            final pkg = settings.thirdPartyInstallerPackage;
-            if (pkg.isEmpty) {
-              throw ApiException('还没选择第三方安装器，先在设置里选；包已保留');
-            }
-            final ok = await PlatformBridge.instance.installWithPackage(
-              dest.path,
-              pkg,
-            );
-            if (!ok) {
-              throw ApiException(
-                '第三方安装器 ${settings.thirdPartyInstallerLabel} 打开失败，包已保留',
-              );
-            }
-          case 'openWith':
-            if (!await PlatformBridge.instance.openApkWith(dest.path)) {
-              throw ApiException('打开方式启动失败；包已保留');
-            }
-          default: // system 系统安装器
-            if (!await PlatformBridge.instance.installApk(dest.path)) {
-              throw ApiException('请先允许未知来源安装，授权后点已下载包重试；包已保留');
-            }
-        }
+      if (willInstall) {
+        download.value = DownloadState(
+          fileName: asset.name,
+          downloaded: asset.size,
+          total: asset.size,
+          running: true,
+          donePath: dest.path,
+          status: tr('校验通过，正在拉起安装器…', 'Verified, opening installer…'),
+        );
+        final (usedMethod, expiryMs) = await _installByMethod(
+          dest.path,
+          method,
+        );
+        await recordIosInstall(
+          repoFullName: repoFullName ?? '',
+          version: tag ?? '',
+          methodId: usedMethod,
+          bundleId: installPkg,
+          assetName: asset.name,
+          expiryMs: expiryMs,
+        );
       }
       download.value = DownloadState(
         fileName: asset.name,
         downloaded: asset.size,
         total: asset.size,
         donePath: dest.path,
-        status: reused ? '已下载，可直接安装' : '下载完成',
+        status: reused
+            ? tr(
+                '已下载，可直接安装',
+                'Already downloaded and can be installed directly',
+              )
+            : tr('下载完成', 'Download completed'),
       );
       return dest.path;
     } on DownloadCancelledException {
       download.value = DownloadState(
         fileName: asset.name,
-        error: '已取消下载，已保留进度可续传',
+        error: tr(
+          '已取消下载，已保留进度可续传',
+          'Download has been cancelled, progress has been retained and can be resumed',
+        ),
       );
-      throw ApiException('已取消下载');
+      throw ApiException(tr('已取消下载', 'Download canceled'));
     } on ApiException catch (e) {
       download.value = DownloadState(fileName: asset.name, error: e.message);
       rethrow;
@@ -1242,6 +2679,10 @@ class AppState extends ChangeNotifier {
       download.value = DownloadState(fileName: asset.name, error: message);
       throw ApiException(message);
     } finally {
+      if (_liveActivityId.isNotEmpty) {
+        unawaited(PlatformBridge.instance.endLiveActivity(_liveActivityId));
+        _liveActivityId = '';
+      }
       _downloadBusy = false;
       if (identical(_activeCancelToken, cancelToken)) {
         _activeCancelToken = null;
@@ -1258,130 +2699,571 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  /// 自动申请安装权限：按优先级依次申请 Root/Shizuku/Dhizuku，
-  /// 已授权跳过、未安装/未运行跳过并说明。设置页与自动安装共用。
-  Future<String> requestInstallPermissions() async {
-    final status = await PlatformBridge.instance.installMethodStatus();
-    final notes = <String>[];
-    for (final m in settings.installPriority) {
-      final plausible = switch (m) {
-        'root' => status.root,
-        'shizuku' => status.shizukuInstalled && status.shizukuRunning,
-        'dhizuku' => status.dhizukuInstalled && status.dhizukuActive,
-        _ => false,
-      };
-      if (!plausible) continue;
-      final (ok, msg) = await PlatformBridge.instance.requestInstallPermission(
-        m,
-      );
-      notes.add('${installMethodLabels[m] ?? m}：${ok ? '已授权' : msg}');
-      if (ok) break;
+  bool _pendingInstallBusy = false;
+
+  /// 按指定 iOS 安装方式安装本地 IPA（五种：应用内/证书/巨魔越狱/
+  /// 容器/分享）。失败明确报错并保留包，可改其他方式重试，不假成功。
+  /// 返回实际使用的方式与签名到期毫秒（0=永久/未知）。
+  Future<(String, int)> _installByMethod(String path, String method) async {
+    if (method == 'auto') return _installAuto(path);
+    final bridge = PlatformBridge.instance;
+    switch (method) {
+      case 'inApp':
+        final (ok, error, expiry) = await bridge.inAppInstall(
+          path,
+          anisetteSource: settings.anisetteSource,
+          loopbackBranch: settings.loopbackBranch,
+        );
+        if (!ok) {
+          throw ApiException(
+            tr(
+              '$error；包已保留，可改其他安装方式重试',
+              '$error; package kept, try another install method',
+            ),
+          );
+        }
+        return ('inApp', expiry);
+      case 'certificate':
+        final (ok, error, expiry) = await bridge.certificateInstall(
+          path,
+          ppqRandomPrefix: settings.ppqRandomPrefix,
+        );
+        if (!ok) {
+          throw ApiException(
+            tr(
+              '$error；包已保留，可改其他安装方式重试',
+              '$error; package kept, try another install method',
+            ),
+          );
+        }
+        return ('certificate', expiry);
+      case 'trollStore':
+        // 巨魔检测不了是否已装：分享文件给它，用户自选；
+        // 没装时分享菜单里没有巨魔，如实说明。
+        if (!await bridge.shareFile(path)) {
+          throw ApiException(
+            tr(
+              '分享失败；若未安装巨魔（仅 iOS 14.0–17.0 特定版本），请改其他方式；包已保留',
+              'Share failed; if TrollStore is not installed (iOS 14.0-17.0 only), use another method; package kept',
+            ),
+          );
+        }
+        return ('trollStore', 0);
+      case 'container':
+        if (!await bridge.shareFile(path)) {
+          throw ApiException(
+            tr(
+              '未检测到容器应用，分享也失败；包已保留，可先安装 LiveContainer',
+              'Container app not detected and share failed; package kept',
+            ),
+          );
+        }
+        return ('container', 0);
+      default: // share 分享/下载
+        if (!await bridge.shareFile(path)) {
+          throw ApiException(tr('分享失败；包已保留', 'Share failed; package kept'));
+        }
+        return ('share', 0);
     }
-    return notes.isEmpty
-        ? '未检测到可申请的 Root/Shizuku/Dhizuku，将使用系统安装器'
-        : notes.join('；');
   }
 
-  /// 自动安装（3.2.4 修复）：按优先级真检测 + 自动申请权限并等待决定，
-  /// 授权后立即用该通道静默安装；失败原因汇总提示，不再无声落系统。
-  Future<void> _installAuto(String path) async {
+  /// 应用库未安装包列表旁置「安装」：用已下载的本地包按设置安装方式
+  /// 重新拉起/静默安装，不重新下载。定位必须同时命中已下载记录
+  /// （仓库/版本绑定）与包内包名/版本核实，文件被清理或同名包被
+  /// 别的仓库覆盖时如实报错并保留记录，绝不装错包。
+  Future<void> installPendingInstall(PendingInstall pending) async {
+    if (_downloadBusy || _pendingInstallBusy) {
+      throw ApiException(
+        tr(
+          '已有下载或安装在进行，请等它完成',
+          'There is already a download or installation in progress, please wait for it to complete.',
+        ),
+      );
+    }
+    _pendingInstallBusy = true;
+    try {
+      if (!pending.assetName.toLowerCase().endsWith('.ipa')) {
+        throw ApiException(
+          tr(
+            '这条记录没有可安装的 IPA，请进仓库详情重新下载',
+            'There is no installable IPA for this record. Please go to the repository details to download again.',
+          ),
+        );
+      }
+      final safeName = safeDownloadFileName(pending.assetName);
+      final record = downloadedPackages[safeName];
+      final file = File('$downloadDir/$safeName');
+      if (record == null || !file.existsSync() || file.lengthSync() <= 0) {
+        throw ApiException(
+          tr(
+            '安装包文件已不存在（可能已被清理），请进仓库详情重新下载',
+            'The IPA package file no longer exists (it may have been cleaned), please go to the repository for details and download it again.',
+          ),
+        );
+      }
+      final recordedSize = record['size'];
+      if ('${record['repo'] ?? ''}' != pending.fullName ||
+          (pending.tag.isNotEmpty && '${record['tag'] ?? ''}' != pending.tag) ||
+          (recordedSize is num &&
+              recordedSize.toInt() > 0 &&
+              file.lengthSync() != recordedSize.toInt())) {
+        throw ApiException(
+          tr(
+            '本地安装包与这条记录不一致，已停止安装，请进仓库详情重新下载',
+            'The local IPA package is inconsistent with this record. The installation has been stopped. Please go to the repository for details and download again.',
+          ),
+        );
+      }
+      // 保存的 digest 必须真校验：文件被同大小替换（包名/版本
+      // 都伪造一致）时靠哈希拦截，校验不过停止安装。
+      final savedDigest = '${record['digest'] ?? ''}';
+      if (savedDigest.isNotEmpty && !await _verifyDigest(file, savedDigest)) {
+        throw ApiException(
+          tr(
+            '本地安装包哈希校验失败（与保存的 digest 不一致），已停止安装，请进仓库详情重新下载',
+            'Local IPA hash verification failed (saved digest mismatch); installation stopped, please re-download from the repository page',
+          ),
+        );
+      }
+      final ipaInfo = await PlatformBridge.instance.ipaPackageInfo(file.path);
+      if (ipaInfo == null || ipaInfo.packageName != pending.packageName) {
+        throw ApiException(
+          tr(
+            '本地安装包包名核实不通过，已停止安装，请进仓库详情重新下载',
+            'The local IPA package name verification failed and the installation has been stopped. Please go to the repository for details and download again.',
+          ),
+        );
+      }
+      if (pending.ipaVersionCode > 0 &&
+          ipaInfo.versionCode != pending.ipaVersionCode) {
+        throw ApiException(
+          tr(
+            '本地安装包版本与记录不一致，已停止安装，请进仓库详情重新下载',
+            'The version of the local IPA package is inconsistent with the record. The installation has been stopped. Please go to the repository for details and download again.',
+          ),
+        );
+      }
+      // 重新快照安装前版本并刷新时间，装好后仍走原确认链自动删记录。
+      installedApps = await PlatformBridge.instance.installedApps();
+      installedLoaded = true;
+      InstalledApp? before;
+      for (final app in installedApps) {
+        if (app.packageName == pending.packageName) before = app;
+      }
+      pendingInstalls[pending.packageName] = PendingInstall(
+        packageName: pending.packageName,
+        fullName: pending.fullName,
+        tag: pending.tag,
+        assetName: pending.assetName,
+        ipaVersionName: ipaInfo.versionName,
+        ipaVersionCode: ipaInfo.versionCode,
+        beforeVersionName: before?.versionName ?? '',
+        beforeVersionCode: before?.versionCode ?? 0,
+        beforeLastUpdateTime: before?.lastUpdateTime ?? 0,
+        time: DateTime.now().millisecondsSinceEpoch,
+      );
+      _savePendingInstalls();
+      notifyListeners();
+      await _installByMethod(file.path, settings.installMethod);
+    } finally {
+      _pendingInstallBusy = false;
+    }
+  }
+
+  /// 安装方式就绪状态说明（设置页与自动安装共用，真检测不假报）。
+  Future<String> requestInstallPermissions() async {
+    final status = await PlatformBridge.instance.installMethodStatus();
+    final notes = <String>[
+      tr(
+        '应用内安装：${status.paired ? '已配对' : '未配对（需电脑配对一次）'}，${status.appleIdLoggedIn ? 'Apple ID 已登录' : 'Apple ID 未登录'}',
+        'In-app: ${status.paired ? 'paired' : 'not paired (computer needed once)'}, ${status.appleIdLoggedIn ? 'Apple ID signed in' : 'Apple ID not signed in'}',
+      ),
+      tr(
+        '证书安装：${status.hasCertificate ? '已导入证书' : '未导入证书'}',
+        'Certificate: ${status.hasCertificate ? 'certificate imported' : 'no certificate'}',
+      ),
+      tr(
+        '已检测到的侧载工具：${[if (status.sideStoreDetected) 'SideStore', if (status.altStoreDetected) 'AltStore', if (status.liveContainerDetected) 'LiveContainer', if (status.featherDetected) 'Feather'].join('、').isEmpty ? '无' : [if (status.sideStoreDetected) 'SideStore', if (status.altStoreDetected) 'AltStore', if (status.liveContainerDetected) 'LiveContainer', if (status.featherDetected) 'Feather'].join('、')}（巨魔无法检测）',
+        'Detected sideload tools listed above (TrollStore cannot be detected)',
+      ),
+    ];
+    return notes.join('；');
+  }
+
+  /// 自动安装：按优先级真检测可用性，逐个尝试，失败汇总后
+  /// 降级到分享/下载，不无声失败、不假成功。
+  Future<(String, int)> _installAuto(String path) async {
     final status = await PlatformBridge.instance.installMethodStatus();
     bool plausible(String m) => switch (m) {
-      'root' => status.root,
-      'shizuku' => status.shizukuInstalled && status.shizukuRunning,
-      'dhizuku' => status.dhizukuInstalled && status.dhizukuActive,
-      'thirdParty' => settings.thirdPartyInstallerPackage.isNotEmpty,
+      'inApp' => status.paired && status.appleIdLoggedIn,
+      'certificate' => status.hasCertificate && status.iosVersion >= 16,
+      'trollStore' => settings.hasTrollStore || settings.isJailbroken,
+      'container' => status.liveContainerDetected,
       _ => true,
     };
     final errors = <String>[];
     for (final m in settings.installPriority) {
       if (!plausible(m)) continue;
-      if (m == 'root' || m == 'shizuku' || m == 'dhizuku') {
-        final (granted, msg) = await PlatformBridge.instance
-            .requestInstallPermission(m);
-        if (!granted) {
-          errors.add('${installMethodLabels[m]} $msg');
-          continue;
+      try {
+        final result = await _installByMethod(path, m);
+        if (errors.isNotEmpty) {
+          installNotice = tr(
+            '前面的方式未成功（${errors.join('；')}），已改用${installMethodLabels[m]}',
+            'Earlier methods failed; switched to ${installMethodLabels[m]}',
+          );
+          notifyListeners();
         }
-      }
-      switch (m) {
-        case 'root':
-          final (ok, error) = await PlatformBridge.instance.rootInstall(path);
-          if (ok) return _collectAfterSilentInstall();
-          errors.add(error);
-        case 'shizuku':
-          final (ok, error) = await PlatformBridge.instance.shizukuInstall(
-            path,
-          );
-          if (ok) return _collectAfterSilentInstall();
-          errors.add(error);
-        case 'dhizuku':
-          final (ok, error) = await PlatformBridge.instance.dhizukuInstall(
-            path,
-          );
-          if (ok) return _collectAfterSilentInstall();
-          errors.add(error);
-        case 'thirdParty':
-          final ok = await PlatformBridge.instance.installWithPackage(
-            path,
-            settings.thirdPartyInstallerPackage,
-          );
-          if (ok) return;
-          errors.add('第三方安装器打开失败');
-        default: // system
-          if (errors.isNotEmpty) {
-            installNotice = '静默通道未成功（${errors.join('；')}），已改系统安装器';
-            notifyListeners();
-          }
-          if (!await PlatformBridge.instance.installApk(path)) {
-            throw ApiException('请先允许未知来源安装，授权后点已下载包重试；包已保留');
-          }
-          return;
+        return result;
+      } on ApiException catch (e) {
+        errors.add(e.message);
       }
     }
-    if (errors.isNotEmpty) {
-      installNotice = '自动安装未成功（${errors.join('；')}），已改系统安装器';
-      notifyListeners();
-    }
-    if (!await PlatformBridge.instance.installApk(path)) {
-      throw ApiException('请先允许未知来源安装，授权后点已下载包重试；包已保留');
+    // 全部不可用/失败：降级分享，保留包。
+    installNotice = tr(
+      '自动安装未就绪（${errors.isEmpty ? '没有可用的安装方式' : errors.join('；')}），已打开分享，可选侧载工具或存到文件',
+      'Auto install not ready; share sheet opened',
+    );
+    notifyListeners();
+    return _installByMethod(path, 'share');
+  }
+
+  void saveIosRecordsPublic() => _saveIosRecords();
+  void _saveIosRecords() => _writeJson(
+    'ios_install_records.json',
+    iosRecords.map((k, v) => MapEntry(k, v.toJson())),
+  );
+
+  /// 安装成功后落安装/续签记录并排到期提醒（开关关则不排）。
+  Future<void> recordIosInstall({
+    required String repoFullName,
+    required String version,
+    required String methodId,
+    required String bundleId,
+    required String assetName,
+    required int expiryMs,
+  }) async {
+    if (bundleId.isEmpty) return;
+    final now = DateTime.now();
+    final method = ios.InstallMethod.fromId(methodId);
+    final record = expiryMs > 0
+        ? iosr.IosInstallRecord(
+            repoFullName: repoFullName,
+            version: version,
+            method: method,
+            bundleId: bundleId,
+            installedAt: now,
+            expiresAt: DateTime.fromMillisecondsSinceEpoch(expiryMs),
+            assetName: assetName,
+          )
+        : iosr.IosInstallRecord.withDefaultExpiry(
+            repoFullName: repoFullName,
+            version: version,
+            method: method,
+            bundleId: bundleId,
+            installedAt: now,
+            assetName: assetName,
+          );
+    iosRecords[bundleId] = record;
+    _saveIosRecords();
+    unawaited(syncIosSystemSurfaces());
+    _bumpInstalledRevision();
+    notifyListeners();
+    final reminder = record.reminderAt();
+    if (settings.expiryReminder && reminder != null) {
+      await PlatformBridge.instance.requestNotificationPermission();
+      await PlatformBridge.instance.scheduleExpiryNotification(
+        'expiry-$bundleId',
+        tr('签名快到期', 'Signing expiring soon'),
+        tr(
+          '$repoFullName 的签名快到期，打开 GitApps 一键续签',
+          '$repoFullName signing expires soon; open GitApps to renew',
+        ),
+        reminder.millisecondsSinceEpoch,
+      );
     }
   }
 
-  /// Root/Shizuku 静默安装成功后立即重读已装确认收录进应用库。
-  Future<void> _collectAfterSilentInstall() async {
-    installedApps = await PlatformBridge.instance.installedApps();
-    installedLoaded = true;
-    _confirmPendingInstalls();
-    notifyListeners();
-    if (settings.autoCheckUpdates) await checkAllUpdates(force: false);
+  /// 一键续签记录中的应用（原生按方式分发，失败明确报错）。
+  Future<void> refreshIosRecord(iosr.IosInstallRecord record) async {
+    var liveId = '';
+    if (settings.liveActivities) {
+      final started = await PlatformBridge.instance.startLiveActivity(
+        enabled: true,
+        kind: 'renew',
+        title: record.repoFullName,
+        progress: -1,
+        statusText: tr('续签中', 'Renewing'),
+        bundleId: record.bundleId,
+        expiryAtMs: record.expiresAt?.millisecondsSinceEpoch,
+      );
+      liveId = started.ok ? started.id : '';
+    }
+    try {
+      await _refreshIosRecordInner(record);
+    } finally {
+      if (liveId.isNotEmpty) {
+        await PlatformBridge.instance.endLiveActivity(liveId);
+      }
+    }
+  }
+
+  Future<void> _refreshIosRecordInner(iosr.IosInstallRecord record) async {
+    final (ok, error, expiryMs) = await PlatformBridge.instance.refreshInstall(
+      record.bundleId,
+      record.method.id,
+      anisetteSource: settings.anisetteSource,
+      loopbackBranch: settings.loopbackBranch,
+    );
+    if (!ok) throw ApiException(error);
+    await recordIosInstall(
+      repoFullName: record.repoFullName,
+      version: record.version,
+      methodId: record.method.id,
+      bundleId: record.bundleId,
+      assetName: record.assetName,
+      expiryMs: expiryMs,
+    );
   }
 
   /// GitApps 自身更新：查 lhjyxy/GitApps 最新 Release（匿名只读），
   /// 有新版走现有下载安装链路；仓库未创建/无 Release 如实提示暂无更新源。
-  static const selfVersion = '3.2.7';
+  static const selfVersion = '1.5.1.4'; // iOS 开发者预览版1（非正式版）
+
+  /// 当前构建通道：true=开发者预览版（自更新走正式版通道，
+  /// 正式版 1.5.0 起为继任者）；升正式版构建时改 false。
+  static const selfIsPreview = true;
+
+  /// 与 android/app/build.gradle.kts 的 versionCode、pubspec 的
+  /// build number 保持一致；升版时三处同改，启动配置页靠它与
+  /// selfVersion 判定更新后是否重弹。
+  static const selfVersionCode = 77;
   static const selfRepo = 'lhjyxy/GitApps';
 
-  Future<String> checkSelfUpdate() async {
+  void _saveSelfUpdate() => _writeJson('self_update.json', {
+    'tag': selfUpdateTag ?? '',
+    'checkedAt': selfUpdateCheckedAt,
+  });
+
+  /// 拉自身 Release 并更新新版提示状态；失败返回 null 不动旧提示。
+  Future<(Release?, String?)> _fetchLatestSelfRelease() async {
     List<Release> releases;
+    // 总时限：加速多线路逐条 25 秒串行尝试最长可拖数分钟，
+    // 界面停在「正在检查」像卡死（lhj 2026-12-25 仍报告）。
+    // 自更新检查整体 20 秒封顶，超时如实报错可重试。
+    final deadline = DateTime.now().add(const Duration(seconds: 20));
+    Duration remain() {
+      final r = deadline.difference(DateTime.now());
+      return r.isNegative ? Duration.zero : r;
+    }
+
     try {
-      releases = await Api.instance.releases('lhjyxy', 'GitApps');
+      // 自更新直连 GitHub 官方 API：后端索引对新仓库滞后，不能只靠后端。
+      releases = await Api.instance
+          .githubReleases(
+            'lhjyxy',
+            'GitApps',
+            timeout: const Duration(seconds: 8),
+          )
+          .timeout(remain());
     } catch (_) {
-      return '暂无更新源（lhjyxy/GitApps 仓库未创建或暂无 Release）';
+      try {
+        if (remain() == Duration.zero) throw TimeoutException('self check');
+        releases = await Api.instance
+            .releases('lhjyxy', 'GitApps', timeout: const Duration(seconds: 8))
+            .timeout(remain());
+      } catch (_) {
+        return (
+          null,
+          tr(
+            '检查更新失败（网络或 GitHub 限流，请稍后重试）',
+            'Failed to check for updates (network or GitHub throttling, please try again later)',
+          ),
+        );
+      }
     }
-    final stable = releases.where((r) => !r.prerelease).toList();
-    if (stable.isEmpty) {
-      return releases.isEmpty
-          ? '暂无更新源（lhjyxy/GitApps 暂无 Release）'
-          : '暂无正式版更新（最新为预发布版 ${releases.first.tag}，未自动推送）';
+    if (releases.isEmpty) {
+      return (
+        null,
+        tr(
+          '暂无更新源（lhjyxy/GitApps 暂无 Release）',
+          'There is no update source yet (lhjyxy/GitApps has no Release yet)',
+        ),
+      );
     }
-    final latest = stable.first;
-    final verdict = compareVersions(
-      latestTag: latest.tag,
-      installedVersion: selfVersion,
-    ).verdict;
-    if (verdict != VersionVerdict.newer) {
-      return '已是最新版（当前 $selfVersion，最新 ${latest.tag}）';
+    // 按已装通道筛候选：正式版构建只认正式版 Release；
+    // beta/预览构建正式版与预发布版都看。候选按版本全序
+    // 降序（等价返回 0，不用永不返回 0 的伪比较器破坏排序），
+    // 再逐个过 isNewerSelfUpdate 取第一个真新版——不能只看
+    // 排序第一：同基数正式版 1.5.0 阶段序高于 1.5.0beta3，
+    // 只看第一会把 beta 用户误报到正式版、或漏掉真更新的
+    // beta3。无真新版时返回排序第一供文案展示，红点清掉。
+    final candidates =
+        releases
+            .where(
+              (r) => selfIsPreview
+                  ? normalizeVersion(r.tag).isNotEmpty
+                  : (!r.prerelease && isFormalVersionTag(r.tag)),
+            )
+            .toList()
+          ..sort((a, b) => -(compareVersionTags(a.tag, b.tag) ?? 0));
+    selfUpdateCheckedAt = DateTime.now().millisecondsSinceEpoch;
+    if (candidates.isEmpty) {
+      // 只有旧预览版：本通道暂无更新，清红点如实报已最新。
+      selfUpdateTag = null;
+      _saveSelfUpdate();
+      notifyListeners();
+      return (releases.first, null);
+    }
+    Release? newerRelease;
+    for (final r in candidates) {
+      if (isNewerSelfUpdate(
+        tag: r.tag,
+        prerelease: r.prerelease,
+        installedVersion: _installedSelfVersion,
+      )) {
+        newerRelease = r;
+        break;
+      }
+    }
+    final latest = newerRelease ?? candidates.first;
+    // 同步应用库更新缓存：自身已关联进应用库，有新版时库内
+    // 同样显示可更新并可一键更新（走中央守卫的系统安装器），
+    // 不再只有关于页红点、库里看不到更新。
+    if (newerRelease != null) {
+      final pick = pickAsset(
+        newerRelease.assets,
+        settings.targetArch,
+        order: settings.pickOrder,
+      );
+      updateCache[selfPackage] = UpdateInfo(
+        packageName: selfPackage,
+        fullName: selfRepo,
+        latestTag: newerRelease.tag,
+        verdict: VersionVerdict.newer,
+        assetName: pick.asset?.name ?? '',
+        assetUrl: pick.asset?.url ?? '',
+        assetSize: pick.asset?.size ?? 0,
+        pickReason: pick.reason,
+        checkedAt: selfUpdateCheckedAt,
+      );
+    } else {
+      updateCache[selfPackage] = UpdateInfo(
+        packageName: selfPackage,
+        fullName: selfRepo,
+        latestTag: latest.tag,
+        verdict: VersionVerdict.upToDate,
+        checkedAt: selfUpdateCheckedAt,
+      );
+    }
+    _saveUpdateCache();
+    selfUpdateTag = newerRelease?.tag;
+    _saveSelfUpdate();
+    notifyListeners();
+    return (latest, null);
+  }
+
+  void addSearchHistory(String query) {
+    final q = query.trim();
+    if (q.isEmpty || q.contains('://')) return;
+    searchHistory = [
+      q,
+      ...searchHistory.where((e) => e.toLowerCase() != q.toLowerCase()),
+    ].take(12).toList();
+    _writeJson('search_history.json', {'items': searchHistory});
+    notifyListeners();
+  }
+
+  void clearSearchHistory() {
+    searchHistory = [];
+    _writeJson('search_history.json', {'items': searchHistory});
+    notifyListeners();
+  }
+
+  /// 后台自动检查自身更新：进入软件/回前台触发，节流不打扰——
+  /// 成功检查 6 小时内不重复联网，失败 30 分钟内不重试；
+  /// 受「自动检查更新」开关控制；只更新红点提示，绝不自动下载/弹窗。
+  Future<void> checkSelfUpdateBackground() async {
+    if (!settings.autoCheckUpdates || _selfChecking) return;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    if (now - selfUpdateCheckedAt < 6 * 60 * 60 * 1000) return;
+    if (now - _lastSelfAttemptAt < 30 * 60 * 1000) return;
+    _selfChecking = true;
+    _lastSelfAttemptAt = now;
+    try {
+      await _fetchLatestSelfRelease();
+    } catch (_) {
+      // 后台检查失败静默：不弹窗、不清旧红点，下次节流后重试。
+    } finally {
+      _selfChecking = false;
+    }
+  }
+
+  /// 只检查不下载：结果供通知横幅显示「已是最新版」或「更新」按钮，
+  /// 用户点更新按钮后才走 [downloadSelfUpdate] 自动下载安装。
+  Future<({Release? release, bool hasUpdate, String message})>
+  checkSelfUpdateOnly() async {
+    if (_selfChecking) {
+      return (
+        release: null,
+        hasUpdate: false,
+        message: tr('正在检查更新，请稍候', 'Checking for updates, please wait.'),
+      );
+    }
+    _selfChecking = true;
+    _lastSelfAttemptAt = DateTime.now().millisecondsSinceEpoch;
+    final (latest, error) = await _fetchLatestSelfRelease().whenComplete(
+      () => _selfChecking = false,
+    );
+    if (latest == null) {
+      return (
+        release: null,
+        hasUpdate: false,
+        message:
+            error ??
+            tr(
+              '检查更新失败，请稍后重试',
+              'Failed to check for updates, please try again later',
+            ),
+      );
+    }
+    if (!hasSelfUpdate) {
+      return (
+        release: latest,
+        hasUpdate: false,
+        message: tr(
+          '当前已是最新版本（当前版本 $selfVersion）',
+          'It is currently the latest version (version $selfVersion)',
+        ),
+      );
+    }
+    return (
+      release: latest,
+      hasUpdate: true,
+      message: tr(
+        '有新版 ${latest.tag} 可更新（当前版本 $selfVersion）',
+        'There is a new version ${latest.tag} that can be updated (current version $selfVersion)',
+      ),
+    );
+  }
+
+  /// 点通知「更新」按钮后：按架构选包，自动下载并拉起安装。
+  Future<String> downloadSelfUpdate(
+    Release latest, {
+    String line = 'auto',
+  }) async {
+    // 下载入口再守卫一次：预发布/旧预览 tag 或不比当前新的
+    // 正式版绝不下载安装（防旧红点/旧横幅残留误触发降级）。
+    if (!isNewerSelfUpdate(
+      tag: latest.tag,
+      prerelease: latest.prerelease,
+      installedVersion: _installedSelfVersion,
+    )) {
+      throw ApiException(
+        tr(
+          '${latest.tag} 不是当前通道的新版，已停止更新',
+          '${latest.tag} is not a newer release for the current channel; update stopped',
+        ),
+      );
     }
     final pick = pickAsset(
       latest.assets,
@@ -1389,15 +3271,38 @@ class AppState extends ChangeNotifier {
       order: settings.pickOrder,
     );
     if (pick.asset == null) {
-      return '发现新版 ${latest.tag}，但没有适合 ${settings.targetArch.id} 的安装包';
+      throw ApiException(
+        tr(
+          '发现新版 ${latest.tag}，但没有适合 ${settings.targetArch.id} 的安装包，可到仓库页手动选择',
+          'A new version ${latest.tag} was found, but there is no IPA package suitable for ${settings.targetArch.id}. You can go to the repository page to select it manually.',
+        ),
+      );
     }
     await downloadAsset(
       pick.asset!,
       repoFullName: selfRepo,
       tag: latest.tag,
-      packageName: 'com.lhjyxy99.gitapps',
+      line: line,
+      packageName: selfPackage,
+      expectedPackageName: selfPackage,
+      // 自更新固定系统安装器：Root/Shizuku/Dhizuku 静默替换自身
+      // 包时系统会杀掉本进程，pm 子进程与等待链随之悬空，
+      // 表现为卡死（lhj 2026-12-24 报告上版自更新卡死）；
+      // 系统安装器独立进程完成替换，装完由用户点打开新版。
+      installMethod: 'auto',
+      // 自更新限 4 连接：16 线程+全局玻璃进度重绘易假死。
+      connectionsOverride: 4,
     );
-    return '发现新版 ${latest.tag}，已下载并拉起安装';
+    return tr(
+      '新版 ${latest.tag} 已下载并拉起安装',
+      'The new version ${latest.tag} has been downloaded and installed.',
+    );
+  }
+
+  Future<String> checkSelfUpdate() async {
+    final result = await checkSelfUpdateOnly();
+    if (!result.hasUpdate || result.release == null) return result.message;
+    return downloadSelfUpdate(result.release!);
   }
 
   /// 备份导出：设置/收藏/关联/安装记录（不含任何密码/令牌）。
@@ -1415,38 +3320,76 @@ class AppState extends ChangeNotifier {
   /// 大小上限 10MB（原生选择器侧另有限制，引擎侧再兜底）。
   void importBackup(String text) {
     if (text.length > 10 * 1024 * 1024) {
-      throw const FormatException('备份文件过大（超过 10MB）');
+      throw FormatException(
+        tr('备份文件过大（超过 10MB）', 'Backup file too large (more than 10MB)'),
+      );
     }
     Object? decoded;
     try {
       decoded = jsonDecode(text);
     } catch (_) {
-      throw const FormatException('备份文件不是有效的 JSON');
+      throw FormatException(
+        tr('备份文件不是有效的 JSON', 'Backup file is not valid JSON'),
+      );
     }
-    if (decoded is! Map) throw const FormatException('备份文件格式不对');
+    if (decoded is! Map)
+      throw FormatException(tr('备份文件格式不对', 'Backup file format is wrong'));
     final o = decoded.cast<String, dynamic>();
     if (o['format'] != 'gitapps-backup') {
-      throw const FormatException('不是 GitApps 备份文件');
+      throw FormatException(tr('不是 GitApps 备份文件', 'Not a GitApps backup file'));
     }
     if (o['version'] != 1) {
-      throw FormatException('备份版本 ${o['version']} 不支持');
+      throw FormatException(
+        tr(
+          '备份版本 ${o['version']} 不支持',
+          'Backup version ${o['version']} Not supported',
+        ),
+      );
     }
     Map<String, dynamic> section(String key) {
       final v = o[key];
-      if (v is! Map) throw FormatException('备份缺少 $key 部分');
-      if (v.length > 5000) throw FormatException('备份 $key 条目过多');
+      if (v is! Map)
+        throw FormatException(
+          tr('备份缺少 $key 部分', 'Backup is missing $key parts'),
+        );
+      if (v.length > 5000)
+        throw FormatException(
+          tr('备份 $key 条目过多', 'Backup $key Too many entries'),
+        );
       return v.cast<String, dynamic>();
     }
 
     final settingsSection = section('settings');
     final newSettings = AppSettings.fromJson(settingsSection);
+    // 导入配置不带入全部加速：换设备/换来源须在本机重新风险
+    // 确认，导入后先回安全档（加速开关与线路选择保留）。
+    if (newSettings.accelMode == accelModeFull) {
+      newSettings.accelMode = accelModeSafe;
+      newSettings.accelFullAck = false;
+    }
+    // 导入的加速选择即用户选择，不再被默认开+全局迁移顶回。
+    newSettings.accelDefaultApplied = true;
+    // 导入的镜像/线程选择即用户选择，不被默认迁移顶回。
+    newSettings.mirrorDefaultApplied = true;
+    newSettings.threadsDefaultApplied = true;
     final newFavorites = <String, Repo>{};
     for (final e in section('favorites').entries) {
       final map = safeMap(e.value);
-      if (map == null) throw const FormatException('备份收藏条目格式不对');
+      if (map == null)
+        throw FormatException(
+          tr(
+            '备份收藏条目格式不对',
+            'The format of the backup favorites entries is incorrect',
+          ),
+        );
       final repo = Repo.fromCacheJson(map);
       if (!repo.fullName.contains('/')) {
-        throw const FormatException('备份收藏条目缺少仓库名');
+        throw FormatException(
+          tr(
+            '备份收藏条目缺少仓库名',
+            'Backup collection entry is missing repository name',
+          ),
+        );
       }
       newFavorites.removeWhere(
         (k, _) => k.toLowerCase() == repo.fullName.toLowerCase(),
@@ -1464,26 +3407,51 @@ class AppState extends ChangeNotifier {
     final newMatches = <String, MatchRecord>{};
     for (final e in section('matches').entries) {
       final map = safeMap(e.value);
-      if (map == null) throw const FormatException('备份识别条目格式不对');
+      if (map == null)
+        throw FormatException(
+          tr(
+            '备份识别条目格式不对',
+            'The format of the backup identification entry is incorrect.',
+          ),
+        );
       final record = MatchRecord.fromJson(map);
       if (record.packageName.isEmpty ||
           !matchStatuses.contains(record.status)) {
-        throw const FormatException('备份识别条目内容不合法');
+        throw FormatException(
+          tr(
+            '备份识别条目内容不合法',
+            'The content of the backup identification entry is illegal',
+          ),
+        );
       }
       newMatches[record.packageName] = record;
     }
     final newRecords = <String, InstallRecord>{};
     for (final e in section('installRecords').entries) {
       final map = safeMap(e.value);
-      if (map == null) throw const FormatException('备份安装记录格式不对');
+      if (map == null)
+        throw FormatException(
+          tr(
+            '备份安装记录格式不对',
+            'The backup installation record format is incorrect',
+          ),
+        );
       final record = InstallRecord.fromJson(map);
       if (record.packageName.isEmpty || !record.fullName.contains('/')) {
-        throw const FormatException('备份安装记录内容不合法');
+        throw FormatException(
+          tr(
+            '备份安装记录内容不合法',
+            'The content of the backup installation record is illegal',
+          ),
+        );
       }
       newRecords[record.packageName] = record;
     }
     // 校验全部通过后才替换并落盘；关联变了，旧更新缓存一并失效。
     settings = newSettings;
+    _applyTranslateConfig();
+    _applyMirrorConfig();
+    _applyAccelConfig();
     favorites
       ..clear()
       ..addAll(newFavorites);
@@ -1494,6 +3462,7 @@ class AppState extends ChangeNotifier {
       ..clear()
       ..addAll(newRecords);
     updateCache.clear();
+    ensureSelfAssociation();
     _writeJson('settings.json', settings.toJson());
     _saveFavorites();
     _saveMatches();
@@ -1519,14 +3488,31 @@ class AppState extends ChangeNotifier {
     if (_downloadBusy) return false;
     final dir = Directory(downloadDir);
     if (await dir.exists()) {
+      // 公开 Download/GitApps 目录只删本软件下载产物，
+      // 不递归删用户放进该目录的其他文件/子目录。
       await for (final entity in dir.list()) {
+        if (entity is! File) continue;
+        final lower = entity.path.toLowerCase();
+        if (!lower.endsWith('.ipa') &&
+            !lower.contains('.ipa.part') &&
+            !lower.endsWith('.ipa.meta.json') &&
+            !lower.endsWith('.zip') &&
+            !lower.contains('.zip.part')) {
+          continue;
+        }
         try {
-          await entity.delete(recursive: true);
+          await entity.delete();
         } catch (_) {}
       }
     }
     downloadedPackages.clear();
     _writeJson('downloaded_packages.json', downloadedPackages);
+    // 主要界面旧缓存一并清（发现首屏+头像）；账号资料保留，
+    // 仍登录时设置/我的页不因清缓存变空白。
+    discoverCache.clear();
+    discoverCacheAt.clear();
+    _saveMainCache();
+    await AvatarDiskCache.instance.clear();
     download.value = const DownloadState();
     notifyListeners();
     return true;

@@ -3,6 +3,8 @@
 /// 解析为本工程自写实现；上游登录/Token 转发已按定版砍掉，只匿名只读。
 library;
 
+import 'l10n.dart';
+
 /// 安全解析助手：类型不对一律默认值，绝不强转崩溃（后端/缓存/备份畸形数据）。
 String safeStr(Object? v) => v is String ? v : '';
 int safeInt(Object? v) => v is num ? v.toInt() : 0;
@@ -37,8 +39,9 @@ class Repo {
     this.pushedAt = '',
     this.openIssues = 0,
     this.homepage = '',
-    this.hasAndroidInstaller = false,
+    this.hasIosInstaller = false,
     this.installerUnknown = false,
+    this.isFork,
   });
 
   final int id;
@@ -62,10 +65,16 @@ class Repo {
   final String pushedAt;
   final int openIssues;
   final String homepage;
-  final bool hasAndroidInstaller;
+  final bool hasIosInstaller;
 
-  /// GitHub 直连条目无安装包字段：未知而非没有，筛选时不误杀。
+  /// GitHub 直连条目无安装包字段：未知，筛选时须核实 Release 后才保留。
   final bool installerUnknown;
+
+  /// 是否别人的分支（fork）：true 是分支、false 本身就是主仓库、
+  /// null 未知（后端条目常不给此字段，详情页再向 GitHub 核实）。
+  /// 主仓库不显示「主仓库与其他分支」入口（lhj 定版），
+  /// 未知时也不先显示，核实为 fork 才出现，不冒充。
+  final bool? isFork;
 
   Repo copyWith({
     String? description,
@@ -75,8 +84,9 @@ class Repo {
     String? latestTag,
     String? latestDate,
     int? downloadCount,
-    bool? hasAndroidInstaller,
+    bool? hasIosInstaller,
     bool? installerUnknown,
+    bool? isFork,
   }) => Repo(
     id: id,
     name: name,
@@ -99,8 +109,9 @@ class Repo {
     pushedAt: pushedAt,
     openIssues: openIssues,
     homepage: homepage,
-    hasAndroidInstaller: hasAndroidInstaller ?? this.hasAndroidInstaller,
+    hasIosInstaller: hasIosInstaller ?? this.hasIosInstaller,
     installerUnknown: installerUnknown ?? this.installerUnknown,
+    isFork: isFork ?? this.isFork,
   );
 
   /// 字段级 diff：刷新时内容未变的行复用旧对象，原地不重建。
@@ -115,8 +126,9 @@ class Repo {
       latestDate == o.latestDate &&
       downloadCount == o.downloadCount &&
       language == o.language &&
-      hasAndroidInstaller == o.hasAndroidInstaller &&
-      installerUnknown == o.installerUnknown;
+      hasIosInstaller == o.hasIosInstaller &&
+      installerUnknown == o.installerUnknown &&
+      isFork == o.isFork;
 
   String get owner =>
       fullName.contains('/') ? fullName.split('/').first : ownerLogin;
@@ -145,8 +157,9 @@ class Repo {
     'pushedAt': pushedAt,
     'openIssues': openIssues,
     'homepage': homepage,
-    'hasAndroidInstaller': hasAndroidInstaller,
+    'hasIosInstaller': hasIosInstaller,
     'installerUnknown': installerUnknown,
+    'isFork': isFork,
   };
 
   static Repo fromCacheJson(Map<String, dynamic> j) => Repo(
@@ -171,8 +184,9 @@ class Repo {
     pushedAt: safeStr(j['pushedAt']),
     openIssues: safeInt(j['openIssues']),
     homepage: safeStr(j['homepage']),
-    hasAndroidInstaller: safeBool(j['hasAndroidInstaller']),
+    hasIosInstaller: safeBool(j['hasIosInstaller']),
     installerUnknown: safeBool(j['installerUnknown']),
+    isFork: j['isFork'] is bool ? safeBool(j['isFork']) : null,
   );
 }
 
@@ -183,6 +197,7 @@ class ReleaseAsset {
     required this.url,
     this.contentType = '',
     this.digest = '',
+    this.downloadCount = 0,
   });
 
   final String name;
@@ -190,10 +205,17 @@ class ReleaseAsset {
   final String url;
   final String contentType;
 
+  /// GitHub asset download_count（后端同名字段亦可）；缺失为 0，
+  /// 识别候选补拉时汇总作下载量下限，不拿缺失冒充真实为零展示。
+  final int downloadCount;
+
   /// GitHub asset digest（如 sha256:abc…），有则下载后强校验。
   final String digest;
 
-  bool get isApk => name.toLowerCase().endsWith('.apk');
+  bool get isIpa {
+    final n = name.toLowerCase();
+    return n.endsWith('.ipa') || n.endsWith('.tipa');
+  }
 }
 
 class Release {
@@ -217,7 +239,7 @@ class Release {
   final String htmlUrl;
   final List<ReleaseAsset> assets;
 
-  List<ReleaseAsset> get apkAssets => assets.where((a) => a.isApk).toList();
+  List<ReleaseAsset> get ipaAssets => assets.where((a) => a.isIpa).toList();
 }
 
 class Mirror {
@@ -227,6 +249,11 @@ class Mirror {
     required this.urlTemplate,
     this.type = '',
     this.status = '',
+    this.region = '',
+    this.note = '',
+    this.supportsSearch = true,
+    this.supportsDownload = true,
+    this.defaultEnabled = true,
   });
 
   final String id;
@@ -235,10 +262,47 @@ class Mirror {
   final String type;
   final String status;
 
-  /// 模板形如 https://ghfast.top/{url}；无占位符时直接拼接。
-  String apply(String url) => urlTemplate.contains('{url}')
-      ? urlTemplate.replaceAll('{url}', url)
-      : '$urlTemplate$url';
+  /// 适配地区与小字备注（设置镜像优先级逐项展示）。
+  final String region;
+  final String note;
+  final bool supportsSearch;
+  final bool supportsDownload;
+  final bool defaultEnabled;
+
+  /// 模板占位符：{url} 完整地址、{urlWithoutScheme} 去协议、
+  /// {path} 仅路径+查询（整站镜像）、{apiPath} 去 api.github.com 前缀
+  /// （API 专用代理）；无占位符时直接拼接。
+  String apply(String url) {
+    if (!urlTemplate.contains('{')) return '$urlTemplate$url';
+    final uri = Uri.tryParse(url);
+    final path = uri == null
+        ? ''
+        : '${uri.path}${uri.hasQuery ? '?${uri.query}' : ''}';
+    final apiPath = url.startsWith('https://api.github.com/')
+        ? url.substring('https://api.github.com/'.length)
+        : path.replaceFirst('/', '');
+    return urlTemplate
+        .replaceAll(
+          '{urlWithoutScheme}',
+          url.replaceFirst(RegExp(r'^https?://'), ''),
+        )
+        .replaceAll('{apiPath}', apiPath)
+        .replaceAll('{path}', path)
+        .replaceAll('{url}', url);
+  }
+
+  Mirror copyWith({String? status, String? type}) => Mirror(
+    id: id,
+    name: name,
+    urlTemplate: urlTemplate,
+    type: type ?? this.type,
+    status: status ?? this.status,
+    region: region,
+    note: note,
+    supportsSearch: supportsSearch,
+    supportsDownload: supportsDownload,
+    defaultEnabled: defaultEnabled,
+  );
 
   Map<String, Object?> toJson() => {
     'id': id,
@@ -246,6 +310,11 @@ class Mirror {
     'urlTemplate': urlTemplate,
     'type': type,
     'status': status,
+    'region': region,
+    'note': note,
+    'supportsSearch': supportsSearch,
+    'supportsDownload': supportsDownload,
+    'defaultEnabled': defaultEnabled,
   };
 
   static Mirror fromJson(Map<String, dynamic> j) => Mirror(
@@ -256,6 +325,17 @@ class Mirror {
         : safeStr(j['urlTemplate'])),
     type: (safeStr(j['type']).isEmpty ? '' : safeStr(j['type'])),
     status: (safeStr(j['status']).isEmpty ? '' : safeStr(j['status'])),
+    region: safeStr(j['region']),
+    note: safeStr(j['note']),
+    supportsSearch: j['supportsSearch'] is bool
+        ? safeBool(j['supportsSearch'])
+        : true,
+    supportsDownload: j['supportsDownload'] is bool
+        ? safeBool(j['supportsDownload'])
+        : true,
+    defaultEnabled: j['defaultEnabled'] is bool
+        ? safeBool(j['defaultEnabled'])
+        : true,
   );
 }
 
@@ -289,7 +369,11 @@ class InstalledApp {
   final int lastUpdateTime;
 }
 
-/// 自动识别候选仓库（上游 external-match 返回）。
+/// 自动识别候选仓库（上游 external-match / 搜索引擎召回）。
+/// 除置信度/星标/简介外带下载量、最新与历史版本、Release 名称与
+/// 下载资产文件名，供关联列表辅助判断与「版本+下载详情名称」强判定；
+/// 后端常不给这些字段，识别时对靠前候选补拉仓库/Release 填充，
+/// 补不到保持空/0 如实不展示，绝不编造。旧 JSON 缺字段兼容为空/0。
 class MatchCandidate {
   const MatchCandidate({
     required this.owner,
@@ -298,6 +382,11 @@ class MatchCandidate {
     this.source = '',
     this.stars = 0,
     this.description = '',
+    this.downloads = 0,
+    this.latestTag = '',
+    this.historyTags = const [],
+    this.releaseNames = const [],
+    this.assetNames = const [],
   });
 
   final String owner;
@@ -307,7 +396,47 @@ class MatchCandidate {
   final int stars;
   final String description;
 
+  /// 下载量（后端 downloadCount 与 Release 资产 download_count
+  /// 汇总取大者）；0 表示未知或真实为零，界面只在 >0 时展示。
+  final int downloads;
+
+  /// 最新 Release tag（仓库 latestReleaseTag 或 Release 列表首项）。
+  final String latestTag;
+
+  /// 历史 Release tag（新→旧，去重封顶 20，含最新）。
+  final List<String> historyTags;
+
+  /// 历史 Release 名称（下载详情页标题，去重封顶 20）。
+  final List<String> releaseNames;
+
+  /// 历史下载资产文件名（IPA 优先，去重封顶 40）。
+  final List<String> assetNames;
+
   String get fullName => '$owner/$repo';
+
+  MatchCandidate copyWith({
+    double? confidence,
+    String? source,
+    int? stars,
+    String? description,
+    int? downloads,
+    String? latestTag,
+    List<String>? historyTags,
+    List<String>? releaseNames,
+    List<String>? assetNames,
+  }) => MatchCandidate(
+    owner: owner,
+    repo: repo,
+    confidence: confidence ?? this.confidence,
+    source: source ?? this.source,
+    stars: stars ?? this.stars,
+    description: description ?? this.description,
+    downloads: downloads ?? this.downloads,
+    latestTag: latestTag ?? this.latestTag,
+    historyTags: historyTags ?? this.historyTags,
+    releaseNames: releaseNames ?? this.releaseNames,
+    assetNames: assetNames ?? this.assetNames,
+  );
 
   Map<String, Object?> toJson() => {
     'owner': owner,
@@ -316,23 +445,40 @@ class MatchCandidate {
     'source': source,
     'stars': stars,
     'description': description,
+    'downloads': downloads,
+    'latestTag': latestTag,
+    'historyTags': historyTags,
+    'releaseNames': releaseNames,
+    'assetNames': assetNames,
   };
 
   static MatchCandidate fromJson(Map<String, dynamic> j) => MatchCandidate(
-    owner: (safeStr(j['owner']).isEmpty ? '' : safeStr(j['owner'])),
-    repo: (safeStr(j['repo']).isEmpty ? '' : safeStr(j['repo'])),
+    owner: safeStr(j['owner']),
+    repo: safeStr(j['repo']),
     confidence: safeDouble(j['confidence']),
-    source: (safeStr(j['source']).isEmpty ? '' : safeStr(j['source'])),
+    source: safeStr(j['source']),
     stars: safeInt(j['stars']),
-    description: (safeStr(j['description']).isEmpty
-        ? ''
-        : safeStr(j['description'])),
+    description: safeStr(j['description']),
+    // 兼容后端/旧备份可能用的下载量键名，取到哪个用哪个。
+    downloads: safeInt(
+      j['downloads'] ?? j['downloadCount'] ?? j['download_count'],
+    ),
+    latestTag: safeStr(
+      j['latestTag'] ?? j['latestReleaseTag'] ?? j['latest_tag'],
+    ),
+    historyTags: safeStrList(j['historyTags'] ?? j['releaseTags'] ?? j['tags'])
+        .take(20)
+        .toList(),
+    releaseNames: safeStrList(j['releaseNames']).take(20).toList(),
+    assetNames: safeStrList(j['assetNames']).take(40).toList(),
   );
 }
 
 /// 自动识别结果（持久化缓存）。
 /// status：auto 高置信自动关联 / confirmed 用户确认 / pending 待用户确认 /
-/// none 未识别 / unlinked 用户解除（不再自动认回，手动重新识别才再试）。
+/// skipped 用户跳过确认（不是解除，仍可手动关联；GitApps 自身不认
+/// skipped，确定性关联自家仓库）/ none 未识别 /
+/// unlinked 用户解除（不再自动认回，手动重新识别才再试）。
 class MatchRecord {
   const MatchRecord({
     required this.packageName,
@@ -422,10 +568,23 @@ class InstallRecord {
 String formatCount(int n) {
   if (n < 0) return '0';
   if (n < 1000) return '$n';
-  final (value, unit) = switch (n) {
-    >= 100000000 => (n / 100000000, '亿'),
-    >= 10000 => (n / 10000, '万'),
-    _ => (n / 1000, 'k'),
+  // 简体万/亿、繁體萬/億，其余语种 k/M/B。
+  final (value, unit) = switch (L10n.effective) {
+    'zh' => switch (n) {
+      >= 100000000 => (n / 100000000, '亿'),
+      >= 10000 => (n / 10000, '万'),
+      _ => (n / 1000, 'k'),
+    },
+    'zh-TW' => switch (n) {
+      >= 100000000 => (n / 100000000, '億'),
+      >= 10000 => (n / 10000, '萬'),
+      _ => (n / 1000, 'k'),
+    },
+    _ => switch (n) {
+      >= 1000000000 => (n / 1000000000, 'B'),
+      >= 1000000 => (n / 1000000, 'M'),
+      _ => (n / 1000, 'k'),
+    },
   };
   final text = value.toStringAsFixed(1);
   return '${text.endsWith('.0') ? text.substring(0, text.length - 2) : text}$unit';

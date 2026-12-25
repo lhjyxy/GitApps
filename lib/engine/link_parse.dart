@@ -11,7 +11,8 @@ library;
   if (text.isEmpty) return null;
   // 从粘贴的整段文字里抽第一个真 github 链接（主机锚定）。
   final urlMatch = RegExp(
-    r'(?:^|[\s(<\[【（])(?:https?://)?(?:www\.)?github\.com/([A-Za-z0-9][A-Za-z0-9-]*)/([A-Za-z0-9_.-]+)',
+    r'(?:^|[\s(<\[【（\x22\x27：:])(?:https?://)?(?:www\.)?github\.com/([A-Za-z0-9][A-Za-z0-9-]*)/([A-Za-z0-9_.-]+)',
+    caseSensitive: false,
   ).firstMatch(text);
   String owner;
   String repo;
@@ -54,9 +55,133 @@ library;
   }
   // repo：拒绝 . / .. / 含 .. / 首尾点，避免路径穿越与畸形段。
   if (repo == '.' || repo == '..' || repo.contains('..')) return null;
-  if (repo.startsWith('.') || repo.startsWith('-') || repo.endsWith('.')) {
+  if ((repo.startsWith('.') && repo != '.github') ||
+      repo.startsWith('-') ||
+      repo.endsWith('.')) {
     return null;
   }
   if (!RegExp(r'^[A-Za-z0-9_.-]+$').hasMatch(repo)) return null;
   return (owner: owner, repo: repo);
+}
+
+/// 外部打开的 GitHub 链接分类：仓库直达详情、作者直达其仓库搜索、
+/// 搜索/主题直达搜索页，其余 GitHub 页面走应用内浏览器，不报解析失败。
+enum GithubLinkKind { repo, owner, search, topic, web }
+
+/// Manifest 里声明的全部 GitHub 相关域名（能添加的全加），
+/// 与原生 isGithubWebUrl 同口径。*.github.io 为 Pages 站点，
+/// *.github.dev / *.githubusercontent.com 为通配子域名。
+const githubLinkHosts = {
+  'github.com',
+  'www.github.com',
+  'gist.github.com',
+  'api.github.com',
+  'docs.github.com',
+  'support.github.com',
+  'community.github.com',
+  'education.github.com',
+  'resources.github.com',
+  'redirect.github.com',
+  'codeload.github.com',
+  'raw.githubusercontent.com',
+  'objects.githubusercontent.com',
+  'user-images.githubusercontent.com',
+  'private-user-images.githubusercontent.com',
+  'media.githubusercontent.com',
+  'camo.githubusercontent.com',
+  'github.io',
+  'github.dev',
+  'github.blog',
+  'avatars.githubusercontent.com',
+  'uploads.github.com',
+  'desktop.github.com',
+  'status.github.com',
+  'githubstatus.com',
+  'raw.github.com',
+  'gist.githubusercontent.com',
+  'cloud.githubusercontent.com',
+  'viewscreen.githubusercontent.com',
+  'github.githubassets.com',
+  'enterprise.github.com',
+  'training.github.com',
+  'lab.github.com',
+  'opensource.github.com',
+  'socialimpact.github.com',
+  'shop.github.com',
+  'pages.github.com',
+  'git.io',
+};
+
+bool isGithubLinkHost(String host) {
+  final h = host.toLowerCase();
+  return githubLinkHosts.contains(h) ||
+      h.endsWith('.github.io') ||
+      h.endsWith('.github.dev') ||
+      h.endsWith('.githubusercontent.com');
+}
+
+({GithubLinkKind kind, String value})? classifyGithubLink(String raw) {
+  final uri = Uri.tryParse(raw.trim());
+  if (uri == null ||
+      !(uri.scheme == 'https' || uri.scheme == 'http') ||
+      !isGithubLinkHost(uri.host) ||
+      uri.userInfo.isNotEmpty ||
+      uri.hasPort) {
+    return null;
+  }
+  final host = uri.host.toLowerCase();
+  final segments = uri.pathSegments.where((e) => e.isNotEmpty).toList();
+  // raw/codeload 路径同为 owner/repo/...，直达仓库详情。
+  if ((host == 'raw.githubusercontent.com' || host == 'codeload.github.com') &&
+      segments.length >= 2) {
+    final repo = parseRepoLink('github.com/${segments[0]}/${segments[1]}');
+    if (repo != null) {
+      return (kind: GithubLinkKind.repo, value: '${repo.owner}/${repo.repo}');
+    }
+  }
+  // 主站以外域名（gist/docs/Pages 等）一律应用内打开，不误判仓库。
+  if (host != 'github.com' && host != 'www.github.com') {
+    return (kind: GithubLinkKind.web, value: uri.toString());
+  }
+  if (segments.length >= 2 && segments[0] == 'topics') {
+    return (kind: GithubLinkKind.topic, value: segments[1]);
+  }
+  if (segments.length == 1 && segments[0] == 'search') {
+    final q = uri.queryParameters['q']?.trim() ?? '';
+    if (q.isNotEmpty) return (kind: GithubLinkKind.search, value: q);
+  }
+  final repo = parseRepoLink(raw);
+  if (repo != null) {
+    return (kind: GithubLinkKind.repo, value: '${repo.owner}/${repo.repo}');
+  }
+  const reserved = {
+    'settings',
+    'marketplace',
+    'explore',
+    'topics',
+    'trending',
+    'collections',
+    'sponsors',
+    'features',
+    'pricing',
+    'login',
+    'join',
+    'search',
+    'notifications',
+    'orgs',
+    'users',
+    'about',
+    'apps',
+    'new',
+    'codespaces',
+    'issues',
+    'pulls',
+  };
+  if (segments.length == 1 &&
+      !reserved.contains(segments[0].toLowerCase()) &&
+      RegExp(r'^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?$')
+          .hasMatch(segments[0])) {
+    return (kind: GithubLinkKind.owner, value: segments[0]);
+  }
+  return (kind: GithubLinkKind.web, value: uri.toString());
 }

@@ -508,10 +508,18 @@ class _DockSurface extends StatelessWidget {
 }
 
 class NavigationDockDestination {
-  const NavigationDockDestination({required this.glyph, required this.label});
+  const NavigationDockDestination({
+    required this.glyph,
+    required this.label,
+    this.semanticLabel,
+  });
 
   final Glyph glyph;
   final String label;
+
+  /// Name for semantics/tooltip when [label] is hidden (icon-only or
+  /// selected-only tab bars); defaults to [label].
+  final String? semanticLabel;
 }
 
 class NavigationDock extends StatelessWidget {
@@ -1908,7 +1916,7 @@ class _FloatingBarItemState extends State<_FloatingBarItem> {
         container: true,
         button: true,
         selected: widget.selected,
-        label: widget.destination.label,
+        label: widget.destination.semanticLabel ?? widget.destination.label,
         excludeSemantics: true,
         onTap: widget.onActivate,
         child: DecoratedBox(
@@ -1921,7 +1929,12 @@ class _FloatingBarItemState extends State<_FloatingBarItem> {
             ),
           ),
           child: widget.labelOverflows
-              ? Tooltip(message: widget.destination.label, child: content)
+              ? Tooltip(
+                  message:
+                      widget.destination.semanticLabel ??
+                      widget.destination.label,
+                  child: content,
+                )
               : content,
         ),
       ),

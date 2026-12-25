@@ -1,23 +1,28 @@
 // GitApps · 作者 lhjyxy99（雪鉴憬潜）· github.com/lhjyxy
-/// GitApps 开发者预览版3.2·UI 完全重新设计（卡片流）
-/// Flutter + prism_ui（GPL-3.0），功能对照 komi-store / 预览版2。
+/// GitApps iOS 开发者预览版1（测试版，非正式版）
+/// Flutter + prism_ui，iOS 重构：下载安装 iOS 文件，五种侧载方式。
 library;
 
 import 'package:flutter/foundation.dart' show defaultTargetPlatform;
+import 'dart:ui' show PointerDeviceKind;
+
 import 'package:flutter/widgets.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:prism_ui/icons/icons.dart';
 import 'package:prism_ui/prism_ui.dart';
 
 import 'engine/authorship.dart';
+import 'engine/link_parse.dart';
 import 'engine/platform.dart';
 import 'engine/settings.dart';
 import 'engine/state.dart';
 import 'ui/bar.dart';
+import 'ui/browser.dart';
 import 'ui/common.dart';
 import 'ui/glyphs.dart';
 import 'ui/installed.dart';
 import 'ui/link_open.dart';
+import 'ui/onboarding.dart';
 import 'ui/l10n.dart';
 import 'ui/pages.dart';
 import 'ui/profile.dart';
@@ -28,6 +33,23 @@ void main() {
   // 作者标识自检（防盗，见 engine/authorship.dart）。
   if (!authorshipIntact) throw StateError(gitAppsAuthorship);
   runApp(const GitAppsApp());
+}
+
+/// iOS 滚动行为：橡皮筋回弹 + 触控板/鼠标拖动（iPad）。
+class _IosScrollBehavior extends ScrollBehavior {
+  const _IosScrollBehavior();
+  @override
+  ScrollPhysics getScrollPhysics(BuildContext context) =>
+      const BouncingScrollPhysics(
+        parent: AlwaysScrollableScrollPhysics(),
+      );
+  @override
+  Set<PointerDeviceKind> get dragDevices => {
+    PointerDeviceKind.touch,
+    PointerDeviceKind.mouse,
+    PointerDeviceKind.trackpad,
+    PointerDeviceKind.stylus,
+  };
 }
 
 class GitAppsApp extends StatefulWidget {
@@ -62,7 +84,21 @@ class _GitAppsAppState extends State<GitAppsApp> with WidgetsBindingObserver {
       _lastHandledUrl = '';
       return;
     }
-    openRepoLink(context, state, url);
+    final link = classifyGithubLink(url);
+    switch (link?.kind) {
+      case GithubLinkKind.repo:
+        openRepoLink(context, state, url);
+      case GithubLinkKind.owner:
+        openSearchPage(context, state, initialQuery: 'user:${link!.value}');
+      case GithubLinkKind.search:
+        openSearchPage(context, state, initialQuery: link!.value);
+      case GithubLinkKind.topic:
+        openSearchPage(context, state, initialTopic: link!.value);
+      case GithubLinkKind.web:
+        openWeb(context, state, link!.value, forceBuiltIn: true);
+      case null:
+        openRepoLink(context, state, url);
+    }
   }
 
   final _navigatorKey = GlobalKey<NavigatorState>();
@@ -72,6 +108,15 @@ class _GitAppsAppState extends State<GitAppsApp> with WidgetsBindingObserver {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _init();
+  }
+
+  @override
+  void didChangeLocales(List<Locale>? locales) {
+    // 跟随系统时系统语种变化即时跟随（界面/翻译目标一起变）。
+    L10n.notifySystemLocaleChanged();
+    if (_state?.settings.language == 'system') {
+      _state?.updateSettings((_) {});
+    }
   }
 
   @override
@@ -96,7 +141,7 @@ class _GitAppsAppState extends State<GitAppsApp> with WidgetsBindingObserver {
       final supportDir = await PlatformBridge.instance.supportDir();
       final downloadDir = await PlatformBridge.instance.downloadDir();
       if (supportDir == null || downloadDir == null) {
-        throw StateError('拿不到应用目录');
+        throw StateError(tr('拿不到应用目录', 'Can\'t get application directory'));
       }
       final state = AppState(supportDir: supportDir, downloadDir: downloadDir);
       await state.load();
@@ -109,6 +154,10 @@ class _GitAppsAppState extends State<GitAppsApp> with WidgetsBindingObserver {
       // 后台自动更新开关同步：开则确保定时任务在，关则完全取消。
       PlatformBridge.instance.setBackgroundAutoUpdate(
         state.settings.backgroundAutoUpdate,
+      );
+      // 灵动岛默认关闭：启动同步开关，关时原生绝不启动 Live Activity。
+      PlatformBridge.instance.setLiveActivitiesEnabled(
+        state.settings.liveActivities,
       );
       setState(() {
         _state = state;
@@ -134,7 +183,7 @@ class _GitAppsAppState extends State<GitAppsApp> with WidgetsBindingObserver {
       }
     } catch (e) {
       if (!mounted) return;
-      setState(() => _initError = '初始化失败：$e');
+      setState(() => _initError = tr('初始化失败：$e', 'Initialization failed: $e'));
     }
   }
 
@@ -146,13 +195,15 @@ class _GitAppsAppState extends State<GitAppsApp> with WidgetsBindingObserver {
     final state = _state;
     if (!mounted || state == null) return;
     final s = state.settings;
-    final badge = state.updateCache.values.where((i) => i.hasUpdate).length;
+    final badge = state.updateCache.values.where((i) => i.hasIpaUpdate).length;
     final signature =
         '${s.themeMode}|${s.seedColor}|${s.colorStyle}|${s.glass}|'
-        '${s.separateSearchButton}|${s.showSearchTab}|${s.showLibraryTab}|'
-        '${s.showFavoritesTab}|${s.showAboutTab}|${s.maxTextScale}|'
-        '${s.reduceMotion}|$badge|${state.isLoggedIn}|'
-        '${s.iconFrameMode}|${s.iconFrameColor}';
+        '${s.separateSearchButton}|${s.separateSearchSide}|${s.showSearchTab}|${s.showLibraryTab}|'
+        '${s.showFavoritesTab}|${s.showAboutTab}|${s.tabBarSelectedLabelOnly}|${s.tabBarIconOnly}|'
+        '${s.tabBarAutoCollapse}|${s.tabBarCompact}|${s.showHomeSearchBox}|${s.maxTextScale}|'
+        '${s.reduceMotion}|$badge|${state.isLoggedIn}|${state.selfUpdateTag}|'
+        '${s.hideUpdateHints}|${s.tabBarTranslate}|${s.autoTranslate}|'
+        '${s.iconFrameMode}|${s.iconFrameColor}|${s.language}|${L10n.effective}';
     if (signature == _shellSignature) return;
     _shellSignature = signature;
     setState(() {});
@@ -166,17 +217,23 @@ class _GitAppsAppState extends State<GitAppsApp> with WidgetsBindingObserver {
   };
 
   ThemeData _theme(AppSettings settings, Brightness brightness) {
+    // 纯黑模式：用库内 toPureBlack 真变换（surface 纯黑 #000000、
+    // 容器层级整体下压保层次），种子色/配色风格仍生效。
+    final scheme =
+        ColorScheme.fromSeed(
+          seedColor: Color(settings.seedColor),
+          brightness: brightness,
+          style: _colorStyle(settings),
+        ).toPureBlack(
+          settings.themeMode == 'pureBlack' && brightness == Brightness.dark,
+        );
     return ThemeData(
-      colorScheme: ColorScheme.fromSeed(
-        seedColor: Color(settings.seedColor),
-        brightness: brightness,
-        style: _colorStyle(settings),
-      ),
+      colorScheme: scheme,
       brightness: brightness,
       // 汉字字体回退由 app 接线（库不自动接）。
       fontFamilyFallback: appFontFamilyFallback(
         platform: defaultTargetPlatform,
-        locales: const [Locale('zh', 'CN')],
+        locales: [L10n.locale],
       ),
     );
   }
@@ -184,6 +241,7 @@ class _GitAppsAppState extends State<GitAppsApp> with WidgetsBindingObserver {
   @override
   Widget build(BuildContext context) {
     final settings = _state?.settings ?? AppSettings();
+    L10n.setting = settings.language;
     return PrismApp(
       navigatorKey: _navigatorKey,
       title: 'GitApps',
@@ -192,18 +250,20 @@ class _GitAppsAppState extends State<GitAppsApp> with WidgetsBindingObserver {
       darkTheme: _theme(settings, Brightness.dark),
       themeMode: switch (settings.themeMode) {
         'light' => ThemeMode.light,
-        'dark' => ThemeMode.dark,
+        // 纯黑是深色的一种：强制深色外壳 + 纯黑配色（见 _theme）。
+        'dark' || 'pureBlack' => ThemeMode.dark,
         _ => ThemeMode.system,
       },
       // 玻璃档位显式传（无 scope 缺省 ultra 是坑）；默认 standard 流畅优先。
+      // 3=全局液态玻璃：ultra 质量 + builder 里所有可点击与卡片全玻璃。
       liquidGlass: switch (settings.glass) {
         1 => LiquidGlassQuality.standard,
-        2 => LiquidGlassQuality.ultra,
+        2 || 3 => LiquidGlassQuality.ultra,
         _ => null,
       },
       maxTextScale: settings.maxTextScale,
-      locale: const Locale('zh', 'CN'),
-      supportedLocales: const [Locale('zh', 'CN'), Locale('en', 'US')],
+      locale: L10n.locale,
+      supportedLocales: L10n.supportedLocales,
       localizationsDelegates: const [
         GitAppsUiLocalizations.delegate,
         GlobalWidgetsLocalizations.delegate,
@@ -218,15 +278,26 @@ class _GitAppsAppState extends State<GitAppsApp> with WidgetsBindingObserver {
         }
         return MediaQuery(
           data: mq,
-          child: ViewScope(
+          child: ScrollConfiguration(
+            // iOS 橡皮筋滚动（回弹），不用安卓钳制物理。
+            behavior: const _IosScrollBehavior(),
+            child: ViewScope(
             size: size,
             isMobile: size.width < 600,
-            child: child ?? const SizedBox.shrink(),
+            // 全局液态玻璃档：根部套库内玻璃主题，所有可点击与卡片全玻璃；
+            // 其余档不套，按钮与原来一致。
+              child: settings.glass == 3
+                  ? GlobalGlassButtons(child: child ?? const SizedBox.shrink())
+                  : child ?? const SizedBox.shrink(),
+            ),
           ),
         );
       },
-      home: Builder(
-        builder: (context) {
+      // 监听语言 revision：切语言与运行时译文批量到达时外壳/标签栏/
+      // 引导/各页整树重建换字（IndexedStack 保状态与滚动位置）。
+      home: ValueListenableBuilder<int>(
+        valueListenable: L10n.revision,
+        builder: (context, _, _) {
           if (_initError != null) {
             return PrismScaffold(
               bar: prismBar(context, const AppBar(title: Text('GitApps'))),
@@ -248,6 +319,11 @@ class _GitAppsAppState extends State<GitAppsApp> with WidgetsBindingObserver {
               bar: prismBar(context, const AppBar(title: Text('GitApps'))),
               body: const Center(child: ActivityIndicator()),
             );
+          }
+          // 首次安装/重装、更新后首次启动（版本变化）弹启动配置页，
+          // 已有设置保留；判定在 AppState.load，完成/跳过记录版本。
+          if (state.needsOnboarding) {
+            return OnboardingPage(state: state, onDone: () => setState(() {}));
           }
           return _Home(
             state: state,
@@ -289,6 +365,46 @@ class _HomeState extends State<_Home> {
   /// 访问过的页留在 IndexedStack 里保状态/滚动位置。
   final _visited = <int>{};
 
+  /// 滚动收起标签栏（设置默认关）：向下滚动累计够多才收起，
+  /// 向上滚动/回到顶部/切标签立即展开，收起后底部留把手可点回。
+  bool _tabBarCollapsed = false;
+  double _scrollAccum = 0;
+
+  @override
+  void didUpdateWidget(covariant _Home oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.tab != widget.tab && _tabBarCollapsed) {
+      _tabBarCollapsed = false;
+      _scrollAccum = 0;
+    }
+  }
+
+  bool _onScroll(ScrollNotification notification) {
+    if (!state.settings.tabBarAutoCollapse) return false;
+    if (notification is! ScrollUpdateNotification) return false;
+    if (notification.metrics.axis != Axis.vertical) return false;
+    final delta = notification.scrollDelta ?? 0;
+    if (notification.metrics.pixels <= 0) {
+      _scrollAccum = 0;
+      if (_tabBarCollapsed) setState(() => _tabBarCollapsed = false);
+      return false;
+    }
+    if (delta == 0) return false;
+    // 换向重新累计，避免上下抖动误触发。
+    if ((_scrollAccum > 0) != (delta > 0)) _scrollAccum = 0;
+    _scrollAccum += delta;
+    if (!_tabBarCollapsed &&
+        _scrollAccum > 56 &&
+        notification.metrics.pixels > 140) {
+      _scrollAccum = 0;
+      setState(() => _tabBarCollapsed = true);
+    } else if (_tabBarCollapsed && _scrollAccum < -24) {
+      _scrollAccum = 0;
+      setState(() => _tabBarCollapsed = false);
+    }
+    return false;
+  }
+
   AppState get state => widget.state;
   int get tab => widget.tab;
   ValueChanged<int> get onTabChanged => widget.onTabChanged;
@@ -296,7 +412,16 @@ class _HomeState extends State<_Home> {
 
   @override
   Widget build(BuildContext context) {
-    const titles = ['发现', '搜索', '应用库', '收藏', '设置', '关于', '我的'];
+    L10n.setting = state.settings.language;
+    final titles = [
+      tr('发现', 'Discover'),
+      tr('搜索', 'Search'),
+      tr('记录', 'Records'),
+      state.favoriteLabel,
+      tr('设置', 'Settings'),
+      tr('关于', 'About'),
+      tr('我的', 'Me'),
+    ];
     // 当前页被取消显示时回落发现页，不崩不丢。
     final settings = state.settings;
     final clampedTab = tab.clamp(0, 6);
@@ -310,7 +435,7 @@ class _HomeState extends State<_Home> {
         : clampedTab;
     _visited.add(effectiveTab);
     final updateCount = state.updateCache.values
-        .where((info) => info.hasUpdate)
+        .where((info) => info.hasIpaUpdate)
         .length;
     final hideFoot =
         settings.showSearchTab &&
@@ -321,7 +446,10 @@ class _HomeState extends State<_Home> {
         context,
         AppBar(
           leading: hideFoot
-              ? GlassBackButton(onPressed: onExitSearch, tooltip: '退出搜索')
+              ? GlassBackButton(
+                  onPressed: onExitSearch,
+                  tooltip: tr('退出搜索', 'Exit search'),
+                )
               : null,
           title: effectiveTab == 0
               ? const Column(
@@ -330,22 +458,54 @@ class _HomeState extends State<_Home> {
                   children: [
                     Text('GitApps'),
                     Text(
-                      'by lhjyxy99',
+                      'by lhjyxy',
                       style: TextStyle(fontSize: 11, height: 1.1),
                     ),
                   ],
                 )
               : Text(titles[effectiveTab]),
-          actions: effectiveTab == 2 && updateCount > 0
-              ? [
-                  TonalButton(
-                    size: TonalButtonSize.bar,
-                    glyph: AppGlyphs.update,
-                    label: '$updateCount 个可更新',
-                    onPressed: () => onTabChanged(2),
-                  ),
-                ]
-              : const [],
+          actions: [
+            // 卡片翻译开关放顶栏右侧小按钮（默认关），不占标签栏
+            // 旁边的位置、不压内容；已开启时按钮变「原文」，
+            // 点按恢复原文。只在有列表卡片的标签页显示。
+            if (effectiveTab == 0 ||
+                effectiveTab == 1 ||
+                effectiveTab == 2 ||
+                effectiveTab == 3 ||
+                effectiveTab == 6)
+              AppTonalButton(
+                size: TonalButtonSize.bar,
+                glyph: AppGlyphs.translate,
+                label: settings.tabBarTranslate
+                    ? tr('原文', 'Original')
+                    : tr('翻译', 'Translate'),
+                onPressed: () {
+                  tapHaptic();
+                  state.updateSettings((x) {
+                    x.tabBarTranslate = !x.tabBarTranslate;
+                    // 开启时确保总开关/卡片分项不挡路，按钮点下去
+                    // 真生效；关闭只关本按钮状态，不动其他翻译设置。
+                    if (x.tabBarTranslate) {
+                      x.autoTranslate = true;
+                      x.autoTranslateCards = true;
+                    }
+                  });
+                },
+              ),
+            // 可更新按钮只在非应用库页显示，点按真跳应用库；
+            // 已在应用库时隐藏，不做点回自己的死按钮。关闭所有
+            // 更新提示后顶栏不报可更新，只在应用库内显示。
+            if (!settings.hideUpdateHints &&
+                effectiveTab != 2 &&
+                settings.showLibraryTab &&
+                updateCount > 0)
+              AppTonalButton(
+                size: TonalButtonSize.bar,
+                glyph: AppGlyphs.update,
+                label: tr('$updateCount 个可更新', '$updateCount can be updated'),
+                onPressed: () => onTabChanged(2),
+              ),
+          ],
         ),
       ),
       body: IndexedStack(
@@ -384,7 +544,12 @@ class _HomeState extends State<_Home> {
       foot: hideFoot ? null : _foot(context, updateCount, effectiveTab),
       footInset: hideFoot ? 0 : NavigationDock.insetOf(context),
     );
-    if (!hideFoot) return scaffold;
+    if (!hideFoot) {
+      return NotificationListener<ScrollNotification>(
+        onNotification: _onScroll,
+        child: scaffold,
+      );
+    }
     // 独立搜索场景：系统返回退出搜索、恢复标签栏回原页，不退出应用。
     // 键盘弹起时系统先收键盘（不触发 pop），此拦截不破坏该行为。
     return PopScope(
@@ -412,19 +577,30 @@ class _HomeState extends State<_Home> {
       4,
       if (settings.showAboutTab) 5,
     ];
-    final destinations = <NavigationDockDestination>[
-      const NavigationDockDestination(glyph: AppGlyphs.compass, label: '发现'),
+    final rawDestinations = <(Glyph, String)>[
+      (AppGlyphs.compass, tr('发现', 'Discover')),
       if (settings.showSearchTab && !separate)
-        const NavigationDockDestination(glyph: Glyphs.search, label: '搜索'),
-      if (settings.showLibraryTab)
-        NavigationDockDestination(glyph: AppGlyphs.phone, label: '应用库'),
-      if (settings.showFavoritesTab)
-        const NavigationDockDestination(glyph: AppGlyphs.star, label: '收藏'),
-      if (state.isLoggedIn)
-        const NavigationDockDestination(glyph: AppGlyphs.person, label: '我的'),
-      const NavigationDockDestination(glyph: AppGlyphs.settings, label: '设置'),
-      if (settings.showAboutTab)
-        const NavigationDockDestination(glyph: AppGlyphs.info, label: '关于'),
+        (Glyphs.search, tr('搜索', 'Search')),
+      if (settings.showLibraryTab) (AppGlyphs.phone, tr('记录', 'Records')),
+      if (settings.showFavoritesTab) (AppGlyphs.star, state.favoriteLabel),
+      if (state.isLoggedIn) (AppGlyphs.person, tr('我的', 'Me')),
+      (AppGlyphs.settings, tr('设置', 'Settings')),
+      if (settings.showAboutTab) (AppGlyphs.info, tr('关于', 'About')),
+    ];
+    final selectedForLabel = tabs.indexOf(effectiveTab);
+    // 仅选中/仅图标（默认都关）：文字按开关隐藏，读屏名始终保留真名。
+    final destinations = <NavigationDockDestination>[
+      for (final (index, raw) in rawDestinations.indexed)
+        NavigationDockDestination(
+          glyph: raw.$1,
+          label: tabBarDisplayLabel(
+            label: raw.$2,
+            selected: index == selectedForLabel,
+            iconOnly: settings.tabBarIconOnly,
+            selectedLabelOnly: settings.tabBarSelectedLabelOnly,
+          ),
+          semanticLabel: raw.$2,
+        ),
     ];
     final selected = tabs.indexOf(effectiveTab);
     // 标签取消/显示时 Dock 宽度平滑增减（AnimatedSize），库内镜头
@@ -436,111 +612,241 @@ class _HomeState extends State<_Home> {
       selectedIndex: selected < 0 ? 0 : selected,
       onSelected: (index) => onTabChanged(tabs[index]),
     );
-    // 应用库更新角标：图标右上角数字徽标（3.2，去掉「·N」文字后缀）。
+    // 应用库更新角标（数字徽标）+ GitApps 自身新版红点（关于标签，
+    // 关于被取消显示时落到设置标签，进设置里的关于入口也能看到）。
     // 位置按库内 Dock 布局常量推算（边距 21、单项上限 86、五项起
     // 最宽 440），标签增减时 AnimatedPositioned 平滑跟随。
     final libraryIndex = tabs.indexOf(2);
+    final selfDotIndex = settings.hideUpdateHints || !state.hasSelfUpdate
+        ? -1
+        : (tabs.contains(5) ? tabs.indexOf(5) : tabs.indexOf(4));
+    final showLibraryBadge =
+        !settings.hideUpdateHints && updateCount > 0 && libraryIndex >= 0;
     final dock = AnimatedSize(
       duration: context.motionDuration(const Duration(milliseconds: 320)),
       curve: Curves.easeOutCubic,
       alignment: Alignment.bottomCenter,
-      child: updateCount <= 0 || libraryIndex < 0
+      child: !showLibraryBadge && selfDotIndex < 0
           ? navDock
           : LayoutBuilder(
               builder: (context, constraints) {
                 final count = destinations.length;
                 final maxBar = count >= 5 ? 398.0 : count * 86.0 + 16;
                 final barWidth = (constraints.maxWidth - 42).clamp(0.0, maxBar);
-                final centerX =
+                double centerX(int index) =>
                     (constraints.maxWidth - barWidth) / 2 +
-                    barWidth * (libraryIndex + 0.5) / count;
+                    barWidth * (index + 0.5) / count;
                 return Stack(
                   clipBehavior: Clip.none,
                   children: [
                     navDock,
-                    AnimatedPositioned(
-                      duration: context.motionDuration(
-                        const Duration(milliseconds: 320),
-                      ),
-                      curve: Curves.easeOutCubic,
-                      left: centerX + 7,
-                      top: 9,
-                      child: IgnorePointer(
-                        child: Container(
-                          constraints: const BoxConstraints(minWidth: 19),
-                          height: 19,
-                          padding: const EdgeInsets.symmetric(horizontal: 5),
-                          decoration: BoxDecoration(
-                            color: context.colorScheme.error,
-                            borderRadius: BorderRadius.circular(999),
-                            border: Border.all(
-                              color: context.colorScheme.surface,
-                              width: 1.5,
+                    if (showLibraryBadge)
+                      AnimatedPositioned(
+                        duration: context.motionDuration(
+                          const Duration(milliseconds: 320),
+                        ),
+                        curve: Curves.easeOutCubic,
+                        left: centerX(libraryIndex) + 7,
+                        top: 9,
+                        child: IgnorePointer(
+                          child: Container(
+                            constraints: const BoxConstraints(minWidth: 19),
+                            height: 19,
+                            padding: const EdgeInsets.symmetric(horizontal: 5),
+                            decoration: BoxDecoration(
+                              color: context.colorScheme.error,
+                              borderRadius: BorderRadius.circular(999),
+                              border: Border.all(
+                                color: context.colorScheme.surface,
+                                width: 1.5,
+                              ),
                             ),
-                          ),
-                          child: Center(
-                            child: Text(
-                              updateCount > 99 ? '99+' : '$updateCount',
-                              style: const TextStyle(
-                                color: Color(0xFFFFFFFF),
-                                fontSize: 11,
-                                height: 1,
-                                fontWeight: FontWeight.w700,
+                            child: Center(
+                              child: Text(
+                                updateCount > 99 ? '99+' : '$updateCount',
+                                style: const TextStyle(
+                                  color: Color(0xFFFFFFFF),
+                                  fontSize: 11,
+                                  height: 1,
+                                  fontWeight: FontWeight.w700,
+                                ),
                               ),
                             ),
                           ),
                         ),
                       ),
-                    ),
+                    if (selfDotIndex >= 0)
+                      AnimatedPositioned(
+                        duration: context.motionDuration(
+                          const Duration(milliseconds: 320),
+                        ),
+                        curve: Curves.easeOutCubic,
+                        left: centerX(selfDotIndex) + 9,
+                        top: 11,
+                        child: IgnorePointer(
+                          child: Container(
+                            width: 10,
+                            height: 10,
+                            decoration: BoxDecoration(
+                              shape: BoxShape.circle,
+                              color: context.colorScheme.error,
+                              border: Border.all(
+                                color: context.colorScheme.surface,
+                                width: 1.5,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
                   ],
                 );
               },
             ),
     );
-    if (!separate) return dock;
+    // 翻译开关在顶栏右侧，不放标签栏旁边；这里只有原有的
+    // 独立搜索圆形按钮，左右位置由设置决定（默认右侧）。
     final scheme = context.colorScheme;
     final height = NavigationDock.heightOf(context);
     final bottom = MediaQuery.paddingOf(context).bottom;
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.end,
-      children: [
-        Expanded(child: dock),
-        Padding(
-          padding: EdgeInsets.only(
-            right: 21,
-            bottom: bottom > 21 ? bottom : 21,
-          ),
-          child: Semantics(
-            button: true,
-            label: '搜索',
-            onTap: () => onTabChanged(1),
-            child: GestureDetector(
-              onTap: () => onTabChanged(1),
-              child: Container(
+    Widget sideButton({
+      required Glyph glyph,
+      required String label,
+      required bool active,
+      required VoidCallback onTap,
+    }) {
+      return Padding(
+        padding: EdgeInsets.only(bottom: bottom > 21 ? bottom : 21),
+        child: Semantics(
+          button: true,
+          label: label,
+          onTap: onTap,
+          child: GestureDetector(
+            onTap: onTap,
+            // 独立搜索按钮本体是液态玻璃圆（与标签栏同材质），
+            // 不是实色圆底；选中态图标主色 + 玻璃高光。
+            child: LiquidGlass(
+              style: LiquidGlassStyle.regular(scheme),
+              pressed: active,
+              shadows: [
+                BoxShadow(
+                  color: scheme.shadow.withValues(alpha: 0.18),
+                  blurRadius: 16,
+                  offset: const Offset(0, 4),
+                ),
+              ],
+              child: SizedBox(
                 width: height,
                 height: height,
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  color: tab == 1
-                      ? scheme.primary
-                      : scheme.surfaceContainerHigh,
-                  boxShadow: [
-                    BoxShadow(
-                      color: scheme.shadow.withValues(alpha: 0.18),
-                      blurRadius: 16,
-                      offset: const Offset(0, 4),
-                    ),
-                  ],
-                ),
                 child: GlyphIcon(
-                  Glyphs.search,
+                  glyph,
                   size: 24,
-                  color: tab == 1 ? scheme.onPrimary : scheme.onSurface,
+                  color: active ? scheme.primary : scheme.onSurface,
                 ),
               ),
             ),
           ),
         ),
+      );
+    }
+
+    Widget bar;
+    if (!separate) {
+      bar = dock;
+    } else {
+      final searchButton = sideButton(
+        glyph: Glyphs.search,
+        label: tr('搜索', 'Search'),
+        active: tab == 1,
+        onTap: () => onTabChanged(1),
+      );
+      final onLeft = settings.separateSearchSide == 'left';
+      bar = Row(
+        crossAxisAlignment: CrossAxisAlignment.end,
+        children: [
+          if (onLeft) ...[
+            Padding(
+              padding: const EdgeInsets.only(left: 21),
+              child: searchButton,
+            ),
+            Expanded(child: dock),
+          ] else ...[
+            Expanded(child: dock),
+            Padding(
+              padding: const EdgeInsets.only(right: 21),
+              child: searchButton,
+            ),
+          ],
+        ],
+      );
+    }
+    // 紧凑（默认关）整体缩小；滚动收起（默认关）向下滑出，
+    // 收起后底部留小把手，点按立即展开，不靠猜手势唤回。
+    final collapsed = settings.tabBarAutoCollapse && _tabBarCollapsed;
+    final duration = context.motionDuration(const Duration(milliseconds: 280));
+    return Stack(
+      alignment: Alignment.bottomCenter,
+      clipBehavior: Clip.none,
+      children: [
+        IgnorePointer(
+          ignoring: collapsed,
+          child: AnimatedSlide(
+            offset: collapsed ? const Offset(0, 1.45) : Offset.zero,
+            duration: duration,
+            curve: Curves.easeOutCubic,
+            child: AnimatedOpacity(
+              opacity: collapsed ? 0 : 1,
+              duration: duration,
+              child: AnimatedScale(
+                scale: settings.tabBarCompact ? 0.88 : 1,
+                alignment: Alignment.bottomCenter,
+                duration: duration,
+                curve: Curves.easeOutCubic,
+                child: bar,
+              ),
+            ),
+          ),
+        ),
+        if (collapsed)
+          Padding(
+            padding: EdgeInsets.only(
+              bottom: MediaQuery.paddingOf(context).bottom + 6,
+            ),
+            child: Semantics(
+              button: true,
+              label: tr('展开标签栏', 'Expand tab bar'),
+              onTap: () => setState(() {
+                _tabBarCollapsed = false;
+                _scrollAccum = 0;
+              }),
+              child: GestureDetector(
+                onTap: () {
+                  tapHaptic();
+                  setState(() {
+                    _tabBarCollapsed = false;
+                    _scrollAccum = 0;
+                  });
+                },
+                child: Container(
+                  width: 58,
+                  height: 24,
+                  decoration: BoxDecoration(
+                    color: scheme.surfaceContainerHighest.withValues(
+                      alpha: 0.92,
+                    ),
+                    borderRadius: BorderRadius.circular(999),
+                    border: Border.all(
+                      color: scheme.outlineVariant.withValues(alpha: 0.6),
+                    ),
+                  ),
+                  child: GlyphIcon(
+                    AppGlyphs.arrowUp,
+                    size: 15,
+                    color: scheme.onSurfaceVariant,
+                  ),
+                ),
+              ),
+            ),
+          ),
       ],
     );
   }

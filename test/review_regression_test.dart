@@ -13,10 +13,10 @@ void main() {
   group('safeDownloadFileName 防穿越', () {
     test('路径段被剥掉，不产生分隔符', () {
       for (final raw in [
-        '../../etc/passwd.apk',
-        r'..\..\evil.apk',
-        '/data/data/com.x/files/a.apk',
-        'a/b/c.apk',
+        '../../etc/passwd.ipa',
+        r'..\..\evil.ipa',
+        '/data/data/com.x/files/a.ipa',
+        'a/b/c.ipa',
       ]) {
         final name = safeDownloadFileName(raw);
         expect(name.contains('/'), isFalse, reason: raw);
@@ -25,8 +25,8 @@ void main() {
       }
     });
     test('正常名保留，保留后缀不冒充', () {
-      expect(safeDownloadFileName('app-v1.2_arm64.apk'), 'app-v1.2_arm64.apk');
-      expect(safeDownloadFileName('x.apk.part'), isNot(endsWith('.part')));
+      expect(safeDownloadFileName('app-v1.2_arm64.ipa'), 'app-v1.2_arm64.ipa');
+      expect(safeDownloadFileName('x.ipa.part'), isNot(endsWith('.part')));
       expect(safeDownloadFileName(''), isNotEmpty);
     });
   });
@@ -69,20 +69,20 @@ void main() {
     ReleaseAsset asset(String name, {int size = 100}) =>
         ReleaseAsset(name: name, size: size, url: 'https://x/$name');
     test('x86-only 不误归 x86_64，arm64 目标不选它', () {
-      expect(isX86OnlyAsset('app-x86.apk'), isTrue);
-      expect(assetArchs('app-x86.apk'), isNot(contains(TargetArch.x86_64)));
+      expect(isX86OnlyAsset('app-x86.ipa'), isTrue);
+      expect(assetArchs('app-x86.ipa'), isNot(contains(TargetArch.x86_64)));
       final result = pickAsset([
-        asset('app-x86.apk'),
-        asset('app-arm64-v8a.apk'),
+        asset('app-x86.ipa'),
+        asset('app-arm64-v8a.ipa'),
       ], TargetArch.arm64);
-      expect(result.asset?.name, 'app-arm64-v8a.apk');
+      expect(result.asset?.name, 'app-arm64-v8a.ipa');
     });
     test('最小体积不挑 lite 变体', () {
       final result = pickAsset([
-        asset('app-arm64-lite.apk', size: 10),
-        asset('app-arm64-v8a.apk', size: 100),
+        asset('app-arm64-lite.ipa', size: 10),
+        asset('app-arm64-v8a.ipa', size: 100),
       ], TargetArch.arm64);
-      expect(result.asset?.name, 'app-arm64-v8a.apk');
+      expect(result.asset?.name, 'app-arm64-v8a.ipa');
     });
   });
 
@@ -134,6 +134,20 @@ void main() {
       expect(
         h.hexDigest(),
         'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad',
+      );
+    });
+    test('百万 a 分块喂入向量（防整表移位 O(n²) 卡死回归）', () {
+      final h = Sha256();
+      // 以非 64 倍数的块大小喂入，覆盖残留拼接路径。
+      var remaining = 1000000;
+      while (remaining > 0) {
+        final n = remaining > 65537 ? 65537 : remaining;
+        h.add(List<int>.filled(n, 0x61));
+        remaining -= n;
+      }
+      expect(
+        h.hexDigest(),
+        'cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0',
       );
     });
   });

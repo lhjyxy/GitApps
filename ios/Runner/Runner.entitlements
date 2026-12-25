@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- GitApps iOS · 作者 lhjyxy99。注：侧载重签可能剥离 App Groups，
+     原生代码对 group 容器不可用时必须回退沙盒，绝不假装共享成功。 -->
+<plist version="1.0">
+<dict>
+	<key>com.apple.security.application-groups</key>
+	<array>
+		<string>group.com.lhjyxy99.gitapps</string>
+	</array>
+	<key>keychain-access-groups</key>
+	<array>
+		<string>$(AppIdentifierPrefix)com.lhjyxy99.gitapps</string>
+	</array>
+</dict>
+</plist>

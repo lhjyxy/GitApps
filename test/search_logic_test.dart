@@ -10,6 +10,7 @@ Repo _repo(
   int stars = 0,
   String language = '',
   bool installer = false,
+  bool installerUnknown = false,
   int downloads = 0,
   String latestDate = '',
 }) => Repo(
@@ -20,7 +21,8 @@ Repo _repo(
   topics: topics,
   stars: stars,
   language: language,
-  hasAndroidInstaller: installer,
+  hasIosInstaller: installer,
+  installerUnknown: installerUnknown,
   downloadCount: downloads,
   latestDate: latestDate,
 );
@@ -59,10 +61,7 @@ void main() {
       _repo('b/termux-tools'),
     ];
     final out = applySearchView('termux', items, strict: true);
-    expect(out.map((r) => r.fullName), [
-      'termux/termux-app',
-      'b/termux-tools',
-    ]);
+    expect(out.map((r) => r.fullName), ['termux/termux-app', 'b/termux-tools']);
   });
 
   test('排序与筛选真实生效', () {
@@ -86,11 +85,80 @@ void main() {
         'x',
         items,
         language: 'kotlin',
-        onlyAndroidInstaller: true,
+        onlyIosInstaller: true,
         sort: SearchSort.downloads,
       ).map((r) => r.fullName),
       ['c/three', 'a/one'],
     );
+  });
+
+  test('有安卓安装包筛选真生效：未知条目不冒充有安装包', () {
+    final items = [
+      _repo('a/has', installer: true),
+      _repo('b/unknown', installerUnknown: true),
+      _repo('c/none'),
+    ];
+    expect(
+      applySearchView(
+        'x',
+        items,
+        onlyIosInstaller: true,
+      ).map((r) => r.fullName),
+      ['a/has'],
+    );
+  });
+  test('星标下限与最近更新筛选真生效', () {
+    final items = [
+      _repo('a/new-hot', stars: 5000, latestDate: '2026-12-20T00:00:00Z'),
+      _repo('b/new-cold', stars: 10, latestDate: '2026-12-20T00:00:00Z'),
+      _repo('c/old-hot', stars: 5000, latestDate: '2025-01-01T00:00:00Z'),
+      _repo('d/no-date', stars: 5000),
+    ];
+    final now = DateTime.utc(2026, 12, 24);
+    expect(
+      applySearchView('x', items, minStars: 1000).map((r) => r.fullName),
+      containsAll(['a/new-hot', 'c/old-hot', 'd/no-date']),
+    );
+    expect(
+      applySearchView(
+        'x',
+        items,
+        minStars: 1000,
+        updatedWithinDays: 30,
+        now: now,
+      ).map((r) => r.fullName),
+      ['a/new-hot'],
+    );
+  });
+  test('搜索场景：标签精确召回与相关应用排序', () {
+    expect(topicSceneQueries('Magisk Module'), [
+      'topic:magisk-module',
+      'magisk-module',
+    ]);
+    final seed = _repo(
+      'a/seed',
+      desc: 'android downloader',
+      topics: ['downloader', 'android'],
+      language: 'Kotlin',
+    );
+    expect(relatedSceneQueries(seed).first, 'topic:downloader');
+    final ranked = relatedRank(seed, [
+      seed,
+      _repo('b/unrelated', desc: 'photo editor'),
+      _repo(
+        'c/similar',
+        desc: 'android downloader tool',
+        topics: ['downloader'],
+        language: 'Kotlin',
+        installer: true,
+      ),
+    ]);
+    expect(ranked.map((r) => r.fullName), ['c/similar', 'b/unrelated']);
+    final topics = topicRank('magisk', [
+      _repo('a/plain', desc: 'magisk helper'),
+      _repo('b/tagged', topics: ['magisk']),
+    ]);
+    expect(topics.first.fullName, 'b/tagged');
   });
 }
 // 搜索优化追加（白名单/模糊/严格关模糊）见 search_optimize_test.dart

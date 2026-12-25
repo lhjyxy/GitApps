@@ -64,12 +64,17 @@ class _BannerMessage {
     required this.text,
     required this.level,
     required this.onTap,
+    this.actionLabel,
   });
 
   final int id;
   final String text;
   final BannerLevel level;
   final VoidCallback? onTap;
+
+  /// Optional action button label shown at the banner's trailing edge
+  /// (e.g. 更新); tapping it (or the banner) runs [onTap].
+  final String? actionLabel;
 
   Duration get duration {
     final duration = level.duration;
@@ -138,6 +143,7 @@ class BannerHostState extends State<BannerHost> {
     String text, {
     BannerLevel level = BannerLevel.info,
     VoidCallback? onTap,
+    String? actionLabel,
   }) {
     if (text.isEmpty) {
       return;
@@ -147,6 +153,7 @@ class BannerHostState extends State<BannerHost> {
       text: text,
       level: level,
       onTap: onTap,
+      actionLabel: actionLabel,
     );
     if (_merge(message)) {
       return;
@@ -168,6 +175,7 @@ class BannerHostState extends State<BannerHost> {
         text: message.text,
         level: message.level,
         onTap: message.onTap,
+        actionLabel: message.actionLabel,
       );
       _entriesNotifier.value = List<_BannerEntry>.from(entries)
         ..[index] = _BannerEntry(message: merged, visible: true);
@@ -651,18 +659,38 @@ class _BannerContent extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final scheme = context.colorScheme;
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
-      child: Align(
-        alignment: AlignmentDirectional.centerStart,
-        child: Text(
-          message.text,
-          maxLines: 3,
-          style: AppTextStyle.subheadline
-              .of(context, emphasized: true)
-              .copyWith(color: message.level.contentOf(context.colorScheme)),
-          overflow: TextOverflow.ellipsis,
-        ),
+      child: Row(
+        children: [
+          Expanded(
+            child: Text(
+              message.text,
+              maxLines: 3,
+              style: AppTextStyle.subheadline
+                  .of(context, emphasized: true)
+                  .copyWith(color: message.level.contentOf(scheme)),
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
+          if (message.actionLabel != null && message.onTap != null) ...[
+            const SizedBox(width: 12),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+              decoration: BoxDecoration(
+                color: scheme.primary,
+                borderRadius: BorderRadius.circular(999),
+              ),
+              child: Text(
+                message.actionLabel!,
+                style: AppTextStyle.subheadline
+                    .of(context, emphasized: true)
+                    .copyWith(color: scheme.onPrimary),
+              ),
+            ),
+          ],
+        ],
       ),
     );
   }

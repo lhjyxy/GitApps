@@ -48,4 +48,28 @@ void main() {
     final out = applySearchView('termx', items, strict: true);
     expect(out, isEmpty);
   });
+  test('中文文件管理器扩展到 file manager', () {
+    expect(queryExpansionTerms('文件管理器'), contains('file manager'));
+    expect(queryExpansionTerms('资源管理器'), contains('file manager'));
+    expect(queryExpansionTerms('音乐播放器'), contains('music player'));
+  });
+
+  test('中文搜英文仓库相关度排序与严格模式保留', () {
+    final items = [
+      _r('a/unrelated'),
+      const Repo(
+        name: 'AmazeFileManager',
+        fullName: 'TeamAmaze/AmazeFileManager',
+        ownerLogin: 'TeamAmaze',
+        description: 'Material design file manager for Android',
+        topics: ['file-manager', 'android'],
+      ),
+    ];
+    expect(
+      fuzzyRank('文件管理器', items).first.fullName,
+      'TeamAmaze/AmazeFileManager',
+    );
+    final strict = applySearchView('文件管理器', items, strict: true);
+    expect(strict.map((r) => r.fullName), ['TeamAmaze/AmazeFileManager']);
+  });
 }

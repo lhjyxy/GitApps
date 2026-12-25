@@ -1,10 +1,10 @@
 name: gitapps
-description: "GitApps（Flutter + prism_ui UI2 真重写，功能对照 komi-store）"
+description: "GitApps iOS 开发者预览版1（测试版，非正式版）"
 publish_to: 'none'
 
-# 开发者预览版3·UI2（versionName 在 android/app/build.gradle.kts 里定版，
-# 这里的 build number 即 versionCode）
-version: 1.0.0+17
+# iOS 开发者预览版1：CFBundleShortVersionString 1.5.1，build 1。
+# 用户可见处写明测试版；不升正式版。
+version: 1.5.1+77
 
 environment:
   sdk: ^3.14.4
@@ -15,7 +15,7 @@ dependencies:
     sdk: flutter
   flutter_localizations:
     sdk: flutter
-  # UI2 界面库 prism_ui v0.2.0（GPL-3.0），源码自包含在 third_party/
+  # 界面库 prism_ui v0.2.0（GPL-3.0），源码自包含在 third_party/
   prism_ui:
     path: third_party/prism_ui
 

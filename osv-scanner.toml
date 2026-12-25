@@ -1,0 +1,5 @@
+# OSV 忽略必须带到期与理由，过期自动重新报。当前无忽略项。
+# [[IgnoredVulns]]
+# id = "GHSA-xxxx-xxxx-xxxx"
+# ignoreUntil = 2027-01-31
+# reason = "传递依赖且代码路径不可达；下个正式版前复核。lhj 已知悉。"

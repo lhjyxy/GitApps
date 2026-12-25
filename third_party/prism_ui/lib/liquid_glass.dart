@@ -725,6 +725,30 @@ class LiquidGlassGlow {
   int get hashCode => Object.hash(center, reach, strength, wash);
 }
 
+/// Global liquid glass (GitApps fork): when enabled, every pressable
+/// surface, card, row, chip and filled input in the library stands on a
+/// [LiquidGlass] pane instead of a solid fill. Exaggerated by design;
+/// only injected by the app's global-glass tier.
+class GlobalLiquidGlassScope extends InheritedWidget {
+  const GlobalLiquidGlassScope({
+    super.key,
+    this.enabled = true,
+    required super.child,
+  });
+
+  final bool enabled;
+
+  static bool of(BuildContext context) =>
+      context
+          .dependOnInheritedWidgetOfExactType<GlobalLiquidGlassScope>()
+          ?.enabled ??
+      false;
+
+  @override
+  bool updateShouldNotify(GlobalLiquidGlassScope oldWidget) =>
+      enabled != oldWidget.enabled;
+}
+
 /// A pane of glass behind [child], after iOS's Liquid Glass, a pill unless
 /// [borderRadius] rounds it. It casts [shadows] only outside itself, as one
 /// under it would show through. Without Impeller's shader filters it frosts

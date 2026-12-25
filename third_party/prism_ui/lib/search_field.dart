@@ -4,6 +4,7 @@ import 'package:prism_ui/button.dart';
 import 'package:prism_ui/common_button.dart';
 import 'package:prism_ui/focus.dart';
 import 'package:prism_ui/icons/icons.dart';
+import 'package:prism_ui/liquid_glass.dart';
 import 'package:prism_ui/l10n.dart';
 import 'package:prism_ui/shape.dart';
 import 'package:prism_ui/surface.dart';
@@ -105,7 +106,9 @@ class _SearchFieldState extends State<SearchField> {
             constraints: BoxConstraints.tightFor(
               height: widget.height ?? TonalButtonSize.bar.button,
             ),
-            filled: widget.fill != null,
+            // Global liquid glass: the search pill stands on glass even
+            // with no explicit fill.
+            filled: widget.fill != null || GlobalLiquidGlassScope.of(context),
             fillColor: widget.fill,
             hintText: widget.hintText ?? localizations.search,
             border: pill.copyWith(borderSide: BorderSide.none),
