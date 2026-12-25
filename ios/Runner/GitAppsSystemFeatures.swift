@@ -103,14 +103,15 @@ final class GitAppsSystemFeatures: NSObject {
 
     private func scanCode(result: @escaping FlutterResult) {
         #if canImport(VisionKit)
-        guard #available(iOS 16.0, *),
-              DataScannerViewController.isSupported,
-              DataScannerViewController.isAvailable else {
-            result(["ok": false, "code": "unsupported_os",
-                    "error": "扫码需要 iOS 16+ 且设备支持"])
-            return
-        }
+        // isSupported/isAvailable 为 MainActor 隔离，必须主线程检查。
         DispatchQueue.main.async { [weak self] in
+            guard #available(iOS 16.0, *),
+                  DataScannerViewController.isSupported,
+                  DataScannerViewController.isAvailable else {
+                result(["ok": false, "code": "unsupported_os",
+                        "error": "扫码需要 iOS 16+ 且设备支持"])
+                return
+            }
             guard let self, let vc = GitAppsPlatformChannel.shared.topViewController() else {
                 result(["ok": false, "code": "no_presenter", "error": "无可用界面"])
                 return

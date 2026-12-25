@@ -16,8 +16,10 @@ struct GitAppsSearchIntent: AppIntent {
     var query: String?
 
     func perform() async throws -> some IntentResult {
+        var allowed = CharacterSet.alphanumerics
+        allowed.insert(charactersIn: "-._~")
         let q = (query ?? "").addingPercentEncoding(
-            withAllowedCharacters: .urlQueryAllowed) ?? ""
+            withAllowedCharacters: allowed) ?? ""
         await MainActor.run {
             GitAppsPlatformChannel.shared.handleIncoming(
                 urlString: "gitapps://search?q=\(q)", isInitial: false)

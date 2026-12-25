@@ -110,7 +110,10 @@ final class GitAppsPlatformChannel: NSObject {
             // iOS 无系统浏览器选择器：打开默认浏览器，如实返回系统结果。
             openExternal(args["url"] as? String ?? "", result: result)
         case "canOpenScheme":
-            result(canOpen(args["scheme"] as? String ?? ""))
+            let scheme = args["scheme"] as? String ?? ""
+            DispatchQueue.main.async { [weak self] in
+                result(self?.canOpen(scheme) ?? false)
+            }
         case "shareText":
             share(items: [args["text"] as? String ?? ""], result: result)
         case "shareFile":
@@ -162,7 +165,9 @@ final class GitAppsPlatformChannel: NSObject {
         case "setAlternateIcon":
             setAlternateIcon(name: args["name"] as? String, result: result)
         case "alternateIconName":
-            result(UIApplication.shared.alternateIconName)
+            DispatchQueue.main.async {
+                result(UIApplication.shared.alternateIconName)
+            }
         case "indexSpotlight":
             indexSpotlight(items: args["items"] as? [[String: Any]] ?? [], result: result)
         case "deleteSpotlight":
@@ -470,8 +475,10 @@ final class GitAppsPlatformChannel: NSObject {
     }
 
     private func setAlternateIcon(name: String?, result: @escaping FlutterResult) {
-        guard UIApplication.shared.supportsAlternateIcons else { result(false); return }
         DispatchQueue.main.async {
+            guard UIApplication.shared.supportsAlternateIcons else {
+                result(false); return
+            }
             UIApplication.shared.setAlternateIconName(name) { error in
                 result(error == nil)
             }
@@ -662,14 +669,12 @@ final class GitAppsPlatformChannel: NSObject {
             "lowPowerMode": ProcessInfo.processInfo.isLowPowerModeEnabled,
             "thermalState": thermal,
             "batteryLevel": UIDevice.current.batteryLevel,
-            "isLuminanceReduced": Self.isLuminanceReduced,
+            "screenBrightness": Double(UIScreen.main.brightness),
         ]
     }
 
-    private static var isLuminanceReduced: Bool {
-        if #available(iOS 16.0, *) { return UIScreen.main.isLuminanceReduced }
-        return false
-    }
+    // 注：常亮显示调暗状态 UIKit 无公开 API（isLuminanceReduced 仅
+    // SwiftUI 环境值），不编造；以真实亮度+热状态+低电量供 Dart 降级。
 
     private func startObservers() {
         let center = NotificationCenter.default
@@ -682,9 +687,7 @@ final class GitAppsPlatformChannel: NSObject {
             ProcessInfo.thermalStateDidChangeNotification,
         ]
         var allNames = names
-        if #available(iOS 16.0, *) {
-            allNames.append(UIScreen.luminanceDidChangeNotification)
-        }
+        allNames.append(UIScreen.brightnessDidChangeNotification)
         for name in allNames {
             center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                 guard let self else { return }

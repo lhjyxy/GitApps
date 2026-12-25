@@ -39,7 +39,7 @@ final class GitAppsWebView: NSObject, FlutterPlatformView, WKNavigationDelegate,
     private var textZoom = 100
 
     private static let downloadExtensions: Set<String> = [
-        "ipa", "tipa", "apk", "zip", "dmg", "pkg", "deb", "tar", "gz", "xz", "7z",
+        "ipa", "tipa", "zip", "tar", "gz", "xz", "7z",
     ]
 
     init(frame: CGRect, viewId: Int64, url: String, messenger: FlutterBinaryMessenger) {

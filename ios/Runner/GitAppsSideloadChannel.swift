@@ -117,8 +117,10 @@ final class GitAppsSideloadChannel: NSObject, FlutterStreamHandler {
                 let scheme = args["scheme"] as? String ?? ""
                 let url = URL(string: scheme.contains("://") ? scheme : "\(scheme)://")
                 // 弱检测：只证明有处理器，Dart 文案不得写「已安装」。
-                result(["ok": true, "canOpen": url.map {
-                    UIApplication.shared.canOpenURL($0) } ?? false])
+                DispatchQueue.main.async {
+                    result(["ok": true, "canOpen": url.map {
+                        UIApplication.shared.canOpenURL($0) } ?? false])
+                }
             default:
                 result(FlutterMethodNotImplemented)
             }
@@ -270,8 +272,12 @@ final class GitAppsSideloadChannel: NSObject, FlutterStreamHandler {
     }
 
     private func jumpURL(scheme: String, ipaURL: String) -> String {
+        // urlQueryAllowed 不编码 & = ? #，嵌套直链带参数会被截断；
+        // 整体编码只留非保留字符。
+        var allowed = CharacterSet.alphanumerics
+        allowed.insert(charactersIn: "-._~")
         let encoded = ipaURL.addingPercentEncoding(
-            withAllowedCharacters: .urlQueryAllowed) ?? ipaURL
+            withAllowedCharacters: allowed) ?? ipaURL
         return "\(scheme)?url=\(encoded)"
     }
 
