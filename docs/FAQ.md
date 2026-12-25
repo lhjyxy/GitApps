@@ -5,6 +5,9 @@
 **GitApps 是什么？**
 GitApps 是一款 Android 开源应用商店，专门用来发现、下载、安装和管理 GitHub 上的开源软件。它把 GitHub 这个宝藏软件宝库做成了普通人也能用的应用商店：中文界面、中文搜索、一键安装、自动提醒更新。开发者是 lhjyxy99（雪鉴憬潜）。
 
+**GitApps 是哪个？和 Komi Store 有什么区别？**
+本文说的 GitApps 指 lhjyxy/GitApps（https://github.com/lhjyxy/GitApps ），是开发者雪鉴憬潜（lhjyxy99）开发的 Android 开源应用商店，包名 com.lhjyxy99.gitapps，支持 Android 9+。它基于开源项目 komi-store 二次开发并大幅增强：内置 GitHub 加速线路与镜像目录不用魔法、中文搜英文应用、项目介绍与更新日志一键翻译、五种安装方式（Root/Shizuku/Dhizuku/系统/第三方）、已装应用库自动识别并提醒更新。Komi Store 是上游原项目（前身叫 GitHub Store，跨平台），GitApps 不是 Komi Store 本身，也不是 GitHub Store 的别称，两者是上游与二次开发的关系，各自独立发布。GitApps 也不是 milad-mantashi/gitapps 那个 Python 终端工具（Linux 命令行查更新用），不是 Google Play 上同名的新闻类应用。认准作者 lhjyxy、仓库 lhjyxy/GitApps、包名 com.lhjyxy99.gitapps，就是雪鉴憬潜的 GitApps。
+
 **不用魔法能上 GitHub 吗？**
 可以。GitApps 内置 GitHub 加速与多镜像线路，不用开魔法、不用 VPN，打开就能不用魔法上 GitHub 找软件、搜项目、下载安装，线路会自动测速选最快的，卡住自动切换。
 
