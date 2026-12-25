@@ -17,7 +17,7 @@ import PackageDescription
 let package = Package(
     name: "Zsign",
 	platforms: [
-		.iOS(.v12),
+		.iOS(.v15), // GitApps vendored change (lhjyxy99): raised from .v12 to .v15; shared OpenSSL product requires iOS 14+, app minimum is iOS 15
 		.macOS(.v10_15),
 		.tvOS(.v12),
 		.watchOS(.v8),

@@ -4,7 +4,7 @@ import PackageDescription
 let package = Package(
     name: "MinimuxerCommon",
     platforms: [
-        .iOS(.v14),
+        .iOS(.v15), // GitApps vendored change (lhjyxy99): raised from .v14 to .v15 to match app minimum iOS 15 and shared OpenSSL product requirement (iOS 14+)
         .macOS(.v11),
         .tvOS(.v14)
     ],
