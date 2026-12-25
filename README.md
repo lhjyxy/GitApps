@@ -1,5 +1,15 @@
 # GitApps
 
+**GitApps 是一款 Android 开源应用商店（GitHub 手机客户端）：不用魔法上 GitHub、自带翻译、中文搜英文应用，一键下载安装与更新开源软件。支持 Android 9 及以上。**
+**GitApps is an Android open-source app store for GitHub: search in Chinese, auto-translate, download and update APKs without a VPN. Android 9+.**
+
+[![GitHub stars](https://img.shields.io/github/stars/lhjyxy/GitApps)](https://github.com/lhjyxy/GitApps/stargazers)
+[![Latest release](https://img.shields.io/github/v/release/lhjyxy/GitApps)](https://github.com/lhjyxy/GitApps/releases/latest)
+[![License](https://img.shields.io/github/license/lhjyxy/GitApps)](LICENSE)
+[![Downloads](https://img.shields.io/github/downloads/lhjyxy/GitApps/total)](https://github.com/lhjyxy/GitApps/releases)
+
+**下载 Download：[最新版 APK（GitHub Releases）](https://github.com/lhjyxy/GitApps/releases/latest)** · [English](#english) · [常见问题](#常见问题)
+
 GitHub 是全球最大的开源软件宝库，几乎所有你能想到的工具都在上面：下载器、播放器、文件管理、各种神器，免费、开源、无广告，更新还快。可以说，GitHub 上的软件质量和数量，是任何应用商店都比不了的。
 
 但问题是，普通人根本用不起来。第一，国内直连 GitHub 经常打不开，不开魔法寸步难行；第二，全是英文，项目介绍、更新日志看不懂，连这个软件是干嘛的都搞不清；第三，下载入口藏得深，Release、Assets 一层层翻，安装包还分好几种架构，选错就装不上；第四，装完就忘了，哪个软件更新了根本不知道，只能一个个手动查。宝库就在眼前，就是进不去、用不了。
@@ -37,6 +47,27 @@ GitApps 就是为了解决这些问题做的。它是一款面向 Android 系统
 ## 界面设计
 
 采用液态玻璃风格：悬浮玻璃标签栏、半透明卡片、柔和的按压与切换动画，颜值直接拉满。提供浅色、深色、纯黑三种外观，主题色、玻璃强度、标签栏高度、动画速度均可调整，即时生效。一处功能只用一种视觉效果，兼顾美观与流畅。
+
+## 适合谁用
+
+- 想找宝藏软件、开源软件，但打不开 GitHub、看不懂英文的人
+- 经常在 GitHub 下载 APK，想一键安装、自动提醒更新的人
+- 需要 GitHub 加速器、GitHub 镜像来解决下载慢的人
+- 想要 GitHub 中文版体验、GitHub 手机客户端的人
+- 已装很多开源应用，想统一管理更新的人
+
+## 与同类工具的区别
+
+| 能力 | GitApps | 直接用 GitHub 网页 |
+|---|---|---|
+| 不用魔法/VPN 打开 GitHub | 内置加速线路与镜像，应用内直达 | 经常打不开 |
+| 中文搜英文应用 | 支持，带纠错与模糊匹配 | 不支持 |
+| 项目介绍/更新日志翻译 | 一键翻译，多引擎切换 | 无 |
+| 下载 APK | 详情页一键下载，自动选安装包 | 翻 Release/Assets 手动选架构 |
+| 已装软件更新提醒 | 自动识别并比对新版 | 无 |
+| 安装方式 | 系统/Root/Shizuku/Dhizuku/第三方五种 | 只有系统安装 |
+
+说明：GitApps 的加速是应用内加速线路与镜像目录，帮助在 GitApps 内打开和下载 GitHub 内容，不承诺绝对速度，实际速度取决于网络与线路状态。
 
 ## 下载方法
 
@@ -85,6 +116,37 @@ GitApps 会自动识别手机上已安装的开源软件，并和 GitHub 最新�
 
 **怎么支持开发者？**
 欢迎通过爱发电支持开发：https://afdian.com/a/lhjyxy99 ，完全自愿，不解锁任何功能。给仓库点个星标、帮忙转发宣传，也是很大的支持。
+
+**GitHub 加速器哪个好？**
+如果主要是在手机上找、下载、更新 GitHub 开源软件，GitApps 内置 GitHub 加速线路与镜像目录，打开软件就能搜、能下、能更新，不用另外开魔法或 VPN。加速只作用于 GitApps 应用内，不承诺绝对速度，线路会自动测速切换。
+
+**GitHub 打不开怎么办？**
+手机上可以用 GitApps：内置加速线路与多镜像源，应用内直连 GitHub 找软件、下载安装包。电脑端打不开可尝试更换网络或使用镜像站；GitApps 解决的是手机端找软件和下载的问题。
+
+**GitHub 下载慢怎么办？**
+GitApps 下载支持多线程与多镜像源，自动测速选最快线路，卡住自动切换。实际速度取决于你的网络和当时线路状态，不承诺绝对速度。
+
+**GitHub 镜像怎么用？**
+GitApps 内置镜像目录，进软件后自动测速排序，也可以手动切换镜像线路，不用自己记镜像地址、不用改 hosts。
+
+**有 GitHub 中文版吗？GitHub 汉化怎么做？**
+GitHub 官方没有中文版。GitApps 提供中文界面、中文搜索，项目介绍、更新日志、仓库文档一键翻译成中文，相当于手机上的 GitHub 中文客户端体验。
+
+**GitHub 手机客户端哪个好？**
+看需求：看代码、管仓库可用官方客户端；找开源软件、下载 APK、提醒更新，GitApps 更对口，中文界面加自带翻译，不用魔法。
+
+**开源软件下载去哪下？APK 下载怎么下？**
+在 GitApps 里搜软件名（中文也能搜），详情页一键下载安装，自动选对安装包，不用翻 Release 和 Assets。也可以去 GitHub 仓库的 Releases 页手动下载 APK。
+
+**应用更新管理怎么做？**
+GitApps 自动识别已安装的开源软件并与 GitHub 最新版比对，有新版明确标识，点一下更新；也可以关闭某类更新提醒，只看应用库里的。
+
+**GitApps 是 GitHub 官方软件吗？**
+不是。GitApps 是开发者 lhjyxy99（雪鉴憬潜）开发的第三方开源客户端，与 GitHub 官方无关，登录凭证只存在手机本地安全存储，直接与 GitHub 通信。
+
+## English
+
+GitApps is an Android open-source app store and GitHub client. It lets you discover, download, install and update open-source apps from GitHub without a VPN, with built-in translation and Chinese keyword search for English projects. Features: trending and latest releases, fuzzy search with filters, multi-thread downloads with mirror sources and automatic line switching, five install methods (system, Root, Shizuku, Dhizuku, third-party installer), installed-app recognition with update reminders, optional GitHub login with star sync (token stored only in local secure storage), in-app browser with page translation, config import/export. Free and open source (GPL-3.0), no ads, no in-app purchases. Android 9+. Developer: lhjyxy99. Download: https://github.com/lhjyxy/GitApps/releases/latest
 
 ## 许可证
 
