@@ -23,10 +23,15 @@
 //   内含 EMProxy.xcframework 二进制 target（em_proxy v0.9.3，AGPL-3.0），
 //   回环应答由 minimuxer .emproxy 分面封装，不单独引入 em_proxy。
 // - Zsign：github.com/claration/zsign 的 package 分支（Feather 子模块
-//   现地址），产品 Zsign，最低 iOS 12，MIT。锁 revision
-//   c4ba9da4283031c07efa03bce42c4b8602d22e73。含 unsafeFlags，
-//   只能 revision 锁定引入；传递依赖 OpenSSL 浮动版本靠
-//   Package.resolved 守住（CI 解析后回读）。
+//   现地址），产品 Zsign，最低 iOS 12，MIT，锁
+//   c4ba9da4283031c07efa03bce42c4b8602d22e73。原远程 revision 引入
+//   与 minimuxer→DeviceGateway→RemotePairingKit 冲突：zsign 依赖
+//   krzyzanowskim/OpenSSL、RemotePairingKit 自带 OpenSSL binary
+//   target（同一上游 OpenSSL.xcframework），两包同名 target 被
+//   SPM 拒绝（CI run 51750630798）。故 vendoring 到 Vendor/zsign
+//   （src/swift 未改，含 LICENSE），仅改其 Package.swift 改用
+//   RemotePairingKit 的 OpenSSL 产品，全图只剩一个 OpenSSL target。
+//   升级须整目录替换并复核此改动。
 // 许可后果：链接 AGPL-3.0 的 Minimuxer 后，GitApps iOS 版整体按
 // AGPL-3.0 开源并公开对应源码。
 import PackageDescription
@@ -41,8 +46,7 @@ let package = Package(
         .package(url: "https://github.com/SideStore/SideSign.git",
                  revision: "752d1ef602aa792a432ffa1e71646dc1ecf7363c"),
         .package(name: "minimuxer", path: "Vendor/minimuxer"),
-        .package(url: "https://github.com/claration/zsign.git",
-                 revision: "c4ba9da4283031c07efa03bce42c4b8602d22e73"),
+        .package(name: "zsign", path: "Vendor/zsign"),
     ],
     targets: [
         .target(

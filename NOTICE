@@ -35,7 +35,12 @@ iOS edition (developer preview 2):
   EMProxy.xcframework binary (em_proxy, AGPL-3.0). Used for pairing and
   on-device installation.
 - Zsign (https://github.com/claration/zsign, package branch), MIT,
-  locked at revision c4ba9da4283031c07efa03bce42c4b8602d22e73.
+  vendored at ios/GitAppsSideload/Vendor/zsign from
+  c4ba9da4283031c07efa03bce42c4b8602d22e73 with sources unmodified;
+  only its Package.swift was changed to consume RemotePairingKit's
+  OpenSSL product instead of krzyzanowskim/OpenSSL, because both
+  packages declare a binary target named "OpenSSL" (wrapping the same
+  upstream OpenSSL.xcframework) and SwiftPM rejects the duplicate.
   Used for certificate-based re-signing.
 - Because AGPL-3.0 components are linked, the iOS edition as a whole is
   distributed under AGPL-3.0 with corresponding source available in this
