@@ -9,8 +9,13 @@
 //   传递依赖 CodeSignKit/GSACryptoKit/AnisetteKit/libdeflate 由其
 //   Package.swift 以 branch 引入，解析时随锁版快照走，升级须复核。
 // - Minimuxer：github.com/SideStore/minimuxer，产品 Minimuxer，
-//   最低 iOS 14，AGPL-3.0（LICENSE 原文核实）。锁 revision
-//   f7799c48a95a09ec4c94a8df58b0a55e0d8bb2bb（develop）。
+//   最低 iOS 14，AGPL-3.0（LICENSE 原文核实）。其 Package.swift
+//   含本地 path 依赖（Common/DeviceGateway），SPM 不允许以
+//   revision 要求引入含本地包依赖的远程包（CI run 51739637987
+//   实证报错），故按 branch "develop" 引入——与 SideStore 官方
+//   .gitmodules 子模块分支一致。2026-12-25 核实 develop 头为
+//   f7799c48a95a09ec4c94a8df58b0a55e0d8bb2bb，CI 解析后回读
+//   Package.resolved 确认实际 commit，升级须复核。
 //   内含 EMProxy.xcframework 二进制 target（em_proxy v0.9.3，AGPL-3.0），
 //   回环应答由 minimuxer .emproxy 分面封装，不单独引入 em_proxy。
 // - Zsign：github.com/claration/zsign 的 package 分支（Feather 子模块
@@ -32,7 +37,7 @@ let package = Package(
         .package(url: "https://github.com/SideStore/SideSign.git",
                  revision: "752d1ef602aa792a432ffa1e71646dc1ecf7363c"),
         .package(url: "https://github.com/SideStore/minimuxer.git",
-                 revision: "f7799c48a95a09ec4c94a8df58b0a55e0d8bb2bb"),
+                 branch: "develop"),
         .package(url: "https://github.com/claration/zsign.git",
                  revision: "c4ba9da4283031c07efa03bce42c4b8602d22e73"),
     ],

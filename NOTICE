@@ -26,8 +26,10 @@ iOS edition (developer preview 2):
 - SideSign (https://github.com/SideStore/SideSign), GPL-3.0, locked at
   revision 752d1ef602aa792a432ffa1e71646dc1ecf7363c. Used for Apple ID
   sign-in, developer portal operations and IPA re-signing.
-- Minimuxer (https://github.com/SideStore/minimuxer), AGPL-3.0, locked
-  at revision f7799c48a95a09ec4c94a8df58b0a55e0d8bb2bb, including the
+- Minimuxer (https://github.com/SideStore/minimuxer), AGPL-3.0, taken
+  from branch "develop" (head f7799c48a95a09ec4c94a8df58b0a55e0d8bb2bb
+  as of 2026-12-25; its local path dependencies prevent a revision pin
+  in SwiftPM), including the
   EMProxy.xcframework binary (em_proxy, AGPL-3.0). Used for pairing and
   on-device installation.
 - Zsign (https://github.com/claration/zsign, package branch), MIT,
