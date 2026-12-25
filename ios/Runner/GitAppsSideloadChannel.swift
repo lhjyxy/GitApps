@@ -49,10 +49,7 @@ final class GitAppsSideloadChannel: NSObject, FlutterStreamHandler {
             case "status":
                 result(engine.status())
             case "importCertificate":
-                result(try engine.importCertificate(
-                    p12Path: args["p12Path"] as? String ?? "",
-                    provisionPath: args["provisionPath"] as? String ?? "",
-                    password: args["password"] as? String ?? ""))
+                importCertificateFlow(args: args, result: result)
             case "deleteCertificate":
                 result(["ok": engine.deleteCertificate()])
             case "importPairingFile":
@@ -60,31 +57,42 @@ final class GitAppsSideloadChannel: NSObject, FlutterStreamHandler {
             case "deletePairingFile":
                 result(["ok": engine.deletePairingFile()])
             case "signInAppleId":
-                result(try engine.signInAppleId(
-                    email: args["email"] as? String ?? "",
-                    password: args["password"] as? String ?? "",
-                    anisetteSource: args["anisetteSource"] as? String ?? "auto",
-                    loopbackBranch: args["loopbackBranch"] as? String ?? "auto"))
+                runAsync(result) {
+                    try await engine.signInAppleId(
+                        email: args["email"] as? String ?? "",
+                        password: args["password"] as? String ?? "",
+                        anisetteSource: args["anisetteSource"] as? String ?? "auto",
+                        loopbackBranch: args["loopbackBranch"] as? String ?? "auto")
+                }
             case "submitTwoFactor":
-                result(try engine.submitTwoFactor(code: args["code"] as? String ?? ""))
+                runAsync(result) {
+                    try await engine.submitTwoFactor(
+                        code: args["code"] as? String ?? "")
+                }
             case "signOutAppleId":
                 result(["ok": engine.signOutAppleId()])
             case "installInApp":
-                result(try engine.installInApp(
-                    ipaPath: args["ipaPath"] as? String ?? "",
-                    bundleId: args["bundleId"] as? String,
-                    anisetteSource: args["anisetteSource"] as? String ?? "auto",
-                    loopbackBranch: args["loopbackBranch"] as? String ?? "auto"))
+                runAsync(result) {
+                    try await engine.installInApp(
+                        ipaPath: args["ipaPath"] as? String ?? "",
+                        bundleId: args["bundleId"] as? String,
+                        anisetteSource: args["anisetteSource"] as? String ?? "auto",
+                        loopbackBranch: args["loopbackBranch"] as? String ?? "auto")
+                }
             case "installWithCertificate":
-                result(try engine.installWithCertificate(
-                    ipaPath: args["ipaPath"] as? String ?? "",
-                    ppqPrefix: args["ppqPrefix"] as? Bool ?? true))
+                runAsync(result) {
+                    try await engine.installWithCertificate(
+                        ipaPath: args["ipaPath"] as? String ?? "",
+                        ppqPrefix: args["ppqPrefix"] as? Bool ?? true)
+                }
             case "renew":
-                result(try engine.renew(
-                    bundleId: args["bundleId"] as? String ?? "",
-                    method: args["method"] as? String ?? "inApp",
-                    anisetteSource: args["anisetteSource"] as? String ?? "auto",
-                    loopbackBranch: args["loopbackBranch"] as? String ?? "auto"))
+                runAsync(result) {
+                    try await engine.renew(
+                        bundleId: args["bundleId"] as? String ?? "",
+                        method: args["method"] as? String ?? "inApp",
+                        anisetteSource: args["anisetteSource"] as? String ?? "auto",
+                        loopbackBranch: args["loopbackBranch"] as? String ?? "auto")
+                }
             case "cancel":
                 engine.cancel()
                 result(["ok": true])
@@ -132,6 +140,25 @@ final class GitAppsSideloadChannel: NSObject, FlutterStreamHandler {
         }
     }
 
+
+
+    /// 异步引擎调用统一回 Dart：成功给字典，失败给结构化错误。
+    private func runAsync(_ result: @escaping FlutterResult,
+                          _ work: @escaping () async throws -> [String: Any]) {
+        Task {
+            do {
+                let value = try await work()
+                DispatchQueue.main.async { result(value) }
+            } catch let failure as SideloadFailure {
+                DispatchQueue.main.async { result(failure.dictionary) }
+            } catch {
+                DispatchQueue.main.async {
+                    result(["ok": false, "code": "unknown",
+                            "error": error.localizedDescription])
+                }
+            }
+        }
+    }
 
     // MARK: - 文件导入（Document Picker；Dart 不传路径时原生选文件）
 

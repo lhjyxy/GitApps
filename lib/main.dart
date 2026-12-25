@@ -1,5 +1,5 @@
 // GitApps · 作者 lhjyxy99（雪鉴憬潜）· github.com/lhjyxy
-/// GitApps iOS 开发者预览版1（测试版，非正式版）
+/// GitApps iOS 开发者预览版2（测试版，非正式版）
 /// Flutter + prism_ui，iOS 重构：下载安装 iOS 文件，五种侧载方式。
 library;
 

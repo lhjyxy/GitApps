@@ -1,20 +1,25 @@
 // swift-tools-version: 5.9
 // GitApps iOS · 作者 lhjyxy99（雪鉴憬潜）· github.com/lhjyxy
 //
-// 账本（2026-12-25 一手核实，未真机/未编译验证）：
-// - SideSign：github.com/SideStore/SideSign，README 明示 SwiftPM
-//   .package(url: "https://github.com/SideStore/SideSign.git", branch: "main")
-//   产品名 SideSign（另有 SideSign-Dynamic），GPL-3.0。branch 未锁版、
-//   最低 iOS 未在 README 明示，故本版【不】把远程依赖写进工程，
-//   避免 CI 解析失败拖垮最小验证包；接入时在此处启用并锁 revision。
-// - minimuxer：github.com/SideStore/minimuxer（默认分支 develop，
-//   AGPL-3.0，Package.swift 存在，README 明示 Minimuxer.shared(backend:)
-//   API），但产品名未在 README 明示，不乱写 product 依赖。
-// - Feather 签名层：claration/Feather 的 ZsignSwift 来自子模块
-//   khcrysalis/Zsign-Package（package 分支），仅二手来源核实，
-//   一手 README 未核，不写依赖。
-// 结论：本包先做真实状态机接口 + 证书/配对文件安全存储 +
-// 结构化报错；上游接通后只换实现不换 Dart 接口。绝不假成功。
+// 上游锁版（2026-12-25 一手 clone 核实 Package.swift/源码/许可）：
+// - SideSign：github.com/SideStore/SideSign，产品 SideSign（静态库），
+//   最低 iOS 15（Package.swift platforms .iOS(.v15)），GPL-3.0
+//   （README License 节明示，根目录无 LICENSE 文件）。
+//   锁 revision 752d1ef602aa792a432ffa1e71646dc1ecf7363c（main）。
+//   传递依赖 CodeSignKit/GSACryptoKit/AnisetteKit/libdeflate 由其
+//   Package.swift 以 branch 引入，解析时随锁版快照走，升级须复核。
+// - Minimuxer：github.com/SideStore/minimuxer，产品 Minimuxer，
+//   最低 iOS 14，AGPL-3.0（LICENSE 原文核实）。锁 revision
+//   f7799c48a95a09ec4c94a8df58b0a55e0d8bb2bb（develop）。
+//   内含 EMProxy.xcframework 二进制 target（em_proxy v0.9.3，AGPL-3.0），
+//   回环应答由 minimuxer .emproxy 分面封装，不单独引入 em_proxy。
+// - Zsign：github.com/claration/zsign 的 package 分支（Feather 子模块
+//   现地址），产品 Zsign，最低 iOS 12，MIT。锁 revision
+//   c4ba9da4283031c07efa03bce42c4b8602d22e73。含 unsafeFlags，
+//   只能 revision 锁定引入；传递依赖 OpenSSL 浮动版本靠
+//   Package.resolved 守住（CI 解析后回读）。
+// 许可后果：链接 AGPL-3.0 的 Minimuxer 后，GitApps iOS 版整体按
+// AGPL-3.0 开源并公开对应源码。
 import PackageDescription
 
 let package = Package(
@@ -24,11 +29,21 @@ let package = Package(
         .library(name: "GitAppsSideload", targets: ["GitAppsSideload"])
     ],
     dependencies: [
-        // 接入时启用（见上账本，启用前锁 revision 并核最低 iOS）：
-        // .package(url: "https://github.com/SideStore/SideSign.git", branch: "main"),
-        // .package(url: "https://github.com/SideStore/minimuxer.git", branch: "develop"),
+        .package(url: "https://github.com/SideStore/SideSign.git",
+                 revision: "752d1ef602aa792a432ffa1e71646dc1ecf7363c"),
+        .package(url: "https://github.com/SideStore/minimuxer.git",
+                 revision: "f7799c48a95a09ec4c94a8df58b0a55e0d8bb2bb"),
+        .package(url: "https://github.com/claration/zsign.git",
+                 revision: "c4ba9da4283031c07efa03bce42c4b8602d22e73"),
     ],
     targets: [
-        .target(name: "GitAppsSideload", dependencies: [])
+        .target(
+            name: "GitAppsSideload",
+            dependencies: [
+                .product(name: "SideSign", package: "SideSign"),
+                .product(name: "Minimuxer", package: "minimuxer"),
+                .product(name: "Zsign", package: "zsign"),
+            ]
+        )
     ]
 )

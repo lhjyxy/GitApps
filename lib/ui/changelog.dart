@@ -37,6 +37,24 @@ class ChangelogEntry {
 const changelogEntries = <ChangelogEntry>[
   ChangelogEntry(
     version: '1.5.1.4',
+    versionCode: 78,
+    items: [
+      (
+        'iOS 开发者预览版2（测试版，非正式版）：应用内安装与证书安装'
+            '原生签名层接通（Apple ID 登录/双重认证、重签、配对直装、'
+            '续签），失败明确报错不假成功；灵动岛仍默认关闭。'
+            '未真机验证，请按验收清单实测后反馈',
+        'iOS developer preview 2 (test build, not stable): native '
+            'signing for in-app and certificate installation is now '
+            'wired up (Apple ID sign-in, two-factor, re-signing, '
+            'pairing install, renewal) with honest error reporting; '
+            'Live Activities remain off by default. Not yet verified '
+            'on a real device',
+      ),
+    ],
+  ),
+  ChangelogEntry(
+    version: '1.5.1.4',
     versionCode: 77,
     items: [
       (

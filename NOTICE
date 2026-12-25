@@ -2,7 +2,7 @@ GitApps
 Copyright (C) 2026 lhjyxy99
 
 GitApps is free software: you can redistribute it and/or modify it under
-the terms of the GNU General Public License as published by the Free
+the terms of the GNU Affero General Public License as published by the Free
 Software Foundation, either version 3 of the License, or (at your
 option) any later version. See LICENSE for the full text.
 
@@ -22,8 +22,17 @@ Third-party components:
   Only typography/icon pairing rules were referenced; no code included.
 - Flutter (https://github.com/flutter/flutter), BSD-3-Clause.
 
-iOS preview note:
-- This iOS developer preview does not yet integrate SideSign, minimuxer,
-  em_proxy, Feather or ZsignSwift code. If AGPL-3.0 upstream components
-  are integrated later, the iOS edition as a whole must be distributed
-  under AGPL-3.0 with corresponding source made available.
+iOS edition (developer preview 2):
+- SideSign (https://github.com/SideStore/SideSign), GPL-3.0, locked at
+  revision 752d1ef602aa792a432ffa1e71646dc1ecf7363c. Used for Apple ID
+  sign-in, developer portal operations and IPA re-signing.
+- Minimuxer (https://github.com/SideStore/minimuxer), AGPL-3.0, locked
+  at revision f7799c48a95a09ec4c94a8df58b0a55e0d8bb2bb, including the
+  EMProxy.xcframework binary (em_proxy, AGPL-3.0). Used for pairing and
+  on-device installation.
+- Zsign (https://github.com/claration/zsign, package branch), MIT,
+  locked at revision c4ba9da4283031c07efa03bce42c4b8602d22e73.
+  Used for certificate-based re-signing.
+- Because AGPL-3.0 components are linked, the iOS edition as a whole is
+  distributed under AGPL-3.0 with corresponding source available in this
+  repository (ios-preview branch).

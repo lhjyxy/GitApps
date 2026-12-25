@@ -1,4 +1,4 @@
-# GitApps iOS 开发者预览版1（测试版，非正式版）
+# GitApps iOS 开发者预览版2（测试版，非正式版）
 
 作者 lhjyxy99（雪鉴憬潜）· GitHub `lhjyxy`
 
@@ -6,7 +6,7 @@
 
 ## 当前状态
 
-- 版本：iOS 开发者预览版1，测试版、非正式版；`selfVersion=1.5.1.4`，`selfIsPreview=true`，build 77，pubspec `1.5.1+77`。
+- 版本：iOS 开发者预览版2，测试版、非正式版；`selfVersion=1.5.1.4`，`selfIsPreview=true`，build 78，pubspec `1.5.1+78`。
 - Bundle ID：`com.lhjyxy99.gitapps`；显示名 GitApps；图标沿用纯黑梯形白猫，并提供 iOS 全尺寸、深色/染色变体与备用图标文件。
 - 最低系统：iOS 15.0。原计划尝试 iOS 14.0，但当前 Flutter 3.50.4 工具链与生成工程下限为 15.0，不假承诺 14。
 - 下载与安装只认 iOS 文件：`.ipa` / `.tipa`。仓库只有不兼容文件时明确提示没有 iOS 安装包，不下错文件。
@@ -16,9 +16,9 @@
 
 ## 重要卡点（如实标注）
 
-应用内安装、证书重签安装与一键续签的原生签名层尚未接通上游 SideSign / minimuxer / em_proxy / ZsignSwift。当前已落码真实接口、证书/配对文件导入与安全存储、状态查询、设置与决策链；未接通操作返回结构化错误并说明原因，绝不假成功。巨魔、容器、SideStore、AltStore、Feather 跳转与分享/存文件路径已落码，但协议与真机行为仍需 iPhone 验证。
+应用内安装、证书安装与一键续签的原生签名层已接通上游：SideSign（Apple ID 登录/双重认证/anisette 多服务器轮换/注册设备与 App ID/证书与描述文件/IPA 重签）+ Minimuxer（内含 EMProxy 回环，配对直装）+ Zsign（证书重签）。失败返回结构化错误并说明原因，绝不假成功。全链未真机验证，需 iPhone 按验收清单实测。
 
-上游依赖未写进工程的原因：SideSign/minimuxer 多为 branch/develop 或二进制 target，产品名、最低 iOS、确切 API 与锁版 revision 尚未一手复核完成；直接写入可能让 CI 解析失败。接入时必须锁 revision，并重新核对许可：集成 minimuxer/em_proxy 等 AGPL 组件后，iOS 版整体按 AGPL-3.0 开源并公开对应源码。当前工程沿用 GPL-3.0 与 NOTICE 口径，未集成 AGPL 上游代码。
+上游依赖已一手复核并锁 revision 写进工程：SideSign 752d1ef（GPL-3.0，最低 iOS 15）、Minimuxer f7799c4（AGPL-3.0，最低 iOS 14，内含 EMProxy 二进制）、Zsign c4ba9da（MIT，package 分支，最低 iOS 12）。因链接 AGPL 组件，iOS 版整体按 AGPL-3.0 开源并公开对应源码，见 LICENSE 与 NOTICE。
 
 ## 功能概览
 
@@ -47,4 +47,4 @@
 
 ## 许可
 
-GPL-3.0，见 `LICENSE` 与 `NOTICE`。后续若集成 AGPL 上游组件，iOS 版整体改按 AGPL-3.0 并公开对应源码。
+AGPL-3.0，见 `LICENSE` 与 `NOTICE`（链接 Minimuxer/EMProxy 的 AGPL 组件，iOS 版整体按 AGPL-3.0 开源）。

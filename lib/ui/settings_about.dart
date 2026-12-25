@@ -3527,11 +3527,11 @@ class AboutPage extends StatelessWidget {
               subtitle: Text(
                 state.hasSelfUpdate && !state.settings.hideUpdateHints
                     ? tr(
-                        'v${AppState.selfVersion} iOS 开发者预览版1（测试版，非正式版）· 有新版 ${state.selfUpdateTag}，点按检查并更新',
+                        'v${AppState.selfVersion} iOS 开发者预览版2（测试版，非正式版）· 有新版 ${state.selfUpdateTag}，点按检查并更新',
                         '${AppState.selfIsPreview ? 'Pre-release' : 'Stable release'} ${AppState.selfVersion} (versionCode ${AppState.selfVersionCode}) · There is a new version ${state.selfUpdateTag}, tap to check and update',
                       )
                     : tr(
-                        'v${AppState.selfVersion} iOS 开发者预览版1（测试版，非正式版）· 点按检查更新',
+                        'v${AppState.selfVersion} iOS 开发者预览版2（测试版，非正式版）· 点按检查更新',
                         '${AppState.selfIsPreview ? 'Pre-release' : 'Stable release'} ${AppState.selfVersion} (versionCode ${AppState.selfVersionCode}) · Tap to check for updates',
                       ),
               ),
