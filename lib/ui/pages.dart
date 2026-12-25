@@ -2137,6 +2137,10 @@ class _FavoritesPageState extends State<FavoritesPage> {
       builder: (context, _) {
         final items = state.favorites.values.toList()
           ..sort((a, b) => a.fullName.compareTo(b.fullName));
+        // 次级数据未载完：骨架与真空收藏区分，不闪空状态。
+        if (!state.favoritesLoaded && items.isEmpty) {
+          return const SkeletonList();
+        }
         if (items.isEmpty) {
           return EmptyState(
             glyph: AppGlyphs.star,

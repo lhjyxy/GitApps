@@ -1356,8 +1356,10 @@ class _OnboardingPageState extends State<OnboardingPage> {
                       decoration: BoxDecoration(
                         borderRadius: BorderRadius.circular(4),
                         color: i == _page
-                            ? const Color(0xFF0A84FF)
-                            : const Color(0xFF8E8E93),
+                            ? context.colorScheme.primary
+                            : context.colorScheme.onSurfaceVariant.withValues(
+                                alpha: 0.4,
+                              ),
                       ),
                     ),
                 ],

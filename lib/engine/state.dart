@@ -199,6 +199,14 @@ class AppState extends ChangeNotifier {
   List<InstalledApp> installedApps = const [];
   bool installedLoaded = false;
 
+  /// 两阶段加载：收藏等次级数据未载完前收藏页显示骨架，
+  /// 与「真没有收藏」区分，不闪空状态。
+  bool favoritesLoaded = false;
+  bool secondaryLoaded = false;
+
+  /// 低电量（main 同步系统状态）：启动预取/测速跳过省电。
+  bool lowPowerMode = false;
+
   /// 已装关联修订号：主页/搜索/收藏等卡片只监听它原地刷新
   /// 已安装标记，不整页重刷；识别/关联/卸载确认后递增。
   /// 旧逻辑卡片不监听状态，识别完成后主页仍显示下载、
@@ -434,156 +442,191 @@ class AppState extends ChangeNotifier {
         force: true,
       )).text,
     );
-    for (final e in (await _readJson('favorites.json')).entries) {
-      if (e.value is Map) {
-        final repo = Repo.fromCacheJson(
-          (e.value as Map).cast<String, dynamic>(),
-        );
-        // 大小写去重：同仓库只留一份，key 用仓库自身 fullName。
-        final key = repo.fullName.contains('/') ? repo.fullName : e.key;
-        favorites.removeWhere((k, _) => k.toLowerCase() == key.toLowerCase());
-        favorites[key] = repo;
-      }
-    }
-    for (final e in (await _readJson('starred_keys.json')).entries) {
-      if (e.value == true) _starredKeys.add(e.key.toLowerCase());
-    }
-    for (final e in (await _readJson('matches.json')).entries) {
-      if (e.value is Map) {
-        final record = MatchRecord.fromJson(
-          (e.value as Map).cast<String, dynamic>(),
-        );
-        // key 以记录内包名为准：旧数据/导入若 key 与包名不一致，
-        // 按文件 key 存会留一条查不到的幽灵记录（如自身 skipped
-        // 躲在异名 key 下），归一后 ensureSelfAssociation 才能覆盖。
-        final key = record.packageName.isNotEmpty ? record.packageName : e.key;
-        matches[key] = record;
-      }
-    }
-    for (final e in (await _readJson('install_records.json')).entries) {
-      if (e.value is Map) {
-        final record = InstallRecord.fromJson(
-          (e.value as Map).cast<String, dynamic>(),
-        );
-        final key = record.packageName.isNotEmpty ? record.packageName : e.key;
-        installRecords[key] = record;
-      }
-    }
-    for (final e in (await _readJson('ios_install_records.json')).entries) {
-      if (e.value is Map) {
-        final record = iosr.IosInstallRecord.fromJson(
-          (e.value as Map).cast<String, dynamic>(),
-        );
-        if (record.bundleId.isNotEmpty) iosRecords[record.bundleId] = record;
-      }
-    }
-    ensureSelfAssociation();
-    for (final e in (await _readJson('update_cache.json')).entries) {
-      if (e.value is Map) {
-        updateCache[e.key] = UpdateInfo.fromJson(
-          (e.value as Map).cast<String, dynamic>(),
-        );
-      }
-    }
-    for (final e in (await _readJson('pending_installs.json')).entries) {
-      if (e.value is Map) {
-        final pending = PendingInstall.fromJson(
-          (e.value as Map).cast<String, dynamic>(),
-        );
-        if (pending.packageName.isNotEmpty) {
-          pendingInstalls[pending.packageName] = pending;
+    // 两阶段首帧：settings+onboarding+主缓存先行返回渲染首帧，
+    // 收藏/记录/历史等次级数据并行填充（下一事件循环启动，
+    // 不阻塞首帧），填充完 notifyListeners 原地刷新。
+    unawaited(_loadSecondary());
+  }
+
+  bool _secondaryStarted = false;
+
+  Future<void> _loadSecondary() async {
+    if (_secondaryStarted) return;
+    _secondaryStarted = true;
+    try {
+      for (final e in (await _readJson('favorites.json')).entries) {
+        if (e.value is Map) {
+          final repo = Repo.fromCacheJson(
+            (e.value as Map).cast<String, dynamic>(),
+          );
+          // 大小写去重：同仓库只留一份，key 用仓库自身 fullName。
+          final key = repo.fullName.contains('/') ? repo.fullName : e.key;
+          favorites.removeWhere((k, _) => k.toLowerCase() == key.toLowerCase());
+          favorites[key] = repo;
         }
       }
-    }
-    for (final e in (await _readJson('downloaded_packages.json')).entries) {
-      if (e.value is Map) {
-        downloadedPackages[e.key] = (e.value as Map).cast<String, Object?>();
+      for (final e in (await _readJson('starred_keys.json')).entries) {
+        if (e.value == true) _starredKeys.add(e.key.toLowerCase());
       }
-    }
-    final history = await _readJson('search_history.json');
-    searchHistory = [
-      for (final e
-          in (history['items'] is List ? history['items'] as List : const []))
-        if (e is String && e.trim().isNotEmpty) e.trim(),
-    ].take(12).toList();
-    final selfUpdate = await _readJson('self_update.json');
-    selfUpdateTag = safeStr(selfUpdate['tag']).isEmpty
-        ? null
-        : safeStr(selfUpdate['tag']);
-    selfUpdateCheckedAt = safeInt(selfUpdate['checkedAt']);
-    if (!hasSelfUpdate && selfUpdateTag != null) {
-      // 已升级到该版（或更高）：清掉旧提示，红点不残留。
-      selfUpdateTag = null;
-      _saveSelfUpdate();
-    }
-    unawaited(syncIosSystemSurfaces());
-    // 上次测得的镜像延迟先载入：进软件第一下载就按旧序排，
-    // 本轮后台静默重测完再更新（官方直连仍默认优先）。
-    for (final e in (await _readJson('mirror_latency.json')).entries) {
-      if (e.value is num) {
-        mirrorLatencyMs[e.key] = (e.value as num).toInt();
-        accelLatencyMs[e.key] = (e.value as num).toInt();
+      favoritesLoaded = true;
+      notifyListeners();
+      for (final e in (await _readJson('matches.json')).entries) {
+        if (e.value is Map) {
+          final record = MatchRecord.fromJson(
+            (e.value as Map).cast<String, dynamic>(),
+          );
+          // key 以记录内包名为准：旧数据/导入若 key 与包名不一致，
+          // 按文件 key 存会留一条查不到的幽灵记录（如自身 skipped
+          // 躲在异名 key 下），归一后 ensureSelfAssociation 才能覆盖。
+          final key = record.packageName.isNotEmpty
+              ? record.packageName
+              : e.key;
+          matches[key] = record;
+        }
       }
-    }
-    // 上次测得的翻译引擎速度先载入：进软件第一次翻译就按旧测速
-    // 优先最快的，本轮后台重测完再更新。
-    Translator.instance.restoreLatencyMs({
-      for (final e in (await _readJson('translate_latency.json')).entries)
-        if (e.value is num) e.key: (e.value as num).toInt(),
-    });
-    notifyListeners();
-    // 每次进软件后台静默连接性测试（lhj 定版）：延迟 2 秒不抢
-    // 首屏，只测已开启的下载镜像，结果持久化供下次先用。
-    Future<void>.delayed(const Duration(seconds: 2), () async {
-      // 加速开启：含直连一起测、自动选线；加速关时不做加速
-      // 测速，仅当镜像功能本身开启才沿旧口径测镜像延迟排序。
-      if (settings.accelEnabled) {
-        await probeAcceleratorNow();
-        return;
+      for (final e in (await _readJson('install_records.json')).entries) {
+        if (e.value is Map) {
+          final record = InstallRecord.fromJson(
+            (e.value as Map).cast<String, dynamic>(),
+          );
+          final key = record.packageName.isNotEmpty
+              ? record.packageName
+              : e.key;
+          installRecords[key] = record;
+        }
       }
-      if (!settings.mirrorEnabled &&
-          !settings.mirrorAutoSwitch &&
-          !settings.searchMirrorAuto) {
-        return;
+      for (final e in (await _readJson('ios_install_records.json')).entries) {
+        if (e.value is Map) {
+          final record = iosr.IosInstallRecord.fromJson(
+            (e.value as Map).cast<String, dynamic>(),
+          );
+          if (record.bundleId.isNotEmpty) iosRecords[record.bundleId] = record;
+        }
       }
-      final enabled = resolveMirrors(
-        settings.mirrorOrder,
-        settings.mirrorDisabled,
-        forDownload: true,
+      ensureSelfAssociation();
+      for (final e in (await _readJson('update_cache.json')).entries) {
+        if (e.value is Map) {
+          updateCache[e.key] = UpdateInfo.fromJson(
+            (e.value as Map).cast<String, dynamic>(),
+          );
+        }
+      }
+      for (final e in (await _readJson('pending_installs.json')).entries) {
+        if (e.value is Map) {
+          final pending = PendingInstall.fromJson(
+            (e.value as Map).cast<String, dynamic>(),
+          );
+          if (pending.packageName.isNotEmpty) {
+            pendingInstalls[pending.packageName] = pending;
+          }
+        }
+      }
+      for (final e in (await _readJson('downloaded_packages.json')).entries) {
+        if (e.value is Map) {
+          downloadedPackages[e.key] = (e.value as Map).cast<String, Object?>();
+        }
+      }
+      final history = await _readJson('search_history.json');
+      searchHistory = [
+        for (final e
+            in (history['items'] is List ? history['items'] as List : const []))
+          if (e is String && e.trim().isNotEmpty) e.trim(),
+      ].take(12).toList();
+      final selfUpdate = await _readJson('self_update.json');
+      selfUpdateTag = safeStr(selfUpdate['tag']).isEmpty
+          ? null
+          : safeStr(selfUpdate['tag']);
+      selfUpdateCheckedAt = safeInt(selfUpdate['checkedAt']);
+      if (!hasSelfUpdate && selfUpdateTag != null) {
+        // 已升级到该版（或更高）：清掉旧提示，红点不残留。
+        selfUpdateTag = null;
+        _saveSelfUpdate();
+      }
+      unawaited(syncIosSystemSurfaces());
+      // 上次测得的镜像延迟先载入：进软件第一下载就按旧序排，
+      // 本轮后台静默重测完再更新（官方直连仍默认优先）。
+      for (final e in (await _readJson('mirror_latency.json')).entries) {
+        if (e.value is num) {
+          mirrorLatencyMs[e.key] = (e.value as num).toInt();
+          accelLatencyMs[e.key] = (e.value as num).toInt();
+        }
+      }
+      // 上次测得的翻译引擎速度先载入：进软件第一次翻译就按旧测速
+      // 优先最快的，本轮后台重测完再更新。
+      Translator.instance.restoreLatencyMs({
+        for (final e in (await _readJson('translate_latency.json')).entries)
+          if (e.value is num) e.key: (e.value as num).toInt(),
+      });
+      notifyListeners();
+      // 每次进软件后台静默连接性测试（lhj 定版）：延迟 2 秒不抢
+      // 首屏，只测已开启的下载镜像，结果持久化供下次先用。
+      Future<void>.delayed(const Duration(seconds: 2), () async {
+        if (lowPowerMode) return; // 低电量跳过启动测速预取
+        // 加速开启：含直连一起测、自动选线；加速关时不做加速
+        // 测速，仅当镜像功能本身开启才沿旧口径测镜像延迟排序。
+        if (settings.accelEnabled) {
+          await probeAcceleratorNow();
+          return;
+        }
+        if (!settings.mirrorEnabled &&
+            !settings.mirrorAutoSwitch &&
+            !settings.searchMirrorAuto) {
+          return;
+        }
+        final enabled = resolveMirrors(
+          settings.mirrorOrder,
+          settings.mirrorDisabled,
+          forDownload: true,
+        );
+        final result = await probeMirrorLatency(enabled);
+        if (result.isNotEmpty) _writeJson('mirror_latency.json', result);
+      });
+      // 冷启动立即后台读已装列表并识别（不阻塞首屏）：主页/
+      // 搜索卡片第一时间就能标已安装，不必先进应用库/详情页
+      // 才触发（lhj 2026-12-25：已装 LocalSend 主页仍显示下载）。
+      unawaited(refreshInstalled());
+      // 恢复登录态（不阻塞启动）：Token 从 Keystore 读，回读用户与星标合并。
+      restoreGithubLogin();
+      // 进入软件后台自动检查自身更新：延迟几秒不抢启动网络，
+      // 节流见 checkSelfUpdateBackground，只亮红点不弹窗不下载。
+      Future<void>.delayed(
+        const Duration(seconds: 3),
+        checkSelfUpdateBackground,
       );
-      final result = await probeMirrorLatency(enabled);
-      if (result.isNotEmpty) _writeJson('mirror_latency.json', result);
-    });
-    // 冷启动立即后台读已装列表并识别（不阻塞首屏）：主页/
-    // 搜索卡片第一时间就能标已安装，不必先进应用库/详情页
-    // 才触发（lhj 2026-12-25：已装 LocalSend 主页仍显示下载）。
-    unawaited(refreshInstalled());
-    // 恢复登录态（不阻塞启动）：Token 从 Keystore 读，回读用户与星标合并。
-    restoreGithubLogin();
-    // 进入软件后台自动检查自身更新：延迟几秒不抢启动网络，
-    // 节流见 checkSelfUpdateBackground，只亮红点不弹窗不下载。
-    Future<void>.delayed(const Duration(seconds: 3), checkSelfUpdateBackground);
-    // 内置浏览器 GitHub 常用位置预下载：延迟不抢启动，预加载与
-    // 内置浏览器任一关掉都不预热（设置真生效）；原生 6 小时节流，
-    // 外壳资源进 WebView 共享缓存，慢网打开只补页面内容。
-    // 翻译测速+预加载：打开软件延迟 4 秒不抢首屏，后台测速
-    // 各类翻译（已开启引擎并发短句真翻译计时），之后优先用
-    // 测速最快的；测速顺带预热必应会话/微软令牌。预加载关时
-    // 不发后台测速请求（设置真生效），全部引擎关闭时无可测。
-    Future<void>.delayed(const Duration(seconds: 4), () async {
-      if (!settings.preloadEnabled) return;
-      final result = await Translator.instance.probeEngineSpeeds();
-      if (result.isNotEmpty) {
-        _writeJson('translate_latency.json', result);
-        notifyListeners(); // 设置页引擎测速毫秒刷新
-      }
-    });
-    Future<void>.delayed(const Duration(seconds: 6), () {
-      if (!settings.preloadEnabled || !settings.useBuiltInBrowser) return;
-      PlatformBridge.instance.preloadGithubWeb(
-        commonGithubPreloadUrls(login: githubUser?.login ?? ''),
-      );
-    });
+      // 内置浏览器 GitHub 常用位置预下载：延迟不抢启动，预加载与
+      // 内置浏览器任一关掉都不预热（设置真生效）；原生 6 小时节流，
+      // 外壳资源进 WebView 共享缓存，慢网打开只补页面内容。
+      // 翻译测速+预加载：打开软件延迟 4 秒不抢首屏，后台测速
+      // 各类翻译（已开启引擎并发短句真翻译计时），之后优先用
+      // 测速最快的；测速顺带预热必应会话/微软令牌。预加载关时
+      // 不发后台测速请求（设置真生效），全部引擎关闭时无可测。
+      Future<void>.delayed(const Duration(seconds: 4), () async {
+        if (lowPowerMode || !settings.preloadEnabled) return;
+        final result = await Translator.instance.probeEngineSpeeds();
+        if (result.isNotEmpty) {
+          _writeJson('translate_latency.json', result);
+          notifyListeners(); // 设置页引擎测速毫秒刷新
+        }
+      });
+      Future<void>.delayed(const Duration(seconds: 6), () {
+        if (lowPowerMode ||
+            !settings.preloadEnabled ||
+            !settings.useBuiltInBrowser) {
+          return;
+        }
+        PlatformBridge.instance.preloadGithubWeb(
+          commonGithubPreloadUrls(login: githubUser?.login ?? ''),
+        );
+      });
+      secondaryLoaded = true;
+      notifyListeners();
+    } catch (_) {
+      // 次级数据损坏不拖垮首帧：已载部分保留，未载按空处理，
+      // 收藏骨架解除避免永久骨架。
+      favoritesLoaded = true;
+      secondaryLoaded = true;
+      notifyListeners();
+    }
   }
 
   Future<void> restoreGithubLogin() async {
@@ -2927,6 +2970,49 @@ class AppState extends ChangeNotifier {
     return _installByMethod(path, 'share');
   }
 
+  /// 安装本地 IPA 文件（文件 App/分享打开 .ipa 深链入口）：
+  /// 先流式解析包信息，再按设置安装方式走真安装链并落记录。
+  Future<void> installLocalIpa(String path) async {
+    if (_downloadBusy || _pendingInstallBusy) {
+      throw ApiException(
+        tr(
+          '已有下载或安装在进行，请等它完成',
+          'Another download or installation is in progress',
+        ),
+      );
+    }
+    final file = File(path);
+    if (!await file.exists() || await file.length() <= 0) {
+      throw ApiException(tr('安装包文件不存在', 'Package file not found'));
+    }
+    final info = await PlatformBridge.instance.ipaPackageInfo(path);
+    if (info == null || info.packageName.isEmpty) {
+      throw ApiException(
+        tr(
+          '无法解析该安装包（可能已损坏或不是 iOS 安装包）',
+          'Cannot parse this package; it may be damaged or not an iOS package',
+        ),
+      );
+    }
+    _pendingInstallBusy = true;
+    try {
+      final (usedMethod, expiryMs) = await _installByMethod(
+        path,
+        settings.installMethod,
+      );
+      await recordIosInstall(
+        repoFullName: '',
+        version: info.versionName,
+        methodId: usedMethod,
+        bundleId: info.packageName,
+        assetName: path.split('/').last,
+        expiryMs: expiryMs,
+      );
+    } finally {
+      _pendingInstallBusy = false;
+    }
+  }
+
   void saveIosRecordsPublic() => _saveIosRecords();
   void _saveIosRecords() => _writeJson(
     'ios_install_records.json',
@@ -3027,7 +3113,7 @@ class AppState extends ChangeNotifier {
 
   /// GitApps 自身更新：查 lhjyxy/GitApps 最新 Release（匿名只读），
   /// 有新版走现有下载安装链路；仓库未创建/无 Release 如实提示暂无更新源。
-  static const selfVersion = '1.5.1.4'; // iOS 开发者预览版2（非正式版）
+  static const selfVersion = '1.5.1.4'; // iOS 开发者预览版3（非正式版）
 
   /// 当前构建通道：true=开发者预览版（自更新走正式版通道，
   /// 正式版 1.5.0 起为继任者）；升正式版构建时改 false。
@@ -3036,7 +3122,7 @@ class AppState extends ChangeNotifier {
   /// 与 android/app/build.gradle.kts 的 versionCode、pubspec 的
   /// build number 保持一致；升版时三处同改，启动配置页靠它与
   /// selfVersion 判定更新后是否重弹。
-  static const selfVersionCode = 78;
+  static const selfVersionCode = 79;
   static const selfRepo = 'lhjyxy/GitApps';
 
   void _saveSelfUpdate() => _writeJson('self_update.json', {
@@ -3473,11 +3559,21 @@ class AppState extends ChangeNotifier {
 
   Future<int> cacheSizeBytes() async {
     var total = 0;
-    final dir = Directory(downloadDir);
-    if (await dir.exists()) {
-      await for (final entity in dir.list(recursive: true)) {
-        if (entity is File) total += await entity.length();
+    try {
+      final dir = Directory(downloadDir);
+      if (await dir.exists()) {
+        await for (final entity in dir.list(recursive: true)) {
+          if (entity is File) {
+            try {
+              total += await entity.length();
+            } catch (_) {
+              // 单文件被删/无权限跳过，不整单失败。
+            }
+          }
+        }
       }
+    } catch (_) {
+      // 目录不可读返回已统计部分，不抛给设置页。
     }
     return total;
   }

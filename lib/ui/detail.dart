@@ -107,7 +107,7 @@ class _DetailPageState extends State<DetailPage> {
     _hadPendingForRepo = _pendingForRepo != null;
     widget.state.addListener(_onInstallStateChanged);
     PlatformBridge.instance.setCurrentActivity(
-      type: 'com.lhjyxy99.gitapps.repo',
+      type: 'com.lhjyxy99.gitapps.viewRepo',
       title: widget.repo.fullName,
       url: 'https://github.com/${widget.repo.fullName}',
     );

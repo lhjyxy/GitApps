@@ -10,6 +10,15 @@ import UserNotifications
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
     ) -> Bool {
         UNUserNotificationCenter.current().delegate = GitAppsNotificationDelegate.shared
+        // 到期通知「打开续签」action。
+        let renewAction = UNNotificationAction(
+            identifier: "gitapps.openRenew", title: "打开续签",
+            options: [.foreground])
+        let expiryCategory = UNNotificationCategory(
+            identifier: "gitapps.expiry", actions: [renewAction],
+            intentIdentifiers: [], options: [])
+        UNUserNotificationCenter.current()
+            .setNotificationCategories([expiryCategory])
         GitAppsSystemFeatures.registerBackgroundTasks()
         GitAppsSystemFeatures.shared.startMetricKit()
         // 灵动岛默认关：若开关为关，清掉历史遗留活动（定版）。
@@ -24,9 +33,18 @@ import UserNotifications
         let messenger = engineBridge.applicationRegistrar.messenger()
         GitAppsPlatformChannel.shared.register(messenger: messenger)
         GitAppsSideloadChannel.shared.register(messenger: messenger)
-        engineBridge.pluginRegistry.registrar(forPlugin: "GitAppsWebView")?
-            .register(GitAppsWebViewFactory(messenger: messenger),
-                      withId: "com.lhjyxy99.gitapps/webview")
+        // registrar 必须非 nil 才注册 WebView 工厂；可选链静默
+        // 跳过会让浏览器页永远空白。取不到时用 applicationRegistrar
+        // 强制注册路径兜底。
+        let webViewFactory = GitAppsWebViewFactory(messenger: messenger)
+        if let registrar = engineBridge.pluginRegistry
+            .registrar(forPlugin: "GitAppsWebView") {
+            registrar.register(webViewFactory,
+                               withId: "com.lhjyxy99.gitapps/webview")
+        } else {
+            engineBridge.applicationRegistrar.register(
+                webViewFactory, withId: "com.lhjyxy99.gitapps/webview")
+        }
         // 分享扩展经 App Groups 暂存的链接/文件，启动时取走。
         consumePendingShared()
     }
@@ -71,8 +89,13 @@ final class GitAppsNotificationDelegate: NSObject, UNUserNotificationCenterDeleg
         didReceive response: UNNotificationResponse,
         withCompletionHandler completionHandler: @escaping () -> Void
     ) {
-        if let url = response.notification.request.content.userInfo["url"] as? String {
-            GitAppsPlatformChannel.shared.handleIncoming(urlString: url, isInitial: false)
+        // 「打开续签」action 与点通知本体都走 userInfo 深链。
+        if response.actionIdentifier == "gitapps.openRenew"
+            || response.actionIdentifier == UNNotificationDefaultActionIdentifier {
+            let url = response.notification.request.content
+                .userInfo["url"] as? String ?? "gitapps://renew"
+            GitAppsPlatformChannel.shared.handleIncoming(
+                urlString: url, isInitial: false)
         }
         completionHandler()
     }

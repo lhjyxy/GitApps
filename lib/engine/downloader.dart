@@ -1455,6 +1455,7 @@ class DownloadEngine {
       throw const HttpException('content-range mismatch');
     }
     final sink = part.openWrite(mode: FileMode.append);
+    var sinceFlush = 0;
     try {
       await for (final chunk in response.timeout(idle)) {
         _token?.throwIfCancelled();
@@ -1467,6 +1468,12 @@ class DownloadEngine {
         }
         sink.add(chunk);
         have += chunk.length;
+        // 写盘背压：累计约 1MB flush 一次，慢盘时不无限攒内存。
+        sinceFlush += chunk.length;
+        if (sinceFlush >= 1024 * 1024) {
+          sinceFlush = 0;
+          await sink.flush();
+        }
         onReceived(have);
       }
     } finally {
@@ -1574,6 +1581,7 @@ class DownloadEngine {
       final sink = part.openWrite(
         mode: append ? FileMode.append : FileMode.write,
       );
+      var sinceFlush = 0;
       try {
         await for (final chunk in response.timeout(idleTimeout)) {
           _token?.throwIfCancelled();
@@ -1584,6 +1592,11 @@ class DownloadEngine {
           }
           sink.add(chunk);
           have += chunk.length;
+          sinceFlush += chunk.length;
+          if (sinceFlush >= 1024 * 1024) {
+            sinceFlush = 0;
+            await sink.flush();
+          }
           tracker.emit(have);
         }
       } finally {

@@ -352,7 +352,12 @@ final class GitAppsPlatformChannel: NSObject {
             let picker = UIDocumentPickerViewController(
                 forOpeningContentTypes: [.json, .plainText, .data], asCopy: true)
             let delegate = DocumentPickerDelegate { urls in
-                guard let url = urls.first,
+                guard let url = urls.first else { result(nil); return }
+                // 先查大小再读入：超大文件整读是闪退源，上限 8MB。
+                let size = (try? FileManager.default
+                    .attributesOfItem(atPath: url.path)[.size] as? NSNumber)?
+                    .intValue ?? 0
+                guard size > 0, size <= 8 * 1024 * 1024,
                       let text = try? String(contentsOf: url, encoding: .utf8)
                 else { result(nil); return }
                 result(text)
@@ -412,6 +417,9 @@ final class GitAppsPlatformChannel: NSObject {
         content.title = title
         content.body = body
         content.sound = .default
+        // 「打开续签」action 类别 + 深链，点通知直达记录页。
+        content.categoryIdentifier = "gitapps.expiry"
+        content.userInfo = ["url": args["url"] as? String ?? "gitapps://renew"]
         if args["timeSensitive"] as? Bool == true {
             // 无 time-sensitive entitlement 时系统自动降级，不假装。
             content.interruptionLevel = .timeSensitive

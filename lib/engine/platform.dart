@@ -4,6 +4,7 @@
 /// 安装/续签记录（见 ios_records.dart），这里不假装能检测。
 library;
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -22,17 +23,58 @@ class PlatformBridge {
 
   void Function(String url)? onIncomingUrl;
 
+  /// 系统状态变化（发热/低电量/减透明/减动画）：原生
+  /// systemStateChanged 回调，参数为合并后的 Map。
+  void Function(Map<dynamic, dynamic> state)? onSystemStateChanged;
+
+  /// 键盘快捷键（search/refresh/back/forward）与摇一摇。
+  void Function(String command)? onKeyCommand;
+  void Function()? onShake;
+
   static String _s(Object? v) => v is String ? v : '';
   static int _i(Object? v) => v is num ? v.toInt() : 0;
 
   void init() {
     _channel.setMethodCallHandler((call) async {
-      if (call.method == 'incomingUrl') {
-        final url = call.arguments;
-        if (url is String && url.isNotEmpty) onIncomingUrl?.call(url);
+      switch (call.method) {
+        case 'incomingUrl':
+          final url = call.arguments;
+          if (url is String && url.isNotEmpty) onIncomingUrl?.call(url);
+        case 'systemStateChanged':
+          final args = call.arguments;
+          if (args is Map) onSystemStateChanged?.call(args);
+        case 'keyCommand':
+          final command = call.arguments;
+          if (command is String && command.isNotEmpty) {
+            onKeyCommand?.call(command);
+          }
+        case 'shake':
+          onShake?.call();
       }
       return null;
     });
+  }
+
+  /// 启动时查一次电源/无障碍状态（玻璃降级与减动画联动），
+  /// 之后靠 systemStateChanged 推送。通道不可用返回空 Map。
+  Future<Map<dynamic, dynamic>> powerState() async {
+    try {
+      return await _channel.invokeMapMethod<dynamic, dynamic>('powerState') ??
+          const {};
+    } catch (_) {
+      return const {};
+    }
+  }
+
+  Future<Map<dynamic, dynamic>> accessibilitySettings() async {
+    try {
+      return await _channel.invokeMapMethod<dynamic, dynamic>(
+            'accessibilitySettings',
+          ) ??
+          const {};
+    } catch (_) {
+      return const {};
+    }
   }
 
   Future<String?> supportDir() => _invokeString('supportDir');
@@ -89,9 +131,10 @@ class PlatformBridge {
     }
   }
 
-  /// Dart 侧 IPA 解析兜底：读 zip 中央目录找 Payload/*.app/Info.plist，
-  /// 解压后解析二进制/XML plist 的 bundle id、版本、最低系统。
-  /// 解析失败返回 null，不冒充。
+  /// Dart 侧 IPA 解析兜底（流式，内存恒定）：只读文件尾部找
+  /// EOCD（含 ZIP64）、只读中央目录、只抽 Info.plist 本身，
+  /// 绝不整包入内存——大 IPA 整包读入是预览版1 闪退头号嫌疑。
+  /// 中央目录/Info.plist 都有大小上限，超限/畸形返回 null 不冒充。
   static Future<
     ({
       String packageName,
@@ -102,20 +145,144 @@ class PlatformBridge {
     })?
   >
   _parseIpaInfoDart(String path) async {
+    RandomAccessFile? raf;
     try {
-      final bytes = await File(path).readAsBytes();
-      final entries = _zipEntries(bytes);
+      raf = await File(path).open();
+      final length = await raf.length();
+      if (length < 22) return null;
+      // 尾部窗口：EOCD 22 字节 + 最大注释 65535。
+      final tailSize = length < 65557 ? length : 65557;
+      await raf.setPosition(length - tailSize);
+      final tail = await raf.read(tailSize);
+      final tailBd = ByteData.sublistView(tail);
+      var eocd = -1;
+      for (var i = tail.length - 22; i >= 0; i--) {
+        if (tailBd.getUint32(i, Endian.little) == 0x06054b50) {
+          eocd = i;
+          break;
+        }
+      }
+      if (eocd < 0) return null;
+      var count = tailBd.getUint16(eocd + 10, Endian.little);
+      var cdSize = tailBd.getUint32(eocd + 12, Endian.little);
+      var cdOffset = tailBd.getUint32(eocd + 16, Endian.little);
+      if (count == 0xFFFF || cdSize == 0xFFFFFFFF || cdOffset == 0xFFFFFFFF) {
+        // ZIP64：EOCD 前 20 字节定位器指向 ZIP64 EOCD。
+        final locator = eocd - 20;
+        if (locator < 0 ||
+            tailBd.getUint32(locator, Endian.little) != 0x07064b50) {
+          return null;
+        }
+        final zip64Offset = tailBd.getUint64(locator + 8, Endian.little);
+        if (zip64Offset + 56 > length) return null;
+        await raf.setPosition(zip64Offset);
+        final rec = await raf.read(56);
+        final recBd = ByteData.sublistView(rec);
+        if (rec.length < 56 ||
+            recBd.getUint32(0, Endian.little) != 0x06064b50) {
+          return null;
+        }
+        count = recBd.getUint64(32, Endian.little);
+        cdSize = recBd.getUint64(40, Endian.little);
+        cdOffset = recBd.getUint64(48, Endian.little);
+      }
+      // 中央目录上限 32MB、条目上限 20 万：畸形包不撑爆内存。
+      if (cdSize <= 0 || cdSize > 32 * 1024 * 1024 || count > 200000) {
+        return null;
+      }
+      if (cdOffset + cdSize > length) return null;
+      await raf.setPosition(cdOffset);
+      final cd = await raf.read(cdSize);
+      if (cd.length < cdSize) return null;
+      final bd = ByteData.sublistView(cd);
       String? plistName;
+      ({int offset, int method, int compSize, int uncompSize})? plistEntry;
       var hasExtensions = false;
-      for (final name in entries.keys) {
+      var pos = 0;
+      for (var n = 0; n < count && pos + 46 <= cd.length; n++) {
+        if (bd.getUint32(pos, Endian.little) != 0x02014b50) break;
+        final method = bd.getUint16(pos + 10, Endian.little);
+        var compSize = bd.getUint32(pos + 20, Endian.little);
+        var uncompSize = bd.getUint32(pos + 24, Endian.little);
+        final nameLen = bd.getUint16(pos + 28, Endian.little);
+        final extraLen = bd.getUint16(pos + 30, Endian.little);
+        final commentLen = bd.getUint16(pos + 32, Endian.little);
+        var localOffset = bd.getUint32(pos + 42, Endian.little);
+        if (pos + 46 + nameLen + extraLen + commentLen > cd.length) break;
+        final name = utf8.decode(
+          cd.sublist(pos + 46, pos + 46 + nameLen),
+          allowMalformed: true,
+        );
+        // ZIP64 扩展字段（0x0001）：按序补 uncomp/comp/offset。
+        if (uncompSize == 0xFFFFFFFF ||
+            compSize == 0xFFFFFFFF ||
+            localOffset == 0xFFFFFFFF) {
+          var epos = pos + 46 + nameLen;
+          final eend = epos + extraLen;
+          while (epos + 4 <= eend) {
+            final tag = bd.getUint16(epos, Endian.little);
+            final size = bd.getUint16(epos + 2, Endian.little);
+            if (tag == 0x0001) {
+              var vpos = epos + 4;
+              if (uncompSize == 0xFFFFFFFF && vpos + 8 <= eend) {
+                uncompSize = bd.getUint64(vpos, Endian.little);
+                vpos += 8;
+              }
+              if (compSize == 0xFFFFFFFF && vpos + 8 <= eend) {
+                compSize = bd.getUint64(vpos, Endian.little);
+                vpos += 8;
+              }
+              if (localOffset == 0xFFFFFFFF && vpos + 8 <= eend) {
+                localOffset = bd.getUint64(vpos, Endian.little);
+              }
+            }
+            epos += 4 + size;
+          }
+        }
         if (name.contains('.appex/')) hasExtensions = true;
         if (RegExp(r'^Payload/[^/]+\.app/Info\.plist$').hasMatch(name)) {
           plistName = name;
+          plistEntry = (
+            offset: localOffset,
+            method: method,
+            compSize: compSize,
+            uncompSize: uncompSize,
+          );
         }
+        pos += 46 + nameLen + extraLen + commentLen;
       }
-      if (plistName == null) return null;
-      final data = _zipExtract(bytes, entries[plistName]!);
-      if (data == null) return null;
+      if (plistName == null || plistEntry == null) return null;
+      final entry = plistEntry;
+      // Info.plist 上限：压缩 4MB / 解压 8MB，防解压炸弹。
+      if (entry.compSize <= 0 ||
+          entry.compSize > 4 * 1024 * 1024 ||
+          entry.uncompSize > 8 * 1024 * 1024) {
+        return null;
+      }
+      if (entry.offset + 30 > length) return null;
+      await raf.setPosition(entry.offset);
+      final header = await raf.read(30);
+      final headerBd = ByteData.sublistView(header);
+      if (header.length < 30 ||
+          headerBd.getUint32(0, Endian.little) != 0x04034b50) {
+        return null;
+      }
+      final localNameLen = headerBd.getUint16(26, Endian.little);
+      final localExtraLen = headerBd.getUint16(28, Endian.little);
+      final dataStart = entry.offset + 30 + localNameLen + localExtraLen;
+      if (dataStart + entry.compSize > length) return null;
+      await raf.setPosition(dataStart);
+      final comp = await raf.read(entry.compSize);
+      if (comp.length < entry.compSize) return null;
+      final Uint8List data;
+      if (entry.method == 0) {
+        data = comp;
+      } else if (entry.method == 8) {
+        data = Uint8List.fromList(ZLibDecoder(raw: true).convert(comp));
+        if (data.length > 8 * 1024 * 1024) return null;
+      } else {
+        return null;
+      }
       final dict = _parsePlist(data);
       if (dict == null) return null;
       final bundleId = '${dict['CFBundleIdentifier'] ?? ''}';
@@ -131,61 +298,9 @@ class PlatformBridge {
       );
     } catch (_) {
       return null;
+    } finally {
+      await raf?.close().catchError((_) {});
     }
-  }
-
-  static Map<String, ({int offset, int method, int compSize})> _zipEntries(
-    Uint8List b,
-  ) {
-    final out = <String, ({int offset, int method, int compSize})>{};
-    final bd = ByteData.sublistView(b);
-    // 找 End of Central Directory
-    var eocd = -1;
-    for (var i = b.length - 22; i >= 0 && i > b.length - 66000; i--) {
-      if (bd.getUint32(i, Endian.little) == 0x06054b50) {
-        eocd = i;
-        break;
-      }
-    }
-    if (eocd < 0) return out;
-    final count = bd.getUint16(eocd + 10, Endian.little);
-    var pos = bd.getUint32(eocd + 16, Endian.little);
-    for (var n = 0; n < count && pos + 46 <= b.length; n++) {
-      if (bd.getUint32(pos, Endian.little) != 0x02014b50) break;
-      final method = bd.getUint16(pos + 10, Endian.little);
-      final compSize = bd.getUint32(pos + 20, Endian.little);
-      final nameLen = bd.getUint16(pos + 28, Endian.little);
-      final extraLen = bd.getUint16(pos + 30, Endian.little);
-      final commentLen = bd.getUint16(pos + 32, Endian.little);
-      final localOffset = bd.getUint32(pos + 42, Endian.little);
-      final name = utf8.decode(
-        b.sublist(pos + 46, pos + 46 + nameLen),
-        allowMalformed: true,
-      );
-      out[name] = (offset: localOffset, method: method, compSize: compSize);
-      pos += 46 + nameLen + extraLen + commentLen;
-    }
-    return out;
-  }
-
-  static Uint8List? _zipExtract(
-    Uint8List b,
-    ({int offset, int method, int compSize}) e,
-  ) {
-    final bd = ByteData.sublistView(b);
-    final pos = e.offset;
-    if (pos + 30 > b.length || bd.getUint32(pos, Endian.little) != 0x04034b50) {
-      return null;
-    }
-    final nameLen = bd.getUint16(pos + 26, Endian.little);
-    final extraLen = bd.getUint16(pos + 28, Endian.little);
-    final start = pos + 30 + nameLen + extraLen;
-    final comp = b.sublist(start, start + e.compSize);
-    if (e.method == 0) return Uint8List.fromList(comp);
-    if (e.method == 8) {
-      return Uint8List.fromList(ZLibDecoder(raw: true).convert(comp));
-    }
-    return null;
   }
 
   static Map<String, Object?>? _parsePlist(Uint8List data) {
@@ -502,18 +617,41 @@ class PlatformBridge {
     return (r.ok, r.error, r.expiryMs);
   }
 
+  /// 签名链各方法时限：登录/验证码 3 分钟，安装/续签 15 分钟
+  /// （大包重签+传输 legit 慢）；导入含用户选文件，不设时限。
+  /// 超时明确报错不假死，原生任务可能仍在跑，文案如实说明。
+  static Duration? _sideloadDeadline(String method) => switch (method) {
+    'signInAppleId' || 'submitTwoFactor' => const Duration(minutes: 3),
+    'installInApp' ||
+    'installWithCertificate' ||
+    'renew' => const Duration(minutes: 15),
+    _ => null,
+  };
+
   Future<({bool ok, String error, String code, int expiryMs})>
   _invokeSideloadDetailed(String method, Map<String, Object?> args) async {
     try {
-      final raw = await _sideload.invokeMapMethod<dynamic, dynamic>(
-        method,
-        args,
-      );
+      final future = _sideload.invokeMapMethod<dynamic, dynamic>(method, args);
+      final deadline = _sideloadDeadline(method);
+      final raw = deadline == null
+          ? await future
+          : await future.timeout(deadline);
       return (
         ok: raw?['ok'] == true,
         error: _s(raw?['error']),
         code: _s(raw?['code']),
         expiryMs: _i(raw?['expiryMs'] ?? raw?['expiresAtMs']),
+      );
+    } on TimeoutException {
+      return (
+        ok: false,
+        error: tr(
+          '操作超时未返回（原生任务可能仍在进行），请稍后查看记录或重试',
+          'Timed out waiting for the native task, which may still be '
+              'running; check records later or retry',
+        ),
+        code: 'timeout',
+        expiryMs: 0,
       );
     } on PlatformException catch (e) {
       return (
@@ -755,12 +893,14 @@ class PlatformBridge {
     String id,
     String title,
     String body,
-    int atMs,
-  ) => _invokeBool('scheduleExpiryNotification', {
+    int atMs, {
+    String url = 'gitapps://renew',
+  }) => _invokeBool('scheduleExpiryNotification', {
     'id': id,
     'title': title,
     'body': body,
     'atMs': atMs,
+    'url': url,
   });
 
   /// iOS 无电池优化豁免概念。

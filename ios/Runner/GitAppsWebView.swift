@@ -160,7 +160,22 @@ final class GitAppsWebView: NSObject, FlutterPlatformView, WKNavigationDelegate,
                 result(nil)
             }
         } else {
-            result(nil)
+            // iOS 15 无 WKWebView.find：JS window.find 兜底，
+            // 必回 findResult，不永久「查找中」。
+            let escaped = text
+                .replacingOccurrences(of: "\\", with: "\\\\")
+                .replacingOccurrences(of: "'", with: "\\'")
+                .replacingOccurrences(of: "\n", with: " ")
+                .replacingOccurrences(of: "\r", with: " ")
+            let script = "window.find('\(escaped)', false, \(!forward), true)"
+            webView.evaluateJavaScript(script) { [weak self] value, _ in
+                let found = (value as? Bool) ?? false
+                self?.channel.invokeMethod("findResult", arguments: [
+                    "active": found ? 1 : 0,
+                    "total": found ? 1 : 0,
+                ])
+                result(nil)
+            }
         }
     }
 
@@ -245,6 +260,16 @@ final class GitAppsWebView: NSObject, FlutterPlatformView, WKNavigationDelegate,
             return
         }
         decisionHandler(.allow)
+    }
+
+    /// WebContent 进程被系统杀（内存压力）：自恢复重载当前页，
+    /// 不留白屏。
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        if webView.url != nil {
+            webView.reload()
+        } else if let url = URL(string: "about:blank") {
+            webView.load(URLRequest(url: url))
+        }
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {

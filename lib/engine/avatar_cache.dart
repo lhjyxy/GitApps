@@ -23,6 +23,14 @@ class AvatarDiskCache {
   static const _maxDiskFiles = 160;
   static const _maxBytes = 1024 * 1024;
 
+  /// 磁盘头像 TTL 24 小时：新鲜期内只读盘不联网，
+  /// 过期才后台刷新（warm/fetch 口径一致）。
+  static const ttl = Duration(hours: 24);
+
+  /// 内存字节上限 8MB（与张数双限，先到先淘汰）。
+  static const _maxMemoryBytes = 8 * 1024 * 1024;
+  int _memoryBytes = 0;
+
   void configure(String supportDir) {
     _dir = '$supportDir/avatar_cache';
   }
@@ -45,10 +53,33 @@ class AvatarDiskCache {
   }
 
   void _remember(String url, Uint8List bytes) {
-    _memory.remove(url);
+    final old = _memory.remove(url);
+    if (old != null) _memoryBytes -= old.length;
     _memory[url] = bytes;
-    while (_memory.length > _maxMemory) {
-      _memory.remove(_memory.keys.first);
+    _memoryBytes += bytes.length;
+    while (_memory.length > _maxMemory || _memoryBytes > _maxMemoryBytes) {
+      final first = _memory.keys.first;
+      _memoryBytes -= _memory.remove(first)?.length ?? 0;
+    }
+  }
+
+  /// 内存压力时只清内存层，磁盘旧图保留可回填。
+  void clearMemory() {
+    _memory.clear();
+    _memoryBytes = 0;
+  }
+
+  /// 磁盘头像是否仍在 TTL 内（新鲜不重复联网）。
+  Future<bool> isFreshOnDisk(String url) async {
+    final dir = _dir;
+    if (dir == null || url.isEmpty) return false;
+    try {
+      final file = File('$dir/${_fileName(url)}');
+      if (!await file.exists()) return false;
+      final modified = (await file.stat()).modified;
+      return DateTime.now().difference(modified) < ttl;
+    } catch (_) {
+      return false;
     }
   }
 
@@ -61,11 +92,13 @@ class AvatarDiskCache {
     try {
       final file = File('$dir/${_fileName(url)}');
       if (!await file.exists()) return null;
+      // 先查大小再读，损坏/超大缓存文件不整读入内存。
+      if (await file.length() > _maxBytes) return null;
       final bytes = await file.readAsBytes();
       if (bytes.isEmpty || bytes.length > _maxBytes) return null;
       _remember(url, bytes);
-      // 触碰修改时间，磁盘淘汰按最近使用保留。
-      unawaited(file.setLastModified(DateTime.now()).catchError((_) {}));
+      // 不触碰修改时间：mtime 是 TTL 的拉取时刻，触碰会让
+      // 过期头像永远新鲜、永不刷新。
       return bytes;
     } catch (_) {
       return null;
@@ -179,7 +212,9 @@ class AvatarDiskCache {
       while (index < queue.length) {
         final url = queue[index++];
         if (memoryHit(url) != null) continue;
-        if (await readDisk(url) != null) continue;
+        final disk = await readDisk(url);
+        // TTL 内旧图直接用不联网；过期才后台刷新替换。
+        if (disk != null && await isFreshOnDisk(url)) continue;
         await fetch(url, store: true);
       }
     }
@@ -189,7 +224,7 @@ class AvatarDiskCache {
 
   /// 清空头像缓存（数据管理清缓存时一并清，内存+磁盘）。
   Future<void> clear() async {
-    _memory.clear();
+    clearMemory();
     final dir = _dir;
     if (dir == null) return;
     try {

@@ -37,6 +37,30 @@ class ChangelogEntry {
 const changelogEntries = <ChangelogEntry>[
   ChangelogEntry(
     version: '1.5.1.4',
+    versionCode: 79,
+    items: [
+      (
+        'iOS 开发者预览版3（测试版，非正式版）：以兼容性与闪退修复'
+            '为先——大安装包解析/安装不再整包占内存，语音搜索、'
+            '长列表、网页与登录等闪退源逐项修复并加全局错误兜底；'
+            '深链、发热/低电量/减透明时玻璃自动降级、横屏形态、'
+            '启动首帧与头像缓存优化。灵动岛仍默认关闭。'
+            '未真机验证，请按验收清单实测后反馈',
+        'iOS developer preview 3 (test build, not stable): '
+            'compatibility and crash fixes first — large package '
+            'parsing/install no longer loads whole files into '
+            'memory, voice search, long lists, web view and '
+            'sign-in crash sources fixed with a global error '
+            'fallback; deep links, automatic glass downgrade on '
+            'heat/low power/reduce transparency, landscape form, '
+            'first-frame and avatar cache improvements. Live '
+            'Activities remain off by default. Not yet verified '
+            'on a real device',
+      ),
+    ],
+  ),
+  ChangelogEntry(
+    version: '1.5.1.4',
     versionCode: 78,
     items: [
       (

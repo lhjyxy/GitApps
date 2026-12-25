@@ -505,6 +505,9 @@ class _AvatarState extends State<Avatar> {
       if (!mounted || widget.url != url) return;
       if (disk != null) setState(() => _bytes = disk);
     }
+    // TTL 24 小时内旧图直接用，不重复联网；过期才后台刷新。
+    if (_bytes != null && await cache.isFreshOnDisk(url)) return;
+    if (!mounted || widget.url != url) return;
     // 后台联网刷新：主要界面或已有旧图才回写缓存，
     // 次要界面新头像只显示不落盘。刷新失败保留旧图不闪占位。
     final fresh = await cache.fetch(
@@ -993,120 +996,169 @@ class RepoRow extends StatelessWidget {
             VersionVerdict.newer;
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 5, 16, 5),
-      child: Card(
-        padding: const EdgeInsets.all(14),
-        onPressed: () {
-          tapHaptic();
-          onPressed();
-        },
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Avatar(
-              url: repo.ownerAvatar,
-              size: 52,
-              radius: 15,
-              cacheable: true,
-            ),
-            const SizedBox(width: 13),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      Expanded(
-                        child: Text(
-                          repo.repoName,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: AppTextStyle.headline.of(context),
-                        ),
-                      ),
-                      const GlyphIcon(Glyphs.chevronForward, size: 15),
-                    ],
-                  ),
-                  Text(
-                    repo.fullName,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: AppTextStyle.footnote
-                        .of(context)
-                        .copyWith(color: scheme.primary),
-                  ),
-                  if (repo.description.isNotEmpty) ...[
-                    const SizedBox(height: 5),
-                    AutoTranslatedText(
-                      text: repo.description,
-                      enabled:
-                          (state?.settings.autoTranslate ?? true) &&
-                          (state?.settings.autoTranslateCards ?? true) &&
-                          // 顶栏翻译按钮默认关：关时卡片显示原文，
-                          // 点按钮开启后才译（状态持久化）。
-                          (state?.settings.tabBarTranslate ?? false),
-                      maxLines: 2,
-                      style: AppTextStyle.subheadline
-                          .of(context)
-                          .copyWith(color: scheme.onSurfaceVariant),
-                    ),
-                  ],
-                  const SizedBox(height: 9),
-                  // 元数据优先级：星标/下载量最前完整显示，版本号/语言
-                  // 限宽省略排后，长标签不再把下载量顶到下一行/挤掉。
-                  Wrap(
-                    spacing: 6,
-                    runSpacing: 6,
-                    children: [
-                      if (installed != null)
-                        MetaChip(
-                          label: hasUpdate
-                              ? tr(
-                                  '✓ 已安装 ${installed.versionName} · 有新版',
-                                  '✓ Installed ${installed.versionName} · Update available',
-                                )
-                              : tr(
-                                  '✓ 已安装 ${installed.versionName}',
-                                  '✓ Installed ${installed.versionName}',
-                                ),
-                          emphasized: true,
-                          maxWidth: 200,
-                        ),
-                      if (repo.stars > 0 || showMetaAlways)
-                        MetaChip(label: '★ ${formatCount(repo.stars)}'),
-                      if (showMetaAlways)
-                        MetaChip(label: '⑂ ${formatCount(repo.forks)}'),
-                      if (repo.downloadCount > 0 || showMetaAlways)
-                        MetaChip(label: '↓ ${formatCount(repo.downloadCount)}'),
-                      if (repo.latestTag.isNotEmpty)
-                        MetaChip(
-                          label: repo.latestTag,
-                          emphasized: true,
-                          maxWidth: 120,
-                        ),
-                      if (repo.language.isNotEmpty)
-                        MetaChip(label: repo.language, maxWidth: 96),
-                    ],
-                  ),
-                  if (state != null) ...[
-                    const SizedBox(height: 8),
-                    Align(
-                      alignment: Alignment.centerRight,
-                      child: installed != null && !hasUpdate
-                          ? _CardOpenButton(app: installed)
-                          : _CardDownloadButton(
-                              repo: repo,
-                              state: state,
-                              label: hasUpdate ? tr('更新', 'Update') : null,
-                            ),
-                    ),
-                  ],
-                ],
+      child: GestureDetector(
+        // 长按菜单：收藏/分享/复制链接/系统浏览器打开。
+        onLongPress: () => _showRepoMenu(context, state),
+        child: Card(
+          padding: const EdgeInsets.all(14),
+          onPressed: () {
+            tapHaptic();
+            onPressed();
+          },
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Avatar(
+                url: repo.ownerAvatar,
+                size: 52,
+                radius: 15,
+                cacheable: true,
               ),
-            ),
-          ],
+              const SizedBox(width: 13),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            repo.repoName,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: AppTextStyle.headline.of(context),
+                          ),
+                        ),
+                        const GlyphIcon(Glyphs.chevronForward, size: 15),
+                      ],
+                    ),
+                    Text(
+                      repo.fullName,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: AppTextStyle.footnote
+                          .of(context)
+                          .copyWith(color: scheme.primary),
+                    ),
+                    if (repo.description.isNotEmpty) ...[
+                      const SizedBox(height: 5),
+                      AutoTranslatedText(
+                        text: repo.description,
+                        enabled:
+                            (state?.settings.autoTranslate ?? true) &&
+                            (state?.settings.autoTranslateCards ?? true) &&
+                            // 顶栏翻译按钮默认关：关时卡片显示原文，
+                            // 点按钮开启后才译（状态持久化）。
+                            (state?.settings.tabBarTranslate ?? false),
+                        maxLines: 2,
+                        style: AppTextStyle.subheadline
+                            .of(context)
+                            .copyWith(color: scheme.onSurfaceVariant),
+                      ),
+                    ],
+                    const SizedBox(height: 9),
+                    // 元数据优先级：星标/下载量最前完整显示，版本号/语言
+                    // 限宽省略排后，长标签不再把下载量顶到下一行/挤掉。
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: [
+                        if (installed != null)
+                          MetaChip(
+                            label: hasUpdate
+                                ? tr(
+                                    '✓ 已安装 ${installed.versionName} · 有新版',
+                                    '✓ Installed ${installed.versionName} · Update available',
+                                  )
+                                : tr(
+                                    '✓ 已安装 ${installed.versionName}',
+                                    '✓ Installed ${installed.versionName}',
+                                  ),
+                            emphasized: true,
+                            maxWidth: 200,
+                          ),
+                        if (repo.stars > 0 || showMetaAlways)
+                          MetaChip(label: '★ ${formatCount(repo.stars)}'),
+                        if (showMetaAlways)
+                          MetaChip(label: '⑂ ${formatCount(repo.forks)}'),
+                        if (repo.downloadCount > 0 || showMetaAlways)
+                          MetaChip(
+                            label: '↓ ${formatCount(repo.downloadCount)}',
+                          ),
+                        if (repo.latestTag.isNotEmpty)
+                          MetaChip(
+                            label: repo.latestTag,
+                            emphasized: true,
+                            maxWidth: 120,
+                          ),
+                        if (repo.language.isNotEmpty)
+                          MetaChip(label: repo.language, maxWidth: 96),
+                      ],
+                    ),
+                    if (state != null) ...[
+                      const SizedBox(height: 8),
+                      Align(
+                        alignment: Alignment.centerRight,
+                        child: installed != null && !hasUpdate
+                            ? _CardOpenButton(app: installed)
+                            : _CardDownloadButton(
+                                repo: repo,
+                                state: state,
+                                label: hasUpdate ? tr('更新', 'Update') : null,
+                              ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );
+  }
+
+  Future<void> _showRepoMenu(BuildContext context, AppState? state) async {
+    tapHaptic();
+    final url = repo.htmlUrl.isNotEmpty
+        ? repo.htmlUrl
+        : 'https://github.com/${repo.fullName}';
+    final favorite = state?.isFavorite(repo.fullName) ?? false;
+    final chosen = await showChoiceSheet(
+      context,
+      title: repo.fullName,
+      labels: [
+        if (state != null)
+          favorite ? tr('取消收藏', 'Remove favorite') : tr('收藏', 'Favorite'),
+        tr('分享链接', 'Share link'),
+        tr('复制链接', 'Copy link'),
+        tr('在系统浏览器打开', 'Open in system browser'),
+      ],
+      current: -1,
+    );
+    if (chosen == null || !context.mounted) return;
+    var index = chosen;
+    if (state != null) {
+      if (index == 0) {
+        await state.toggleFavorite(repo);
+        return;
+      }
+      index--;
+    }
+    switch (index) {
+      case 0:
+        await PlatformBridge.instance.shareText(url, title: repo.fullName);
+      case 1:
+        await Clipboard.setData(ClipboardData(text: url));
+        if (context.mounted) {
+          showBanner(context, tr('链接已复制', 'Link copied'));
+        }
+      case 2:
+        final ok = await PlatformBridge.instance.openUrl(url);
+        if (!ok && context.mounted) {
+          showBanner(context, tr('打开失败', 'Failed to open'), error: true);
+        }
+    }
   }
 }
 
@@ -1427,7 +1479,16 @@ class FrameStats {
   static final FrameStats instance = FrameStats._();
 
   int frames = 0;
-  int jankFrames = 0; // build+raster > 16.7ms
+  int jankFrames = 0; // build+raster 超一帧预算（按刷新率）
+
+  /// 帧预算毫秒：120Hz 为 8.3ms、60Hz 为 16.7ms，
+  /// 由 main 按 display refreshRate 注入。
+  double frameBudgetMs = 16.7;
+
+  void setRefreshRate(double hz) {
+    if (hz > 0) frameBudgetMs = 1000 / hz;
+  }
+
   double totalMs = 0;
   double maxMs = 0;
   bool _started = false;
@@ -1442,7 +1503,7 @@ class FrameStats {
       frames++;
       totalMs += ms;
       if (ms > maxMs) maxMs = ms;
-      if (ms > 16.7) jankFrames++;
+      if (ms > frameBudgetMs) jankFrames++;
     }
   }
 

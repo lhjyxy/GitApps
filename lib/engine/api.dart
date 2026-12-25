@@ -13,6 +13,7 @@ import 'l10n.dart';
 
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'accelerator.dart';
 import 'downloader.dart';
@@ -227,6 +228,29 @@ class Api {
     return _getTextOnce(url, timeout: timeout);
   }
 
+  /// 响应字节上限 16MB：超限抛 ApiException 触发换源/兜底，
+  /// 不整段 join 撑爆内存（闪退源）。
+  static const maxResponseBytes = 16 * 1024 * 1024;
+
+  Future<String> _readBounded(HttpClientResponse response) async {
+    if (response.contentLength > maxResponseBytes) {
+      await response.drain<void>().catchError((_) {});
+      throw ApiException(
+        tr('服务器响应过大，已切换其他来源', 'Server response too large; switching source'),
+      );
+    }
+    final builder = BytesBuilder(copy: false);
+    await for (final chunk in response) {
+      builder.add(chunk);
+      if (builder.length > maxResponseBytes) {
+        throw ApiException(
+          tr('服务器响应过大，已切换其他来源', 'Server response too large; switching source'),
+        );
+      }
+    }
+    return utf8.decode(builder.takeBytes(), allowMalformed: true);
+  }
+
   Future<String> _getTextOnce(
     String url, {
     Duration timeout = const Duration(seconds: 25),
@@ -242,10 +266,7 @@ class Api {
         request.headers.set('X-Accel-Key', serviceKey);
       }
       final response = await request.close().timeout(timeout);
-      final text = await response
-          .transform(utf8.decoder)
-          .join()
-          .timeout(timeout);
+      final text = await _readBounded(response).timeout(timeout);
       if (response.statusCode < 200 || response.statusCode > 299) {
         throw ApiException(
           _statusHint(response),
@@ -321,9 +342,7 @@ class Api {
     try {
       final o = _mapOf(
         _decode(
-          await _getText(
-            '${_backend}feed?platform=ios&page=$page&limit=40',
-          ),
+          await _getText('${_backend}feed?platform=ios&page=$page&limit=40'),
         ),
       );
       final items = _toRepos(o['items']);
@@ -351,8 +370,9 @@ class Api {
           '${_backend}categories/${Uri.encodeComponent(category)}/ios',
         ),
       );
-      if (decoded is List) return _toRepos(decoded);
-      return _toRepos(_mapOf(decoded)['items']);
+      // 分类榜截断 60：整榜整段构建是卡顿/闪退源，补量走分页。
+      if (decoded is List) return _toRepos(decoded).take(60).toList();
+      return _toRepos(_mapOf(decoded)['items']).take(60).toList();
     } on ApiException {
       final sort = category == 'new-releases' ? 'updated' : 'stars';
       return _githubSearchRepos('topic:ios', page: 1, sort: sort);
@@ -1002,8 +1022,7 @@ class Api {
         throw last ?? ApiException(tr('镜像不可用', 'Mirror is not available'));
     }
     final items = _toGithubRepos(decoded);
-    int rank(Repo r) =>
-        r.hasIosInstaller ? 0 : (r.installerUnknown ? 1 : 2);
+    int rank(Repo r) => r.hasIosInstaller ? 0 : (r.installerUnknown ? 1 : 2);
     items.sort((a, b) {
       final byRank = rank(a).compareTo(rank(b));
       return byRank != 0 ? byRank : b.stars.compareTo(a.stars);
@@ -1391,7 +1410,7 @@ class Api {
       request.write(json);
       // 识别不设超时（lhj 定版）：等服务端返回为止，不中途掐断。
       final response = await request.close();
-      final text = await response.transform(utf8.decoder).join();
+      final text = await _readBounded(response);
       if (response.statusCode < 200 || response.statusCode > 299) {
         throw ApiException(
           response.statusCode == 403 || response.statusCode == 429
@@ -1518,19 +1537,33 @@ class Api {
   }
 
   // ---- 解析（全部安全解析） ----
-  List<Repo> _toRepos(Object? raw) => (raw is List ? raw : const [])
-      .map(safeMap)
-      .whereType<Map<String, dynamic>>()
-      .map(_parseBackendRepo)
-      .where((r) => r.fullName.contains('/'))
-      .toList();
+  /// 解析即去重（fullName 小写）+ 截断：重复 ValueKey 会让
+  /// 列表构建异常灰屏，超长结果整段构建卡顿/闪退。
+  List<Repo> _dedupeRepos(Iterable<Repo> repos, {int cap = 100}) {
+    final seen = <String>{};
+    final out = <Repo>[];
+    for (final repo in repos) {
+      if (!repo.fullName.contains('/')) continue;
+      if (!seen.add(repo.fullName.toLowerCase())) continue;
+      out.add(repo);
+      if (out.length >= cap) break;
+    }
+    return out;
+  }
 
-  List<Repo> _toGithubRepos(Object? raw) => (raw is List ? raw : const [])
-      .map(safeMap)
-      .whereType<Map<String, dynamic>>()
-      .map(_parseGithubRepo)
-      .where((r) => r.fullName.contains('/'))
-      .toList();
+  List<Repo> _toRepos(Object? raw) => _dedupeRepos(
+    (raw is List ? raw : const [])
+        .map(safeMap)
+        .whereType<Map<String, dynamic>>()
+        .map(_parseBackendRepo),
+  );
+
+  List<Repo> _toGithubRepos(Object? raw) => _dedupeRepos(
+    (raw is List ? raw : const [])
+        .map(safeMap)
+        .whereType<Map<String, dynamic>>()
+        .map(_parseGithubRepo),
+  );
 
   Repo _parseBackendRepo(Map<String, dynamic> o) {
     final owner = safeMap(o['owner']);

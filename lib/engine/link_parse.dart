@@ -185,3 +185,70 @@ bool isGithubLinkHost(String host) {
   }
   return (kind: GithubLinkKind.web, value: uri.toString());
 }
+
+/// 应用自身深链（gitapps://）与外部文件（file:// .ipa/.tipa/.json）
+/// 分类。未知 scheme/未知路径返回 null，调用方静默忽略，
+/// 不落「链接解析失败」。
+enum AppDeepLinkKind {
+  home,
+  search,
+  repo,
+  checkUpdates,
+  renew,
+  ipaFile,
+  jsonFile,
+}
+
+({AppDeepLinkKind kind, String value})? parseAppDeepLink(String raw) {
+  final uri = Uri.tryParse(raw.trim());
+  if (uri == null) return null;
+  final scheme = uri.scheme.toLowerCase();
+  if (scheme == 'file') {
+    final path = uri.toFilePath();
+    final lower = path.toLowerCase();
+    if (lower.endsWith('.ipa') || lower.endsWith('.tipa')) {
+      return (kind: AppDeepLinkKind.ipaFile, value: path);
+    }
+    if (lower.endsWith('.json')) {
+      return (kind: AppDeepLinkKind.jsonFile, value: path);
+    }
+    return null;
+  }
+  if (scheme != 'gitapps') return null;
+  // gitapps://search?q= 的 host 是动作名；gitapps:///search 亦认。
+  final segments = <String>[
+    if (uri.host.isNotEmpty) uri.host.toLowerCase(),
+    ...uri.pathSegments.where((e) => e.isNotEmpty),
+  ];
+  if (segments.isEmpty) return (kind: AppDeepLinkKind.home, value: '');
+  switch (segments.first) {
+    case 'home':
+    case 'shared':
+      return (kind: AppDeepLinkKind.home, value: '');
+    case 'search':
+      final q = uri.queryParameters['q']?.trim() ?? '';
+      return (kind: AppDeepLinkKind.search, value: q);
+    case 'repo':
+      if (segments.length >= 3) {
+        // Spotlight 标识形如 repo:owner/name，剥前缀再解析。
+        final owner = segments[1].startsWith('repo:')
+            ? segments[1].substring(5)
+            : segments[1];
+        final repo = parseRepoLink('$owner/${segments[2]}');
+        if (repo != null) {
+          return (
+            kind: AppDeepLinkKind.repo,
+            value: '${repo.owner}/${repo.repo}',
+          );
+        }
+      }
+      // Spotlight id 形如 repo:owner/name 时 segments 只有一段带冒号。
+      return null;
+    case 'check-updates':
+      return (kind: AppDeepLinkKind.checkUpdates, value: '');
+    case 'renew':
+      return (kind: AppDeepLinkKind.renew, value: '');
+    default:
+      return null;
+  }
+}

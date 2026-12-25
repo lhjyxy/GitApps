@@ -268,7 +268,7 @@ IosPickResult pickIosAsset(
 enum InstallMethod {
   /// 方式1 应用内安装：Apple ID 登录+配对后下载→重签→安装→续签
   /// 全在手机完成；免费账号 7 天/3 个，付费账号约 1 年。iOS 15+。
-  inApp('in_app', '应用内安装'),
+  inApp('inApp', '应用内安装'),
 
   /// 方式2 证书安装：导入自备 .p12+描述文件机内重签，约 1 年
   /// 不限量。iOS 16+。
@@ -276,7 +276,7 @@ enum InstallMethod {
 
   /// 方式3 巨魔/越狱安装：永久免续签、保留完整权限。
   /// 巨魔适用 iOS 14.0–17.0；已越狱走分享给 Lite/Filza。
-  trollStore('troll_store', '巨魔/越狱安装'),
+  trollStore('trollStore', '巨魔/越狱安装'),
 
   /// 方式4 容器运行：分享到 LiveContainer，突破免费账号 3 个
   /// 上限；不支持扩展/推送。iOS 15+。
@@ -290,8 +290,16 @@ enum InstallMethod {
   final String id;
   final String label;
 
-  static InstallMethod fromId(String? id) =>
-      values.firstWhere((m) => m.id == id, orElse: () => InstallMethod.share);
+  /// 统一 id 与设置/界面一致（inApp/trollStore）；旧记录里的
+  /// in_app/troll_store 别名继续认，续签不因改名走错方式。
+  static InstallMethod fromId(String? id) => switch (id) {
+    'in_app' => InstallMethod.inApp,
+    'troll_store' => InstallMethod.trollStore,
+    _ => values.firstWhere(
+      (m) => m.id == id,
+      orElse: () => InstallMethod.share,
+    ),
+  };
 }
 
 /// 可检测/已知的外部侧载工具。检测只是 canOpenURL 弱检测（只证明

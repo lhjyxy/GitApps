@@ -1,10 +1,10 @@
 name: gitapps
-description: "GitApps iOS 开发者预览版2（测试版，非正式版）"
+description: "GitApps iOS 开发者预览版3（测试版，非正式版）"
 publish_to: 'none'
 
-# iOS 开发者预览版2：CFBundleShortVersionString 1.5.1，build 1。
+# iOS 开发者预览版3：CFBundleShortVersionString 1.5.1，build 79。
 # 用户可见处写明测试版；不升正式版。
-version: 1.5.1+78
+version: 1.5.1+79
 
 environment:
   sdk: ^3.14.4

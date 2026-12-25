@@ -104,6 +104,8 @@ final class TwoFactorBridge: @unchecked Sendable {
         CheckedContinuation<TwoFactorResponse, Error>?
     private var notifyContinuation:
         CheckedContinuation<Bool, Never>?
+    private var codeRequested = false
+    private var finishedWithoutCode = false
     private(set) var task: Task<AuthSession, Error>?
 
     func setTask(_ task: Task<AuthSession, Error>) {
@@ -115,6 +117,7 @@ final class TwoFactorBridge: @unchecked Sendable {
         try await withCheckedThrowingContinuation { cont in
             lock.withLock {
                 codeContinuation = cont
+                codeRequested = true
                 notifyContinuation?.resume(returning: true)
                 notifyContinuation = nil
             }
@@ -125,8 +128,12 @@ final class TwoFactorBridge: @unchecked Sendable {
     func waitForCodeRequestOrFinish() async -> Bool {
         await withCheckedContinuation { cont in
             lock.withLock {
-                if codeContinuation != nil {
+                // 通知丢失竞态修复：requestCode/finish 可能先于
+                // wait 到达，靠状态标志回放，不挂死。
+                if codeRequested {
                     cont.resume(returning: true)
+                } else if finishedWithoutCode {
+                    cont.resume(returning: false)
                 } else {
                     notifyContinuation = cont
                 }
@@ -136,6 +143,7 @@ final class TwoFactorBridge: @unchecked Sendable {
 
     func finishWithoutCode() {
         lock.withLock {
+            finishedWithoutCode = true
             notifyContinuation?.resume(returning: false)
             notifyContinuation = nil
         }
@@ -155,6 +163,7 @@ final class TwoFactorBridge: @unchecked Sendable {
             codeContinuation?.resume(
                 returning: .cancel)
             codeContinuation = nil
+            finishedWithoutCode = true
             notifyContinuation?.resume(returning: false)
             notifyContinuation = nil
             task?.cancel()
@@ -196,6 +205,17 @@ public final class GitAppsSideloadEngine: @unchecked Sendable {
         return SideloadFailure(code, message)
     }
 
+    /// 先查大小再整读入：证书/配对/描述文件上限 16MB，
+    /// 超限明确报错不整读撑爆内存（闪退源）。
+    private func readCapped(_ path: String, maxBytes: Int = 16 * 1024 * 1024)
+        -> Data? {
+        let url = URL(fileURLWithPath: path)
+        guard let size = (try? FileManager.default
+            .attributesOfItem(atPath: path)[.size] as? NSNumber)?.intValue,
+              size > 0, size <= maxBytes else { return nil }
+        return try? Data(contentsOf: url)
+    }
+
     private func wrap(_ error: Error, _ what: String) -> SideloadFailure {
         if let failure = error as? SideloadFailure { return failure }
         return fail(.upstream, "\(what)失败：\(error.localizedDescription)")
@@ -206,11 +226,10 @@ public final class GitAppsSideloadEngine: @unchecked Sendable {
     public func importCertificate(p12Path: String, provisionPath: String,
                                   password: String) throws -> [String: Any] {
         emit(.importingCertificate, -1, "正在导入证书")
-        guard let p12 = try? Data(contentsOf: URL(fileURLWithPath: p12Path)),
-              let prov = try? Data(
-                contentsOf: URL(fileURLWithPath: provisionPath))
+        guard let p12 = readCapped(p12Path),
+              let prov = readCapped(provisionPath)
         else {
-            throw fail(.fileNotFound, "证书或描述文件不存在")
+            throw fail(.fileNotFound, "证书或描述文件不存在或过大（上限 16MB）")
         }
         let keyStore: KeyStore
         do {
@@ -277,9 +296,8 @@ public final class GitAppsSideloadEngine: @unchecked Sendable {
 
     public func importPairingFile(path: String) throws -> [String: Any] {
         emit(.importingPairing, -1, "正在导入配对文件")
-        guard let data = try? Data(contentsOf: URL(fileURLWithPath: path)),
-              data.count > 50 else {
-            throw fail(.fileNotFound, "配对文件不存在或不可读")
+        guard let data = readCapped(path), data.count > 50 else {
+            throw fail(.fileNotFound, "配对文件不存在、不可读或过大（上限 16MB）")
         }
         let text = String(decoding: data, as: UTF8.self)
         let looksLikePairing = text.contains("HostID")
@@ -494,8 +512,20 @@ public final class GitAppsSideloadEngine: @unchecked Sendable {
     private func installSignedIPA(at ipaURL: URL,
                                   bundleId: String) async throws {
         emit(.installing, -1, "正在安装")
+        // minimuxer sendIpaAfc 只收整包 Data，无法流式分片；
+        // 安装前查文件大小与可用内存，超限明确报错不崩。
+        let fileSize = (try? FileManager.default
+            .attributesOfItem(atPath: ipaURL.path)[.size] as? NSNumber)?
+            .int64Value ?? 0
+        let physical = Int64(ProcessInfo.processInfo.physicalMemory)
+        // 整包入内存 + 传输副本约需 2 倍包大小，留一半物理内存余量。
+        if fileSize <= 0 || fileSize * 2 > physical / 2 {
+            throw fail(
+                .upstream,
+                "安装包过大（\(fileSize / 1024 / 1024)MB），超出本机内存可承受范围，请改用分享给其他侧载工具或电脑安装")
+        }
         do {
-            let data = try Data(contentsOf: ipaURL)
+            let data = try Data(contentsOf: ipaURL, options: [.mappedIfSafe])
             try await Minimuxer.shared.core.sendIpaAfc(
                 bundleId: bundleId, ipaBytes: data)
             try await Minimuxer.shared.core.installIpa(bundleId: bundleId)
@@ -721,10 +751,10 @@ public final class GitAppsSideloadEngine: @unchecked Sendable {
             throw fail(.fileNotFound, "IPA 文件不存在")
         }
         guard hasCertificate(),
-              let p12 = try? Data(contentsOf: supportDir
-                .appendingPathComponent("cert.p12")),
-              let provData = try? Data(contentsOf: supportDir
-                .appendingPathComponent("cert.mobileprovision")),
+              let p12 = readCapped(supportDir
+                .appendingPathComponent("cert.p12").path),
+              let provData = readCapped(supportDir
+                .appendingPathComponent("cert.mobileprovision").path),
               let passwordData = KeychainStore.load(key: "cert.password")
         else {
             throw fail(.certificateInvalid, "尚未导入证书")
@@ -814,6 +844,7 @@ public final class GitAppsSideloadEngine: @unchecked Sendable {
                        "没有保留该应用的安装包，请重新下载安装一次")
         }
         emit(.renewing, -1, "正在续签")
+        // 统一 id（inApp/certificate）与旧别名都认，按正确方式分发。
         if method == "certificate" {
             // 证书续签保持原 bundle ID（不再加随机前缀，保数据）。
             return try await installWithCertificate(

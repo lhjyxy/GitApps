@@ -141,6 +141,14 @@ class _BrowserPageState extends State<BrowserPage> {
     super.dispose();
   }
 
+  /// fire-and-forget 通道调用统一兜底：原生未就绪/已销毁时
+  /// 不抛未捕获异步错误（闪退源）。
+  void _fire(String method, [Object? args]) {
+    final channel = _channel;
+    if (channel == null) return;
+    unawaited(channel.invokeMethod<void>(method, args).catchError((_) {}));
+  }
+
   void _onCreated(int id) {
     final channel = MethodChannel('com.lhjyxy99.gitapps/webview/$id');
     _channel = channel;
@@ -362,7 +370,7 @@ class _BrowserPageState extends State<BrowserPage> {
       );
       return;
     }
-    _channel?.invokeMethod('load', url);
+    _fire('load', url);
   }
 
   /// 执行自有 JS 并解码返回值（原生 evalJs 回 JSON 编码字符串，
@@ -1129,13 +1137,13 @@ class _BrowserPageState extends State<BrowserPage> {
         }
       case 'reload':
         _translatedUrl = '';
-        _channel?.invokeMethod('reload');
+        _fire('reload');
       case 'translate':
         _toggleTranslate();
       case 'forward':
-        _channel?.invokeMethod('forward');
+        _fire('forward');
       case 'stop':
-        _channel?.invokeMethod('stop');
+        _fire('stop');
       case 'copy':
         await Clipboard.setData(ClipboardData(text: _url));
         if (mounted) showBanner(context, tr('链接已复制', 'Link copied'));
@@ -1181,7 +1189,7 @@ class _BrowserPageState extends State<BrowserPage> {
   }
 
   void _closeFind() {
-    _channel?.invokeMethod('clearFind');
+    _fire('clearFind');
     setState(() {
       _finding = false;
       _findPending = false;
@@ -1382,7 +1390,7 @@ class _BrowserPageState extends State<BrowserPage> {
           }
         }
       case 'top':
-        _channel?.invokeMethod('scrollTop');
+        _fire('scrollTop');
       case 'cache':
         try {
           if (_channel == null) throw StateError('webview not ready');
@@ -1486,19 +1494,19 @@ class _BrowserPageState extends State<BrowserPage> {
                 btn(
                   Glyphs.chevronBack,
                   tr('后退', 'Back'),
-                  _canBack ? () => _channel?.invokeMethod('back') : null,
+                  _canBack ? () => _fire('back') : null,
                 ),
                 btn(
                   Glyphs.chevronForward,
                   tr('前进', 'Move forward'),
-                  _canForward ? () => _channel?.invokeMethod('forward') : null,
+                  _canForward ? () => _fire('forward') : null,
                 ),
                 btn(
                   loading ? AppGlyphs.pause : AppGlyphs.refresh,
                   loading ? tr('停止加载', 'Stop loading') : tr('刷新', 'Refresh'),
                   () {
                     if (!loading) _translatedUrl = '';
-                    _channel?.invokeMethod(loading ? 'stop' : 'reload');
+                    _fire(loading ? 'stop' : 'reload');
                   },
                 ),
                 btn(
@@ -1555,14 +1563,12 @@ class _BrowserPageState extends State<BrowserPage> {
             IconButton(
               onPressed: _findTotal == 0
                   ? null
-                  : () => _channel?.invokeMethod('findNext', false),
+                  : () => _fire('findNext', false),
               icon: const GlyphIcon(AppGlyphs.arrowUp),
               tooltip: tr('上一个', 'Previous'),
             ),
             IconButton(
-              onPressed: _findTotal == 0
-                  ? null
-                  : () => _channel?.invokeMethod('findNext', true),
+              onPressed: _findTotal == 0 ? null : () => _fire('findNext', true),
               icon: const GlyphIcon(Glyphs.chevronDown),
               tooltip: tr('下一个', 'Next'),
             ),
@@ -1583,7 +1589,7 @@ class _BrowserPageState extends State<BrowserPage> {
     return PopScope(
       canPop: !_canBack,
       onPopInvokedWithResult: (didPop, _) {
-        if (!didPop) _channel?.invokeMethod('back');
+        if (!didPop) _fire('back');
       },
       child: PrismScaffold(
         bar: prismBar(
@@ -1592,7 +1598,7 @@ class _BrowserPageState extends State<BrowserPage> {
             leading: GlassBackButton(
               onPressed: () {
                 if (_canBack) {
-                  _channel?.invokeMethod('back');
+                  _fire('back');
                 } else {
                   Navigator.of(context).maybePop();
                 }

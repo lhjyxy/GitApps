@@ -8,6 +8,7 @@ import 'package:prism_ui/icons/icons.dart';
 import 'package:prism_ui/prism_ui.dart';
 
 import '../engine/accelerator.dart';
+import '../engine/diagnostics.dart';
 import '../engine/api.dart';
 import '../engine/mirrors.dart';
 import '../engine/models.dart';
@@ -225,88 +226,99 @@ class _SettingsPageState extends State<SettingsPage> {
                 centerTitle: true,
               ),
             ),
-            body: SectionsView(
-              children: [
-                generateSection(
-                  title: tr(
-                    '全部线路（点按上移，开关启停）',
-                    'All routes (tap to move up, switch to toggle)',
-                  ),
-                  footer: tr(
-                    '默认免注册稳定线路优先、需注册排后；自动选线尊重此顺序。直连始终兜底。未填地址的需注册线路不参与选线。',
-                    'Stable no-registration routes first by default, registration routes last; auto selection respects this order. Direct is always the fallback. Registration routes without an address do not participate.',
-                  ),
-                  items: [
-                    for (var i = 0; i < routes.length; i++)
-                      DecorationListItem(
-                        leading: const GlyphIcon(AppGlyphs.link),
-                        title: Text(
-                          '${i + 1}. ${routes[i].name}'
-                          '${routes[i].requiresRegistration ? tr('（需注册）', ' (registration)') : tr('（免注册）', ' (no registration)')}',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                        subtitle: Text(
-                          '${_accelUsesLabel(routes[i])} · ${_accelLatencyLabel(routes[i].id)}'
-                          '${routes[i].manualOnly ? tr(' · 需手动导入，不自动选线', ' · Manual import, not auto-selected') : ''}'
-                          '${!routes[i].ready ? tr(' · 未填地址，不参与选线', ' · No address yet, not participating') : ''}'
-                          '${routes[i].note.isNotEmpty ? ' · ${routes[i].note}' : ''}',
-                          maxLines: 3,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                        trailing: Switch(
-                          value: routes[i].enabled,
-                          onChanged: (v) {
-                            _update((s) {
-                              s.accelRouteDisabled = v
-                                  ? s.accelRouteDisabled
-                                        .where((e) => e != routes[i].id)
-                                        .toList()
-                                  : [...s.accelRouteDisabled, routes[i].id];
-                            });
-                            refresh();
-                          },
-                        ),
-                        onPressed: () async {
-                          // 需注册/自填条目点按先给操作菜单，其余上移。
-                          if (routes[i].requiresRegistration ||
-                              routes[i].isCustom) {
-                            await _accelRouteActions(routes[i], refresh);
-                            return;
-                          }
-                          if (i == 0) return;
-                          _update((s) {
-                            final order = List<String>.of(s.accelRouteOrder);
-                            final idx = order.indexOf(routes[i].id);
-                            if (idx > 0) {
-                              order.insert(idx - 1, order.removeAt(idx));
-                              s.accelRouteOrder = order;
-                            }
-                          });
-                          refresh();
-                        },
+            // 懒构建：约百行线路只建可见行，整段构建是闪退源。
+            body: CustomScrollView(
+              slivers: [
+                SliverSections(
+                  slivers: [
+                    generateSliverSection<int>(
+                      title: tr(
+                        '全部线路（点按上移，开关启停）',
+                        'All routes (tap to move up, switch to toggle)',
                       ),
-                    DecorationListItem(
-                      leading: const GlyphIcon(AppGlyphs.refresh),
-                      title: Text(tr('恢复默认优先级', 'Restore default priority')),
-                      subtitle: Text(
-                        tr(
-                          '免注册稳定线路优先、需注册排后，不稳定线路默认关闭',
-                          'Stable no-registration routes first, registration last, unstable routes off by default',
-                        ),
+                      footer: tr(
+                        '默认免注册稳定线路优先、需注册排后；自动选线尊重此顺序。直连始终兜底。未填地址的需注册线路不参与选线。',
+                        'Stable no-registration routes first by default, registration routes last; auto selection respects this order. Direct is always the fallback. Registration routes without an address do not participate.',
                       ),
-                      onPressed: () {
-                        _update((s) {
-                          s.accelRouteOrder = defaultAccelRouteOrder(
-                            s.mirrorOrder,
-                          );
-                          s.accelRouteDisabled = List.of(
-                            defaultAccelRouteDisabled,
-                          );
-                          s.accelManualRouteId = '';
-                        });
-                        refresh();
-                      },
+                      items: [for (var i = 0; i < routes.length; i++) i, -1],
+                      itemBuilder: (i) => i >= 0
+                          ? DecorationListItem(
+                              leading: const GlyphIcon(AppGlyphs.link),
+                              title: Text(
+                                '${i + 1}. ${routes[i].name}'
+                                '${routes[i].requiresRegistration ? tr('（需注册）', ' (registration)') : tr('（免注册）', ' (no registration)')}',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                              subtitle: Text(
+                                '${_accelUsesLabel(routes[i])} · ${_accelLatencyLabel(routes[i].id)}'
+                                '${routes[i].manualOnly ? tr(' · 需手动导入，不自动选线', ' · Manual import, not auto-selected') : ''}'
+                                '${!routes[i].ready ? tr(' · 未填地址，不参与选线', ' · No address yet, not participating') : ''}'
+                                '${routes[i].note.isNotEmpty ? ' · ${routes[i].note}' : ''}',
+                                maxLines: 3,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                              trailing: Switch(
+                                value: routes[i].enabled,
+                                onChanged: (v) {
+                                  _update((s) {
+                                    s.accelRouteDisabled = v
+                                        ? s.accelRouteDisabled
+                                              .where((e) => e != routes[i].id)
+                                              .toList()
+                                        : [
+                                            ...s.accelRouteDisabled,
+                                            routes[i].id,
+                                          ];
+                                  });
+                                  refresh();
+                                },
+                              ),
+                              onPressed: () async {
+                                // 需注册/自填条目点按先给操作菜单，其余上移。
+                                if (routes[i].requiresRegistration ||
+                                    routes[i].isCustom) {
+                                  await _accelRouteActions(routes[i], refresh);
+                                  return;
+                                }
+                                if (i == 0) return;
+                                _update((s) {
+                                  final order = List<String>.of(
+                                    s.accelRouteOrder,
+                                  );
+                                  final idx = order.indexOf(routes[i].id);
+                                  if (idx > 0) {
+                                    order.insert(idx - 1, order.removeAt(idx));
+                                    s.accelRouteOrder = order;
+                                  }
+                                });
+                                refresh();
+                              },
+                            )
+                          : DecorationListItem(
+                              leading: const GlyphIcon(AppGlyphs.refresh),
+                              title: Text(
+                                tr('恢复默认优先级', 'Restore default priority'),
+                              ),
+                              subtitle: Text(
+                                tr(
+                                  '免注册稳定线路优先、需注册排后，不稳定线路默认关闭',
+                                  'Stable no-registration routes first, registration last, unstable routes off by default',
+                                ),
+                              ),
+                              onPressed: () {
+                                _update((s) {
+                                  s.accelRouteOrder = defaultAccelRouteOrder(
+                                    s.mirrorOrder,
+                                  );
+                                  s.accelRouteDisabled = List.of(
+                                    defaultAccelRouteDisabled,
+                                  );
+                                  s.accelManualRouteId = '';
+                                });
+                                refresh();
+                              },
+                            ),
                     ),
                   ],
                 ),
@@ -443,99 +455,112 @@ class _SettingsPageState extends State<SettingsPage> {
                 centerTitle: true,
               ),
             ),
-            body: SectionsView(
-              children: [
-                generateSection(
-                  title: tr(
-                    '全部镜像（点按上移，开关启停）',
-                    'Mirror all (tap to move up, switch to start and stop)',
-                  ),
-                  footer:
-                      tr(
-                        '共 ${order.length} 个，已开启 $enabledCount 个。下载按此顺序逐个尝试',
-                        'There are ${order.length} in total, $enabledCount has been opened. Download and try one by one in this order',
-                      ) +
-                      tr(
-                        '（最多 8 个后回退直连），搜索失败按此顺序切镜像（最多 6 个）。',
-                        '(Up to 8 and then fall back to direct connection). If the search fails, mirrors will be cut in this order (up to 6).',
-                      ) +
-                      tr(
-                        '公益镜像随时可能失效，备注含适配地区与状态；只代理公开链接，不带账号令牌。',
-                        'The community mirror may expire at any time, and the remarks include the adaptation region and status; it only acts as a proxy for public links, without account tokens.',
+            // 懒构建：93 行镜像只建可见行。
+            body: CustomScrollView(
+              slivers: [
+                SliverSections(
+                  slivers: [
+                    generateSliverSection<int>(
+                      title: tr(
+                        '全部镜像（点按上移，开关启停）',
+                        'Mirror all (tap to move up, switch to start and stop)',
                       ),
-                  items: [
-                    for (var i = 0; i < order.length; i++)
-                      if (byId[order[i]] != null)
-                        DecorationListItem(
-                          leading: const GlyphIcon(AppGlyphs.link),
-                          title: Text(
-                            '${i + 1}. ${byId[order[i]]!.name}',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
+                      footer:
+                          tr(
+                            '共 ${order.length} 个，已开启 $enabledCount 个。下载按此顺序逐个尝试',
+                            'There are ${order.length} in total, $enabledCount has been opened. Download and try one by one in this order',
+                          ) +
+                          tr(
+                            '（最多 8 个后回退直连），搜索失败按此顺序切镜像（最多 6 个）。',
+                            '(Up to 8 and then fall back to direct connection). If the search fails, mirrors will be cut in this order (up to 6).',
+                          ) +
+                          tr(
+                            '公益镜像随时可能失效，备注含适配地区与状态；只代理公开链接，不带账号令牌。',
+                            'The community mirror may expire at any time, and the remarks include the adaptation region and status; it only acts as a proxy for public links, without account tokens.',
                           ),
-                          subtitle: Text(
-                            '${byId[order[i]]!.region} · ${byId[order[i]]!.note}'
-                            '${byId[order[i]]!.status.isNotEmpty ? tr(' · 探活 ${byId[order[i]]!.status}', '· Status: ${byId[order[i]]!.status}') : ''}'
-                            '${i == 0 ? tr(' · 最高优先级', '·Highest priority') : tr(' · 点按上移一位', '· Tap to move up')}',
-                            maxLines: 3,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                          trailing: Switch(
-                            value: !disabled.contains(order[i]),
-                            onChanged: (v) {
-                              if (!v && enabledCount <= 1) {
-                                showBanner(
-                                  sheetContext,
-                                  tr(
-                                    '至少保留一个镜像开启',
-                                    'Keep at least one mirror open',
-                                  ),
-                                  error: true,
-                                );
-                                return;
-                              }
-                              _update((s) {
-                                s.mirrorDisabled = v
-                                    ? s.mirrorDisabled
-                                          .where((e) => e != order[i])
-                                          .toList()
-                                    : [...s.mirrorDisabled, order[i]];
-                              });
-                              setSheetState(() {});
-                            },
-                          ),
-                          onPressed: i == 0
-                              ? null
-                              : () {
+                      items: [
+                        for (var i = 0; i < order.length; i++)
+                          if (byId[order[i]] != null) i,
+                        -1,
+                      ],
+                      itemBuilder: (i) => i >= 0
+                          ? DecorationListItem(
+                              leading: const GlyphIcon(AppGlyphs.link),
+                              title: Text(
+                                '${i + 1}. ${byId[order[i]]!.name}',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                              subtitle: Text(
+                                '${byId[order[i]]!.region} · ${byId[order[i]]!.note}'
+                                '${byId[order[i]]!.status.isNotEmpty ? tr(' · 探活 ${byId[order[i]]!.status}', '· Status: ${byId[order[i]]!.status}') : ''}'
+                                '${i == 0 ? tr(' · 最高优先级', '·Highest priority') : tr(' · 点按上移一位', '· Tap to move up')}',
+                                maxLines: 3,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                              trailing: Switch(
+                                value: !disabled.contains(order[i]),
+                                onChanged: (v) {
+                                  if (!v && enabledCount <= 1) {
+                                    showBanner(
+                                      sheetContext,
+                                      tr(
+                                        '至少保留一个镜像开启',
+                                        'Keep at least one mirror open',
+                                      ),
+                                      error: true,
+                                    );
+                                    return;
+                                  }
                                   _update((s) {
-                                    final next = List<String>.of(s.mirrorOrder);
-                                    final item = next.removeAt(i);
-                                    next.insert(i - 1, item);
-                                    s.mirrorOrder = next;
+                                    s.mirrorDisabled = v
+                                        ? s.mirrorDisabled
+                                              .where((e) => e != order[i])
+                                              .toList()
+                                        : [...s.mirrorDisabled, order[i]];
                                   });
                                   setSheetState(() {});
                                 },
-                        ),
-                    DecorationListItem(
-                      leading: const GlyphIcon(AppGlyphs.refresh),
-                      title: Text(tr('恢复默认优先级', 'Restore default priority')),
-                      subtitle: Text(
-                        tr(
-                              'EdgeOne → gh-proxy.org → 香港 → Fastly CDN → IPv6 → gh-proxy.com…，',
-                              'EdgeOne → gh-proxy.org → Hong Kong → Fastly CDN → IPv6 → gh-proxy.com…,',
-                            ) +
-                            tr(
-                              '近期可靠组开启、失效/未实测组关闭',
-                              'Recently, the reliable group has been opened, and the invalid/untested group has been closed.',
+                              ),
+                              onPressed: i == 0
+                                  ? null
+                                  : () {
+                                      _update((s) {
+                                        final next = List<String>.of(
+                                          s.mirrorOrder,
+                                        );
+                                        final item = next.removeAt(i);
+                                        next.insert(i - 1, item);
+                                        s.mirrorOrder = next;
+                                      });
+                                      setSheetState(() {});
+                                    },
+                            )
+                          : DecorationListItem(
+                              leading: const GlyphIcon(AppGlyphs.refresh),
+                              title: Text(
+                                tr('恢复默认优先级', 'Restore default priority'),
+                              ),
+                              subtitle: Text(
+                                tr(
+                                      'EdgeOne → gh-proxy.org → 香港 → Fastly CDN → IPv6 → gh-proxy.com…，',
+                                      'EdgeOne → gh-proxy.org → Hong Kong → Fastly CDN → IPv6 → gh-proxy.com…,',
+                                    ) +
+                                    tr(
+                                      '近期可靠组开启、失效/未实测组关闭',
+                                      'Recently, the reliable group has been opened, and the invalid/untested group has been closed.',
+                                    ),
+                              ),
+                              onPressed: () {
+                                _update((s) {
+                                  s.mirrorOrder = List.of(defaultMirrorOrder);
+                                  s.mirrorDisabled = List.of(
+                                    defaultMirrorDisabled,
+                                  );
+                                });
+                                setSheetState(() {});
+                              },
                             ),
-                      ),
-                      onPressed: () {
-                        _update((s) {
-                          s.mirrorOrder = List.of(defaultMirrorOrder);
-                          s.mirrorDisabled = List.of(defaultMirrorDisabled);
-                        });
-                        setSheetState(() {});
-                      },
                     ),
                   ],
                 ),
@@ -1345,14 +1370,11 @@ class _SettingsPageState extends State<SettingsPage> {
         ),
         _switchRow(
           glyph: AppGlyphs.refresh,
-          title: tr(
-            '后台自动下载安装',
-            'Automatic download and installation in the background',
-          ),
+          title: tr('后台检查更新与续签到期', 'Background update & expiry checks'),
           subtitle:
               tr(
-                '默认关；开后系统择机唤醒检查更新与续签到期并通知',
-                'Off by default; when on, iOS wakes the app to check updates and signing expiry and notify you',
+                '默认关；开后系统择机唤醒做到期检查并本地通知，不会自动下载或安装',
+                'Off by default; when on, iOS wakes the app for expiry checks and local notifications; nothing downloads or installs automatically',
               ) +
               tr(
                 '（iOS 后台受限：系统择机唤醒检查并通知，安装需打开应用确认）',
@@ -1376,12 +1398,12 @@ class _SettingsPageState extends State<SettingsPage> {
                       )
                     : v
                     ? tr(
-                        '后台自动更新已开启，会立即检查一次',
-                        'Background automatic updates are turned on and will be checked immediately.',
+                        '后台检查已开启，系统择机唤醒检查到期并通知',
+                        'Background checks on; iOS will wake the app to check expiry and notify',
                       )
                     : tr(
-                        '后台自动更新已关闭，后台任务已取消',
-                        'Background automatic updates have been turned off and background tasks have been cancelled.',
+                        '后台检查已关闭，后台任务已取消',
+                        'Background checks off; background tasks cancelled',
                       ),
                 error: !ok,
               );
@@ -2330,6 +2352,27 @@ class _SettingsPageState extends State<SettingsPage> {
                   );
                 }
               : null,
+        ),
+        DecorationListItem(
+          leading: const GlyphIcon(AppGlyphs.log),
+          title: Text(tr('最近错误记录', 'Recent error log')),
+          subtitle: Text(
+            AppErrorLog.instance.entries.isEmpty
+                ? tr('暂无错误记录', 'No errors logged')
+                : AppErrorLog.instance.entries
+                      .take(3)
+                      .map((e) => '[${e.source}] ${e.message}')
+                      .join('\n'),
+            maxLines: 4,
+            overflow: TextOverflow.ellipsis,
+          ),
+          onPressed: AppErrorLog.instance.entries.isEmpty
+              ? null
+              : () {
+                  AppErrorLog.instance.clear();
+                  setState(() {});
+                  showBanner(context, tr('错误记录已清除', 'Error log cleared'));
+                },
         ),
         DecorationListItem(
           leading: const GlyphIcon(AppGlyphs.log),

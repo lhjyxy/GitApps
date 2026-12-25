@@ -11,6 +11,7 @@ import Speech
 import BackgroundTasks
 import CryptoKit
 import OSLog
+import UserNotifications
 #if canImport(VisionKit)
 import VisionKit
 #endif
@@ -172,12 +173,30 @@ final class GitAppsSystemFeatures: NSObject {
             result(["ok": false, "code": "unavailable", "error": "语音识别服务不可用"])
             return
         }
+        // 先配音频会话再取 format 装 tap：顺序反了在部分机型
+        // format 为 0 采样率，installTap 抛 NSException 闪退。
+        let session = AVAudioSession.sharedInstance()
+        do {
+            try session.setCategory(.record, mode: .measurement,
+                                    options: .duckOthers)
+            try session.setActive(true,
+                                  options: .notifyOthersOnDeactivation)
+        } catch {
+            result(["ok": false, "code": "audio_failed",
+                    "error": error.localizedDescription])
+            return
+        }
         let engine = AVAudioEngine()
         let request = SFSpeechAudioBufferRecognitionRequest()
         request.shouldReportPartialResults = false
         if #available(iOS 16.0, *) { request.addsPunctuation = true }
         let input = engine.inputNode
         let format = input.outputFormat(forBus: 0)
+        guard format.sampleRate > 0, format.channelCount > 0 else {
+            result(["ok": false, "code": "audio_failed",
+                    "error": "麦克风音频格式不可用"])
+            return
+        }
         input.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, _ in
             request.append(buffer)
         }
@@ -193,9 +212,6 @@ final class GitAppsSystemFeatures: NSObject {
             result(payload)
         }
         do {
-            let session = AVAudioSession.sharedInstance()
-            try session.setCategory(.record, mode: .measurement, options: .duckOthers)
-            try session.setActive(true, options: .notifyOthersOnDeactivation)
             engine.prepare()
             try engine.start()
         } catch {
@@ -260,8 +276,12 @@ final class GitAppsSystemFeatures: NSObject {
         BGTaskScheduler.shared.register(
             forTaskWithIdentifier: "com.lhjyxy99.gitapps.expiry-check",
             using: nil) { task in
+            // 任务体只读 App Groups 快照判断到期并发本地通知，
+            // 不唤醒 Dart、不假装已续签；完事续排下一次。
             GitAppsShared.defaults.set(Date().timeIntervalSince1970,
                                        forKey: "gitapps.lastExpiryCheck")
+            GitAppsSystemFeatures.shared.checkExpiryFromSnapshot()
+            GitAppsSystemFeatures.shared.scheduleBackgroundRefresh()
             task.setTaskCompleted(success: true)
         }
     }
@@ -278,13 +298,40 @@ final class GitAppsSystemFeatures: NSObject {
         let request = BGAppRefreshTaskRequest(
             identifier: "com.lhjyxy99.gitapps.refresh")
         request.earliestBeginDate = Date(timeIntervalSinceNow: 4 * 3600)
+        let expiry = BGAppRefreshTaskRequest(
+            identifier: "com.lhjyxy99.gitapps.expiry-check")
+        expiry.earliestBeginDate = Date(timeIntervalSinceNow: 6 * 3600)
         do {
             try BGTaskScheduler.shared.submit(request)
+            try BGTaskScheduler.shared.submit(expiry)
             return true
         } catch {
             logger.error("BGTask submit failed: \(error.localizedDescription)")
             return false
         }
+    }
+
+    /// 后台到期检查：读小组件快照（最近到期应用），48 小时内
+    /// 到期发本地通知（带「打开续签」action），已过期也提醒。
+    func checkExpiryFromSnapshot() {
+        let snapshot = GitAppsWidgetSnapshot.load()
+        guard let expiryEpoch = snapshot.expiryDateEpoch,
+              let name = snapshot.expiryAppName, !name.isEmpty else { return }
+        let expiry = Date(timeIntervalSince1970: expiryEpoch)
+        let remain = expiry.timeIntervalSinceNow
+        guard remain < 48 * 3600 else { return }
+        let content = UNMutableNotificationContent()
+        content.title = "签名快到期"
+        content.body = remain <= 0
+            ? "\(name) 的签名已到期，打开 GitApps 一键续签"
+            : "\(name) 的签名快到期，打开 GitApps 一键续签"
+        content.sound = .default
+        content.categoryIdentifier = "gitapps.expiry"
+        content.userInfo = ["url": "gitapps://renew"]
+        let request = UNNotificationRequest(
+            identifier: "expiry-background-\(Int(expiryEpoch))",
+            content: content, trigger: nil)
+        UNUserNotificationCenter.current().add(request) { _ in }
     }
 
     // MARK: - Secure Enclave

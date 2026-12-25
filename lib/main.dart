@@ -1,10 +1,14 @@
 // GitApps · 作者 lhjyxy99（雪鉴憬潜）· github.com/lhjyxy
-/// GitApps iOS 开发者预览版2（测试版，非正式版）
+/// GitApps iOS 开发者预览版3（测试版，非正式版）
 /// Flutter + prism_ui，iOS 重构：下载安装 iOS 文件，五种侧载方式。
 library;
 
-import 'package:flutter/foundation.dart' show defaultTargetPlatform;
-import 'dart:ui' show PointerDeviceKind;
+import 'dart:async';
+import 'dart:io';
+import 'dart:ui' show PlatformDispatcher, PointerDeviceKind;
+
+import 'package:flutter/foundation.dart'
+    show FlutterError, defaultTargetPlatform;
 
 import 'package:flutter/widgets.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
@@ -12,6 +16,8 @@ import 'package:prism_ui/icons/icons.dart';
 import 'package:prism_ui/prism_ui.dart';
 
 import 'engine/authorship.dart';
+import 'engine/avatar_cache.dart';
+import 'engine/diagnostics.dart';
 import 'engine/link_parse.dart';
 import 'engine/platform.dart';
 import 'engine/settings.dart';
@@ -30,6 +36,38 @@ import 'ui/settings_about.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
+  // 全局错误兜底：框架/异步错误记录可查（设置-高级与诊断），
+  // 构建错误显示友好提示不白屏/灰屏。
+  FlutterError.onError = (details) {
+    AppErrorLog.instance.record('flutter', details.exception);
+    FlutterError.presentError(details);
+  };
+  PlatformDispatcher.instance.onError = (error, stack) {
+    AppErrorLog.instance.record('async', error);
+    return true;
+  };
+  ErrorWidget.builder = (details) => Directionality(
+    textDirection: TextDirection.ltr,
+    child: ColoredBox(
+      color: const Color(0xFF000000),
+      child: Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Text(
+            tr(
+              '这个页面出了点问题，已记录到诊断；返回后可继续使用',
+              'Something went wrong on this page and was logged; '
+                  'go back to keep using the app',
+            ),
+            textAlign: TextAlign.center,
+            style: const TextStyle(color: Color(0xFFFFFFFF), fontSize: 15),
+          ),
+        ),
+      ),
+    ),
+  );
+  // 图片缓存上限 48MB，防大图缓存撑爆内存被系统杀。
+  PaintingBinding.instance.imageCache.maximumSizeBytes = 48 * 1024 * 1024;
   // 作者标识自检（防盗，见 engine/authorship.dart）。
   if (!authorshipIntact) throw StateError(gitAppsAuthorship);
   runApp(const GitAppsApp());
@@ -40,9 +78,7 @@ class _IosScrollBehavior extends ScrollBehavior {
   const _IosScrollBehavior();
   @override
   ScrollPhysics getScrollPhysics(BuildContext context) =>
-      const BouncingScrollPhysics(
-        parent: AlwaysScrollableScrollPhysics(),
-      );
+      const BouncingScrollPhysics(parent: AlwaysScrollableScrollPhysics());
   @override
   Set<PointerDeviceKind> get dragDevices => {
     PointerDeviceKind.touch,
@@ -71,6 +107,34 @@ class _GitAppsAppState extends State<GitAppsApp> with WidgetsBindingObserver {
   String _lastHandledUrl = '';
   int _lastHandledAt = 0;
 
+  /// 系统降级状态（发热/低电量/减透明/减动画）：有效玻璃档
+  /// = min(用户档, 系统上限)，不改写用户设置。
+  SystemDegradeState _systemState = nominalSystemState;
+
+  void _applySystemState(Map<dynamic, dynamic> raw) {
+    final power = raw['power'] is Map ? raw['power'] as Map : raw;
+    final access = raw['accessibility'] is Map
+        ? raw['accessibility'] as Map
+        : raw;
+    final next = (
+      thermalState: '${power['thermalState'] ?? 'nominal'}',
+      lowPowerMode: power['lowPowerMode'] == true,
+      reduceTransparency: access['reduceTransparency'] == true,
+      reduceMotion: access['reduceMotion'] == true,
+    );
+    _state?.lowPowerMode = next.lowPowerMode;
+    if (next == _systemState) return;
+    _systemState = next;
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _loadSystemState() async {
+    final power = await PlatformBridge.instance.powerState();
+    final access = await PlatformBridge.instance.accessibilitySettings();
+    if (!mounted) return;
+    _applySystemState({'power': power, 'accessibility': access});
+  }
+
   void _handleIncomingUrl(String url) {
     final now = DateTime.now().millisecondsSinceEpoch;
     if (url == _lastHandledUrl && now - _lastHandledAt < 2000) return;
@@ -83,6 +147,18 @@ class _GitAppsAppState extends State<GitAppsApp> with WidgetsBindingObserver {
       // 只是排队还没真处理，不占去重名额，初始化后补处理不被误拦。
       _lastHandledUrl = '';
       return;
+    }
+    // 自身深链/外部文件前置路由；未知 scheme 静默忽略，
+    // 不落「链接解析失败」。
+    final deep = parseAppDeepLink(url);
+    if (deep != null) {
+      _handleDeepLink(context, state, deep.kind, deep.value);
+      return;
+    }
+    final scheme = Uri.tryParse(url)?.scheme.toLowerCase() ?? '';
+    if (scheme != 'http' && scheme != 'https' && scheme.isNotEmpty) {
+      // 非网页未知 scheme（其他应用协议等）静默忽略。
+      if (!url.contains('github.com')) return;
     }
     final link = classifyGithubLink(url);
     switch (link?.kind) {
@@ -99,6 +175,142 @@ class _GitAppsAppState extends State<GitAppsApp> with WidgetsBindingObserver {
       case null:
         openRepoLink(context, state, url);
     }
+  }
+
+  void _handleDeepLink(
+    BuildContext context,
+    AppState state,
+    AppDeepLinkKind kind,
+    String value,
+  ) {
+    switch (kind) {
+      case AppDeepLinkKind.home:
+        _navigatorKey.currentState?.popUntil((route) => route.isFirst);
+        setState(() => _tab = 0);
+      case AppDeepLinkKind.search:
+        openSearchPage(context, state, initialQuery: value);
+      case AppDeepLinkKind.repo:
+        openRepoLink(context, state, value);
+      case AppDeepLinkKind.checkUpdates:
+        _navigatorKey.currentState?.popUntil((route) => route.isFirst);
+        setState(() => _tab = 2);
+        unawaited(state.checkAllUpdates());
+      case AppDeepLinkKind.renew:
+        _navigatorKey.currentState?.popUntil((route) => route.isFirst);
+        setState(() => _tab = 2);
+        showBanner(
+          context,
+          tr(
+            '在记录页点「一键续签」即可续签到期应用',
+            'Tap Renew on the Records page to renew expiring apps',
+          ),
+        );
+      case AppDeepLinkKind.ipaFile:
+        unawaited(_installLocalFile(context, state, value));
+      case AppDeepLinkKind.jsonFile:
+        unawaited(_importBackupFile(context, state, value));
+    }
+  }
+
+  Future<void> _installLocalFile(
+    BuildContext context,
+    AppState state,
+    String path,
+  ) async {
+    try {
+      await state.installLocalIpa(path);
+      if (context.mounted) {
+        showBanner(context, tr('安装完成', 'Installation completed'));
+      }
+    } catch (e) {
+      if (context.mounted) {
+        showBanner(context, '$e', error: true);
+      }
+    }
+  }
+
+  Future<void> _importBackupFile(
+    BuildContext context,
+    AppState state,
+    String path,
+  ) async {
+    try {
+      final file = File(path);
+      // 备份文件上限 8MB，先查大小再读，不整读超大文件。
+      if (!await file.exists() || await file.length() > 8 * 1024 * 1024) {
+        if (context.mounted) {
+          showBanner(
+            context,
+            tr('备份文件不存在或过大', 'Backup file missing or too large'),
+            error: true,
+          );
+        }
+        return;
+      }
+      final text = await file.readAsString();
+      if (!context.mounted) return;
+      final ok = await showConfirmDialog(
+        context,
+        title: tr('恢复备份？', 'Restore backup?'),
+        body: tr(
+          '当前设置、收藏、关联与安装记录会被备份内容替换。',
+          'Current settings, favorites, associations and install '
+              'records will be replaced with the backup content.',
+        ),
+      );
+      if (ok != true) return;
+      state.importBackup(text);
+      if (context.mounted) {
+        showBanner(context, tr('备份恢复完成', 'Backup restored'));
+      }
+    } catch (e) {
+      if (context.mounted) {
+        showBanner(
+          context,
+          tr('恢复失败，现有数据未改动：$e', 'Restore failed: $e'),
+          error: true,
+        );
+      }
+    }
+  }
+
+  void _onKeyCommand(String command) {
+    final state = _state;
+    final context = _navigatorKey.currentContext;
+    if (state == null || context == null) return;
+    switch (command) {
+      case 'search':
+        openSearchPage(context, state, autofocus: true);
+      case 'refresh':
+        unawaited(state.refreshOnResume());
+        showBanner(context, tr('正在刷新', 'Refreshing'));
+      case 'back':
+        _navigatorKey.currentState?.maybePop();
+      case 'forward':
+        // 无前进栈：如实提示，不假装已前进。
+        showBanner(context, tr('没有可前进的页面', 'No page to go forward to'));
+    }
+  }
+
+  void _onShake() {
+    final context = _navigatorKey.currentContext;
+    if (context == null) return;
+    tapHaptic();
+    final count = AppErrorLog.instance.entries.length;
+    showBanner(
+      context,
+      count == 0
+          ? tr(
+              '摇一摇反馈：暂无错误记录，可在设置「高级与诊断」查看',
+              'Shake feedback: no errors logged; see Settings > '
+                  'Advanced & diagnostics',
+            )
+          : tr(
+              '摇一摇反馈：最近 $count 条错误已记录，可在设置「高级与诊断」查看',
+              'Shake feedback: $count recent errors logged; see '
+                  'Settings > Advanced & diagnostics',
+            ),
+    );
   }
 
   final _navigatorKey = GlobalKey<NavigatorState>();
@@ -120,6 +332,15 @@ class _GitAppsAppState extends State<GitAppsApp> with WidgetsBindingObserver {
   }
 
   @override
+  @override
+  void didHaveMemoryPressure() {
+    // 内存压力：清图片/头像内存缓存保命，磁盘缓存保留可回填。
+    PaintingBinding.instance.imageCache.clear();
+    PaintingBinding.instance.imageCache.clearLiveImages();
+    AvatarDiskCache.instance.clearMemory();
+  }
+
+  @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     // 安装完成返回/回到前台：重读已装版本重算更新，角标同步消失。
     if (state == AppLifecycleState.resumed) {
@@ -137,6 +358,15 @@ class _GitAppsAppState extends State<GitAppsApp> with WidgetsBindingObserver {
   Future<void> _init() async {
     PlatformBridge.instance.init();
     PlatformBridge.instance.onIncomingUrl = _handleIncomingUrl;
+    PlatformBridge.instance.onSystemStateChanged = _applySystemState;
+    PlatformBridge.instance.onKeyCommand = _onKeyCommand;
+    PlatformBridge.instance.onShake = _onShake;
+    unawaited(_loadSystemState());
+    // 帧率诊断阈值按屏幕刷新率（120Hz 预算 8.3ms）。
+    final views = WidgetsBinding.instance.platformDispatcher.views;
+    if (views.isNotEmpty) {
+      FrameStats.instance.setRefreshRate(views.first.display.refreshRate);
+    }
     try {
       final supportDir = await PlatformBridge.instance.supportDir();
       final downloadDir = await PlatformBridge.instance.downloadDir();
@@ -197,7 +427,7 @@ class _GitAppsAppState extends State<GitAppsApp> with WidgetsBindingObserver {
     final s = state.settings;
     final badge = state.updateCache.values.where((i) => i.hasIpaUpdate).length;
     final signature =
-        '${s.themeMode}|${s.seedColor}|${s.colorStyle}|${s.glass}|'
+        '${s.themeMode}|${s.seedColor}|${s.colorStyle}|${s.glass}|$_systemState|'
         '${s.separateSearchButton}|${s.separateSearchSide}|${s.showSearchTab}|${s.showLibraryTab}|'
         '${s.showFavoritesTab}|${s.showAboutTab}|${s.tabBarSelectedLabelOnly}|${s.tabBarIconOnly}|'
         '${s.tabBarAutoCollapse}|${s.tabBarCompact}|${s.showHomeSearchBox}|${s.maxTextScale}|'
@@ -242,6 +472,8 @@ class _GitAppsAppState extends State<GitAppsApp> with WidgetsBindingObserver {
   Widget build(BuildContext context) {
     final settings = _state?.settings ?? AppSettings();
     L10n.setting = settings.language;
+    // 有效玻璃档随系统降级（发热/低电量/减透明），用户设置不改写。
+    final glassTier = effectiveGlassTier(settings.glass, _systemState);
     return PrismApp(
       navigatorKey: _navigatorKey,
       title: 'GitApps',
@@ -256,7 +488,7 @@ class _GitAppsAppState extends State<GitAppsApp> with WidgetsBindingObserver {
       },
       // 玻璃档位显式传（无 scope 缺省 ultra 是坑）；默认 standard 流畅优先。
       // 3=全局液态玻璃：ultra 质量 + builder 里所有可点击与卡片全玻璃。
-      liquidGlass: switch (settings.glass) {
+      liquidGlass: switch (glassTier) {
         1 => LiquidGlassQuality.standard,
         2 || 3 => LiquidGlassQuality.ultra,
         _ => null,
@@ -271,7 +503,7 @@ class _GitAppsAppState extends State<GitAppsApp> with WidgetsBindingObserver {
       builder: (context, child) {
         final size = MediaQuery.sizeOf(context);
         var mq = MediaQuery.of(context);
-        if (settings.reduceMotion) {
+        if (settings.reduceMotion || _systemState.reduceMotion) {
           // 减动画应用层真拦截：走 motionDuration 的组件归零；
           // 库内漏网件（Dock 果冻等）仍会动，设置页已注明。
           mq = mq.copyWith(disableAnimations: true);
@@ -282,11 +514,12 @@ class _GitAppsAppState extends State<GitAppsApp> with WidgetsBindingObserver {
             // iOS 橡皮筋滚动（回弹），不用安卓钳制物理。
             behavior: const _IosScrollBehavior(),
             child: ViewScope(
-            size: size,
-            isMobile: size.width < 600,
-            // 全局液态玻璃档：根部套库内玻璃主题，所有可点击与卡片全玻璃；
-            // 其余档不套，按钮与原来一致。
-              child: settings.glass == 3
+              size: size,
+              // 横屏 iPhone 宽度超 600 也不换形态：短边判定。
+              isMobile: size.width < 600 || size.shortestSide < 600,
+              // 全局液态玻璃档：根部套库内玻璃主题，所有可点击与卡片全玻璃；
+              // 其余档不套，按钮与原来一致。
+              child: glassTier == 3
                   ? GlobalGlassButtons(child: child ?? const SizedBox.shrink())
                   : child ?? const SizedBox.shrink(),
             ),

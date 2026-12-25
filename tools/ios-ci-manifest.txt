@@ -182,6 +182,7 @@ lib/engine/accelerator.dart
 lib/engine/api.dart
 lib/engine/authorship.dart
 lib/engine/avatar_cache.dart
+lib/engine/diagnostics.dart
 lib/engine/downloader.dart
 lib/engine/github_auth.dart
 lib/engine/github_preload.dart
@@ -245,6 +246,7 @@ test/load_failure_wait_test.dart
 test/main_cache_test.dart
 test/mirrors_test.dart
 test/preload_test.dart
+test/preview3_crash_test.dart
 test/pure_black_test.dart
 test/recognition_test.dart
 test/repo_explore_test.dart

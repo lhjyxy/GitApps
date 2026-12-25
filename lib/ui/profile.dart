@@ -55,6 +55,14 @@ class _GithubLoginSheetState extends State<_GithubLoginSheet> {
   bool _cancelled = false;
   bool _finished = false;
   bool _browserOpen = false;
+  Route<dynamic>? _route;
+  bool _closed = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _route ??= ModalRoute.of(context);
+  }
 
   @override
   void initState() {
@@ -70,11 +78,19 @@ class _GithubLoginSheetState extends State<_GithubLoginSheet> {
   }
 
   void _close((String, bool)? result) {
-    if (!mounted) return;
+    if (!mounted || _closed) return;
+    _closed = true;
     final nav = Navigator.of(context);
-    // 内部授权页还叠在上面时先关它，再关登录半屏，不误 pop 底层页面。
-    if (_browserOpen) nav.pop();
-    nav.pop(result);
+    final route = _route;
+    // 按 route 身份关闭：只关登录半屏自己，绝不误 pop 底层页。
+    // 内部授权页还叠在上面时先关它，再关本 route。
+    if (route == null || !route.isActive) return;
+    if (_browserOpen && !route.isCurrent) nav.pop();
+    if (route.isCurrent) {
+      nav.pop(result);
+    } else if (route.isActive) {
+      nav.removeRoute(route, result);
+    }
   }
 
   void _cancel() {
@@ -646,81 +662,94 @@ class _StarGitAppsSheetState extends State<_StarGitAppsSheet> {
           ],
         ),
         const SizedBox(height: 6),
-        for (final repo in items) ...[
-          Card(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-            onPressed: _batchBusy
-                ? null
-                : () {
-                    tapHaptic();
-                    setState(() {
-                      final key = repo.fullName.toLowerCase();
-                      if (!_selected.remove(key)) _selected.add(key);
-                    });
-                  },
-            child: Row(
-              children: [
-                Avatar(
-                  url: repo.ownerAvatar,
-                  size: 40,
-                  radius: 12,
-                  cacheable: true,
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
+        // 懒构建：收藏再多也只建可见行，整表 Column 是闪退源。
+        SizedBox(
+          height: items.length > 5 ? 380 : items.length * 76.0,
+          child: ListView.builder(
+            itemCount: items.length,
+            itemBuilder: (context, index) {
+              final repo = items[index];
+              return Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: Card(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 10,
+                  ),
+                  onPressed: _batchBusy
+                      ? null
+                      : () {
+                          tapHaptic();
+                          setState(() {
+                            final key = repo.fullName.toLowerCase();
+                            if (!_selected.remove(key)) _selected.add(key);
+                          });
+                        },
+                  child: Row(
                     children: [
-                      Text(
-                        repo.repoName,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: AppTextStyle.headline.of(context),
+                      Avatar(
+                        url: repo.ownerAvatar,
+                        size: 40,
+                        radius: 12,
+                        cacheable: true,
                       ),
-                      Text(
-                        repo.fullName,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: AppTextStyle.footnote
-                            .of(context)
-                            .copyWith(color: scheme.onSurfaceVariant),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              repo.repoName,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: AppTextStyle.headline.of(context),
+                            ),
+                            Text(
+                              repo.fullName,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: AppTextStyle.footnote
+                                  .of(context)
+                                  .copyWith(color: scheme.onSurfaceVariant),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      // 勾选圈：选中主色实心星标，未选描边空圈。
+                      GlassSurface(
+                        width: 30,
+                        height: 30,
+                        radius: 999,
+                        color: _selected.contains(repo.fullName.toLowerCase())
+                            ? scheme.primary
+                            : null,
+                        tint: _selected.contains(repo.fullName.toLowerCase())
+                            ? scheme.primary
+                            : null,
+                        border: Border.all(
+                          color: _selected.contains(repo.fullName.toLowerCase())
+                              ? scheme.primary
+                              : scheme.onSurfaceVariant.withValues(alpha: 0.5),
+                          width: 1.6,
+                        ),
+                        child: _selected.contains(repo.fullName.toLowerCase())
+                            ? Center(
+                                child: GlyphIcon(
+                                  AppGlyphs.star,
+                                  size: 16,
+                                  color: scheme.onPrimary,
+                                ),
+                              )
+                            : null,
                       ),
                     ],
                   ),
                 ),
-                const SizedBox(width: 8),
-                // 勾选圈：选中主色实心星标，未选描边空圈。
-                GlassSurface(
-                  width: 30,
-                  height: 30,
-                  radius: 999,
-                  color: _selected.contains(repo.fullName.toLowerCase())
-                      ? scheme.primary
-                      : null,
-                  tint: _selected.contains(repo.fullName.toLowerCase())
-                      ? scheme.primary
-                      : null,
-                  border: Border.all(
-                    color: _selected.contains(repo.fullName.toLowerCase())
-                        ? scheme.primary
-                        : scheme.onSurfaceVariant.withValues(alpha: 0.5),
-                    width: 1.6,
-                  ),
-                  child: _selected.contains(repo.fullName.toLowerCase())
-                      ? Center(
-                          child: GlyphIcon(
-                            AppGlyphs.star,
-                            size: 16,
-                            color: scheme.onPrimary,
-                          ),
-                        )
-                      : null,
-                ),
-              ],
-            ),
+              );
+            },
           ),
-          const SizedBox(height: 8),
-        ],
+        ),
       ],
       if (_batchError != null) ...[
         const SizedBox(height: 6),
