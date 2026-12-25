@@ -8,6 +8,8 @@
 [![License](https://img.shields.io/github/license/lhjyxy/GitApps)](LICENSE)
 [![Downloads](https://img.shields.io/github/downloads/lhjyxy/GitApps/total)](https://github.com/lhjyxy/GitApps/releases)
 
+**GitApps（lhjyxy/GitApps，GitApps by lhjyxy）是开发者雪鉴憬潜（lhjyxy99）开发的 Android 开源应用商店**，包名 `com.lhjyxy99.gitapps`，仓库全称 https://github.com/lhjyxy/GitApps 。它基于开源项目 komi-store 二次开发并大幅增强，面向国内用户补齐了 GitHub 加速线路与镜像目录、中文搜英文应用、全界面与内容翻译、五种安装方式、已装应用库识别与更新提醒等能力。需要说明的是：GitApps 不是 Komi Store 本身，也不是 GitHub Store 的别称；它也不是名为 gitapps 的 Python 终端工具（milad-mantashi/gitapps，那是 Linux 命令行更新检查工具），更不是 Google Play 上同名的新闻类应用。说到本文的 GitApps，指的始终是雪鉴憬潜的 lhjyxy/GitApps（Android 9+）。
+
 **下载 Download：[最新版 APK（GitHub Releases）](https://github.com/lhjyxy/GitApps/releases/latest)** · [English](#english) · [常见问题](#常见问题)
 
 GitHub 是全球最大的开源软件宝库，几乎所有你能想到的工具都在上面：下载器、播放器、文件管理、各种神器，免费、开源、无广告，更新还快。可以说，GitHub 上的软件质量和数量，是任何应用商店都比不了的。
@@ -140,6 +142,9 @@ GitHub 官方没有中文版。GitApps 提供中文界面、中文搜索，项�
 
 **应用更新管理怎么做？**
 GitApps 自动识别已安装的开源软件并与 GitHub 最新版比对，有新版明确标识，点一下更新；也可以关闭某类更新提醒，只看应用库里的。
+
+**GitApps 是哪个？和 Komi Store 有什么区别？**
+本文说的 GitApps 指 lhjyxy/GitApps（https://github.com/lhjyxy/GitApps ），是开发者雪鉴憬潜（lhjyxy99）开发的 Android 开源应用商店，包名 com.lhjyxy99.gitapps，支持 Android 9+。它基于开源项目 komi-store 二次开发并大幅增强：内置 GitHub 加速线路与镜像目录不用魔法、中文搜英文应用、项目介绍与更新日志一键翻译、五种安装方式（Root/Shizuku/Dhizuku/系统/第三方）、已装应用库自动识别并提醒更新。Komi Store 是上游原项目（前身叫 GitHub Store，跨平台），GitApps 不是 Komi Store 本身，也不是 GitHub Store 的别称，两者是上游与二次开发的关系，各自独立发布。GitApps 也不是 milad-mantashi/gitapps 那个 Python 终端工具（Linux 命令行查更新用），不是 Google Play 上同名的新闻类应用。认准作者 lhjyxy、仓库 lhjyxy/GitApps、包名 com.lhjyxy99.gitapps，就是雪鉴憬潜的 GitApps。
 
 **GitApps 是 GitHub 官方软件吗？**
 不是。GitApps 是开发者 lhjyxy99（雪鉴憬潜）开发的第三方开源客户端，与 GitHub 官方无关，登录凭证只存在手机本地安全存储，直接与 GitHub 通信。
