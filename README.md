@@ -1,5 +1,7 @@
 # GitApps
 
+![GitApps 宣传图：不用VPN打开GitHub、中文搜英文应用、全界面自动翻译、下载安装更新](docs/screenshots/gitapps-promo.png)
+
 **GitApps 是一款 Android 开源应用商店（GitHub 手机客户端）：不用魔法上 GitHub、自带翻译、中文搜英文应用，一键下载安装与更新开源软件。支持 Android 9 及以上。**
 **GitApps is an Android open-source app store for GitHub: search in Chinese, auto-translate, download and update APKs without a VPN. Android 9+.**
 
