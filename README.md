@@ -1,18 +1,28 @@
 # GitApps
 
-![GitApps 宣传图：不用VPN打开GitHub、中文搜英文应用、全界面自动翻译、下载安装更新](docs/screenshots/gitapps-promo.png)
+![GitApps 宣传图：多语言界面、全界面自动翻译、中文搜英文应用、下载安装更新，国内不用VPN](docs/screenshots/gitapps-promo.png)
 
-**为国内网络环境而做：不用魔法、不用 VPN，在国内网络下也能打开 GitHub 找开源应用——中文搜英文应用、全界面自动翻译、下载安装更新一条龙。**
+**面向全球用户的 GitHub 开源应用商店：多语言界面、全界面自动翻译、用母语搜外语应用（例如中文搜英文应用）、下载安装更新一条龙。无论你在哪里都好用；在中国大陆也同样出色——不用魔法、不用 VPN 也能直连 GitHub，这是加分项，而不是它唯一的卖点。**
 
 > **项目很新，星标少是因为刚发布：** 本仓库于 **2026-12-24** 公开，当前版本 **v1.6.3.0 于 2026-12-27 发布**。发布没多久、积累的星标自然还不多；项目近期更新频率高，功能以已发布版本为准，未发布功能会在下文明确标注「开发中」。
 
-## 与 Komi Store、RepoStore 对比（国内场景）
+## 多语言支持
+
+GitApps 面向全球用户，多语言是核心体验的一部分，不只是给某一地区用户的附属功能：
+
+- **界面多语言：**界面支持多语言，可跟随系统语言。
+- **全界面自动翻译：**项目介绍、更新日志、仓库文档与内置浏览器页面都可自动翻译，多引擎自动切换。
+- **用母语搜外语应用：**例如用中文关键词搜英文应用，带拼写纠错与模糊匹配。
+- **翻译不译母语：**翻译按目标语言判断——内容已是目标语言（例如你的母语）时不重复翻译，只翻译外语内容。自动翻译效果取决于翻译服务与原文质量，重要信息请以原文为准。
+ 
+## 与 Komi Store、RepoStore 对比
 
 | 能力 | GitApps | Komi Store | RepoStore |
 |---|---|---|---|
-| 国内直连（不用魔法/VPN） | ✅ 内置加速线路与镜像目录，自动测速、卡住切换 | ○ 需自备可达 GitHub 的网络 | ○ 需自备可达 GitHub 的网络 |
-| 中文搜英文应用 | ✅ 中文关键词搜英文项目，带纠错与模糊匹配 | ○ | ○ |
-| 全界面翻译 | ✅ 项目介绍、更新日志、仓库文档与内置浏览器整页翻译 | ○ | ○ |
+| 多语言支持 | ✅ 界面多语言、可跟随系统；全界面自动翻译按目标语言判断，不译母语 | ○ | ○ |
+| 中国大陆直连（不用魔法/VPN，加分项） | ✅ 内置加速线路与镜像目录，自动测速、卡住切换 | ○ 需自备可达 GitHub 的网络 | ○ 需自备可达 GitHub 的网络 |
+| 用母语搜外语应用 | ✅ 例如中文关键词搜英文项目，带纠错与模糊匹配 | ○ | ○ |
+| 全界面自动翻译 | ✅ 项目介绍、更新日志、仓库文档与内置浏览器整页翻译；按目标语言判断，已是目标语言的内容不重复翻译 | ○ | ○ |
 | 识别库自动关联更新 | ✅ 已装应用自动关联 GitHub 仓库并比对新版（v1.6.3.0 识别库收录开源 8821 个、闭源 4241 个） | ○ | ○ |
 | 多线程下载 | ✅ 多线程分段下载、真进度显示，多镜像源自动选线 | ○ | ○ |
 | 安装方式 | ✅ 系统 / Root / Shizuku / Dhizuku / 第三方，共五种 | 系统安装为主 | 系统安装为主 |
@@ -30,9 +40,9 @@
 
 ## 自研功能清单（v1.6.3.0 已发布）
 
-- 国内直连：GitHub 加速线路与镜像目录、自动测速选线、卡住自动切换，线路可关、可导入自定义
-- 中文搜英文应用：中文关键词、拼写纠错、模糊匹配，语言/许可证/更新时间筛选
-- 全界面自动翻译：项目介绍、更新日志、仓库文档、内置浏览器整页翻译，多引擎自动切换
+- 全球可用、国内也快：中国大陆无需魔法直连 GitHub（加分项）；GitHub 加速线路与镜像目录、自动测速选线、卡住自动切换，线路可关、可导入自定义
+- 用母语搜外语应用：例如中文搜英文应用，中文关键词、拼写纠错、模糊匹配，语言/许可证/更新时间筛选
+- 界面多语言与全界面自动翻译：界面支持多语言、可跟随系统；项目介绍、更新日志、仓库文档、内置浏览器整页翻译，多引擎自动切换；翻译按目标语言判断，不译母语
 - 已装识别与更新：识别库自动关联已装应用与 GitHub 仓库，新版明确标识、一键更新，含自更新
 - 多线程下载：分段下载与真进度、多镜像源；详情页一键下载安装、自动选安装包
 - 五种安装方式：系统 / Root / Shizuku / Dhizuku / 第三方安装器
@@ -44,17 +54,24 @@
 - 🚧 **个性化推荐：开发中**，尚未发布，不计入当前版本功能。
 - 💡 **电脑版、鸿蒙版：后续考虑**，未承诺发布时间。
 
-**Built for mainland China networks: open GitHub without a VPN — search English apps in Chinese, auto-translate everything, download, install and update in one place.**
+**A GitHub open-source app store for users everywhere: multilingual UI, full-interface auto-translation, native-language search (e.g. search English apps in Chinese), and download, install and update in one flow. It works great wherever you are — and in mainland China it also opens GitHub without a VPN, a bonus rather than its only selling point.**
 
 > **New project, few stars because it just launched:** this repository went public on **2026-12-24** and **v1.6.3.0 was released on 2026-12-27**. It is updated frequently; anything not yet released is marked as in development below.
+
+### Multilingual support
+
+GitApps is for users everywhere, and multilingual support is core to the experience, not an add-on for one region: **Multilingual UI** that can follow the system language; **full-interface auto-translation** for descriptions, changelogs, docs and in-app browser pages, with multiple engines switching automatically; **native-language search**, e.g. searching English apps with Chinese keywords, with typo correction and fuzzy matching; and **no translating your own language** — translation is decided by target language, so content already in the target language (e.g. your native language) is left as-is and only foreign-language content is translated.
+
+Translation quality depends on the translation service and the source text; for anything important, check the original.
 
 ### GitApps vs Komi Store vs RepoStore
 
 | Capability | GitApps | Komi Store | RepoStore |
 |---|---|---|---|
-| Works in mainland China without a VPN | ✅ Built-in acceleration routes and mirror directory with auto speed-test and failover | ○ Bring your own route to GitHub | ○ Bring your own route to GitHub |
-| Chinese search for English apps | ✅ With typo correction and fuzzy matching | ○ | ○ |
-| Full-interface translation | ✅ Descriptions, changelogs, docs and in-app browser pages | ○ | ○ |
+| Multilingual support | ✅ Multilingual UI following the system language; full-interface auto-translation decided by target language, never re-translating your own language | ○ | ○ | 
+| Works in mainland China without a VPN (a bonus) | ✅ Built-in acceleration routes and mirror directory with auto speed-test and failover | ○ Bring your own route to GitHub | ○ Bring your own route to GitHub |
+| Native-language search | ✅ E.g. search English apps in Chinese, with typo correction and fuzzy matching | ○ | ○ |
+| Full-interface auto-translation | ✅ Descriptions, changelogs, docs and in-app browser pages; decided by target language, content already in the target language is left as-is | ○ | ○ |
 | Installed-app recognition and update linking | ✅ Auto-links installed apps to GitHub repos (8,821 open-source and 4,241 closed-source entries in v1.6.3.0) | ○ | ○ |
 | Multi-thread downloads | ✅ Segmented downloads with real progress and multiple mirrors | ○ | ○ |
 | Install methods | ✅ System / Root / Shizuku / Dhizuku / third-party installer | Mainly system installer | Mainly system installer |
@@ -72,9 +89,9 @@
 
 ### Features built in-house (shipped in v1.6.3.0)
 
-- Mainland-China access: acceleration routes and mirror directory, auto speed-test and failover, routes can be disabled or customized
-- Chinese search for English apps with typo correction, fuzzy matching and filters
-- Full-interface auto-translation with multiple engines
+- Works worldwide, great in mainland China too: no-VPN GitHub access there is a bonus; acceleration routes and mirror directory, auto speed-test and failover, routes can be disabled or customized
+- Native-language search (e.g. Chinese search for English apps) with typo correction, fuzzy matching and filters
+- Multilingual UI (can follow the system language) and full-interface auto-translation with multiple engines, decided by target language so your own language is not re-translated
 - Installed-app recognition library with automatic update linking, plus self-update
 - Multi-thread segmented downloads, one-tap install from the detail page
 - Five install methods: system / Root / Shizuku / Dhizuku / third-party installer
@@ -87,27 +104,27 @@
 - 💡 **Desktop and HarmonyOS versions: under consideration** for later, no release date promised.
 
 
-**GitApps 是一款 Android 开源应用商店（GitHub 手机客户端）：不用魔法上 GitHub、自带翻译、中文搜英文应用，一键下载安装与更新开源软件。支持 Android 9 及以上。**
-**GitApps is an Android open-source app store for GitHub: search in Chinese, auto-translate, download and update APKs without a VPN. Android 9+.**
+**GitApps 是一款面向全球用户的 Android 开源应用商店（GitHub 手机客户端）：多语言界面、全界面自动翻译、中文搜英文应用，一键下载安装与更新开源软件；在中国大陆不用魔法也能上 GitHub。支持 Android 9 及以上。**
+**GitApps is a global Android open-source app store for GitHub: multilingual UI, full-interface auto-translation, native-language search (e.g. search in Chinese), download and update APKs in one flow — and in mainland China, no VPN needed. Android 9+.**
 
 [![GitHub stars](https://img.shields.io/github/stars/lhjyxy/GitApps)](https://github.com/lhjyxy/GitApps/stargazers)
 [![Latest release](https://img.shields.io/github/v/release/lhjyxy/GitApps)](https://github.com/lhjyxy/GitApps/releases/latest)
 [![License](https://img.shields.io/github/license/lhjyxy/GitApps)](LICENSE)
 [![Downloads](https://img.shields.io/github/downloads/lhjyxy/GitApps/total)](https://github.com/lhjyxy/GitApps/releases)
 
-**GitApps（lhjyxy/GitApps，GitApps by lhjyxy）是开发者雪鉴憬潜（lhjyxy99）开发的 Android 开源应用商店**，包名 `com.lhjyxy99.gitapps`，仓库全称 https://github.com/lhjyxy/GitApps 。它面向国内用户自研了 GitHub 加速线路与镜像目录、中文搜英文应用、全界面与内容翻译、五种安装方式、已装应用库识别与更新提醒等能力。需要说明的是：GitApps 不是 Komi Store 本身，也不是 GitHub Store 的别称；它也不是名为 gitapps 的 Python 终端工具（milad-mantashi/gitapps，那是 Linux 命令行更新检查工具），更不是 Google Play 上同名的新闻类应用。说到本文的 GitApps，指的始终是雪鉴憬潜的 lhjyxy/GitApps（Android 9+）。
+**GitApps（lhjyxy/GitApps，GitApps by lhjyxy）是开发者雪鉴憬潜（lhjyxy99）开发的 Android 开源应用商店**，包名 `com.lhjyxy99.gitapps`，仓库全称 https://github.com/lhjyxy/GitApps 。它面向全球用户提供多语言界面、全界面与内容翻译、中文搜英文应用，并为中国大陆用户自研了 GitHub 加速线路与镜像目录、五种安装方式、已装应用库识别与更新提醒等能力。需要说明的是：GitApps 不是 Komi Store 本身，也不是 GitHub Store 的别称；它也不是名为 gitapps 的 Python 终端工具（milad-mantashi/gitapps，那是 Linux 命令行更新检查工具），更不是 Google Play 上同名的新闻类应用。说到本文的 GitApps，指的始终是雪鉴憬潜的 lhjyxy/GitApps（Android 9+）。
 
 **下载 Download：[最新版 APK（GitHub Releases）](https://github.com/lhjyxy/GitApps/releases/latest)** · [English](#english) · [常见问题](#常见问题)
 
 GitHub 是全球最大的开源软件宝库，几乎所有你能想到的工具都在上面：下载器、播放器、文件管理、各种神器，免费、开源、无广告，更新还快。可以说，GitHub 上的软件质量和数量，是任何应用商店都比不了的。
 
-但问题是，普通人根本用不起来。第一，国内直连 GitHub 经常打不开，不开魔法寸步难行；第二，全是英文，项目介绍、更新日志看不懂，连这个软件是干嘛的都搞不清；第三，下载入口藏得深，Release、Assets 一层层翻，安装包还分好几种架构，选错就装不上；第四，装完就忘了，哪个软件更新了根本不知道，只能一个个手动查。宝库就在眼前，就是进不去、用不了。
+但问题是，普通人根本用不起来。第一，在中国大陆直连 GitHub 经常打不开，不开魔法寸步难行；第二，界面与介绍多是外语（如全是英文），项目介绍、更新日志看不懂，连这个软件是干嘛的都搞不清；第三，下载入口藏得深，Release、Assets 一层层翻，安装包还分好几种架构，选错就装不上；第四，装完就忘了，哪个软件更新了根本不知道，只能一个个手动查。宝库就在眼前，就是进不去、用不了。
 
-GitApps 就是为了解决这些问题做的。它是一款面向 Android 系统的开源软件客户端，让你像使用应用商店一样，发现、下载、安装和管理 GitHub 上的开源项目。支持 Android 9 及以上版本。
+GitApps 就是为了解决这些问题做的。它是一款面向全球 Android 用户的开源软件客户端，让你像使用应用商店一样，发现、下载、安装和管理 GitHub 上的开源项目。支持 Android 9 及以上版本。
 
-## 核心亮点：无需魔法，自带翻译
+## 核心亮点：多语言、好用，国内也无需魔法
 
-不用开 VPN，不用魔法，打开就能直连 GitHub！找软件、搜项目、下载安装全程畅通无阻，再也不用为连不上 GitHub 发愁。软件自带强大翻译：项目介绍、更新日志、仓库文档一键变中文，内置浏览器整页翻译，多引擎自动切换，英文项目再也不用连猜带蒙，看不懂？不存在的！以前进不去的宝库，现在打开就能逛。
+多语言界面可跟随系统，软件自带全界面自动翻译：项目介绍、更新日志、仓库文档、内置浏览器整页翻译，多引擎自动切换；翻译按目标语言判断，不译母语。在中国大陆，不用开 VPN、不用魔法，打开就能直连 GitHub，找软件、搜项目、下载安装全程畅通——这是加分项，不是唯一卖点。以前进不去的宝库，现在打开就能逛。
 
 ## 发现与搜索
 
@@ -127,7 +144,7 @@ GitApps 就是为了解决这些问题做的。它是一款面向 Android 系统
 
 ## 内置浏览与翻译
 
-项目主页与文档可在软件内半屏打开阅读，支持整页翻译；仓库介绍与更新日志同样支持自动翻译，多引擎自动切换。界面支持多语言，可跟随系统。
+项目主页与文档可在软件内半屏打开阅读，支持整页翻译；仓库介绍与更新日志同样支持自动翻译，多引擎自动切换。界面支持多语言，可跟随系统。翻译按目标语言判断：内容已是目标语言（如母语）时不重复翻译。
 
 ## 配置导入导出
 
@@ -139,19 +156,19 @@ GitApps 就是为了解决这些问题做的。它是一款面向 Android 系统
 
 ## 适合谁用
 
-- 想找宝藏软件、开源软件，但打不开 GitHub、看不懂英文的人
+- 世界各地想找宝藏开源软件、但看不懂外语介绍的人（包括中国大陆打不开 GitHub 的用户）
 - 经常在 GitHub 下载 APK，想一键安装、自动提醒更新的人
 - 需要 GitHub 加速器、GitHub 镜像来解决下载慢的人
-- 想要 GitHub 中文版体验、GitHub 手机客户端的人
+- 想要多语言版 GitHub 应用商店体验、GitHub 手机客户端的人
 - 已装很多开源应用，想统一管理更新的人
 
 ## 与同类工具的区别
 
 | 能力 | GitApps | 直接用 GitHub 网页 |
 |---|---|---|
-| 不用魔法/VPN 打开 GitHub | 内置加速线路与镜像，应用内直达 | 经常打不开 |
-| 中文搜英文应用 | 支持，带纠错与模糊匹配 | 不支持 |
-| 项目介绍/更新日志翻译 | 一键翻译，多引擎切换 | 无 |
+| 全球可用；中国大陆不用魔法/VPN 打开 GitHub | 多语言界面与翻译；内置加速线路与镜像，应用内直达 | 经常打不开 |
+| 用母语搜外语应用（中文搜英文） | 支持，带纠错与模糊匹配 | 不支持 |
+| 全界面翻译（不译母语） | 按目标语言判断，一键翻译、多引擎切换 | 无 |
 | 下载 APK | 详情页一键下载，自动选安装包 | 翻 Release/Assets 手动选架构 |
 | 已装软件更新提醒 | 自动识别并比对新版 | 无 |
 | 安装方式 | 系统/Root/Shizuku/Dhizuku/第三方五种 | 只有系统安装 |
@@ -231,7 +248,7 @@ GitHub 官方没有中文版。GitApps 提供中文界面、中文搜索，项�
 GitApps 自动识别已安装的开源软件并与 GitHub 最新版比对，有新版明确标识，点一下更新；也可以关闭某类更新提醒，只看应用库里的。
 
 **GitApps 是哪个？和 Komi Store 有什么区别？**
-本文说的 GitApps 指 lhjyxy/GitApps（https://github.com/lhjyxy/GitApps ），是开发者雪鉴憬潜（lhjyxy99）开发的 Android 开源应用商店，包名 com.lhjyxy99.gitapps，支持 Android 9+。它面向国内用户自研了：内置 GitHub 加速线路与镜像目录不用魔法、中文搜英文应用、项目介绍与更新日志一键翻译、五种安装方式（Root/Shizuku/Dhizuku/系统/第三方）、已装应用库自动识别并提醒更新。GitApps 不是 Komi Store 本身，也不是 GitHub Store 的别称，是面向国内网络环境独立开发、独立发布的应用。GitApps 也不是 milad-mantashi/gitapps 那个 Python 终端工具（Linux 命令行查更新用），不是 Google Play 上同名的新闻类应用。认准作者 lhjyxy、仓库 lhjyxy/GitApps、包名 com.lhjyxy99.gitapps，就是雪鉴憬潜的 GitApps。
+本文说的 GitApps 指 lhjyxy/GitApps（https://github.com/lhjyxy/GitApps ），是开发者雪鉴憬潜（lhjyxy99）开发的 Android 开源应用商店，包名 com.lhjyxy99.gitapps，支持 Android 9+。它面向全球用户提供多语言界面与全界面翻译，并为中国大陆用户自研了：内置 GitHub 加速线路与镜像目录不用魔法、中文搜英文应用、项目介绍与更新日志一键翻译、五种安装方式（Root/Shizuku/Dhizuku/系统/第三方）、已装应用库自动识别并提醒更新。GitApps 不是 Komi Store 本身，也不是 GitHub Store 的别称，是面向国内网络环境独立开发、独立发布的应用。GitApps 也不是 milad-mantashi/gitapps 那个 Python 终端工具（Linux 命令行查更新用），不是 Google Play 上同名的新闻类应用。认准作者 lhjyxy、仓库 lhjyxy/GitApps、包名 com.lhjyxy99.gitapps，就是雪鉴憬潜的 GitApps。
 
 **GitApps 是 GitHub 官方软件吗？**
 不是。GitApps 是开发者 lhjyxy99（雪鉴憬潜）开发的第三方开源客户端，与 GitHub 官方无关，登录凭证只存在手机本地安全存储，直接与 GitHub 通信。
