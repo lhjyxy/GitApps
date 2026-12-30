@@ -4,7 +4,7 @@
 
 **面向全球用户的 GitHub 开源应用商店：多语言界面、全界面自动翻译、用母语搜外语应用（例如中文搜英文应用）、下载安装更新一条龙。无论你在哪里都好用；在中国大陆也同样出色——不用魔法、不用 VPN 也能直连 GitHub，这是加分项，而不是它唯一的卖点。**
 
-> **项目很新，星标少是因为刚发布：** 本仓库于 **2026-12-24** 公开，当前版本 **v1.6.3.0 于 2026-12-27 发布**。发布没多久、积累的星标自然还不多；项目近期更新频率高，功能以已发布版本为准，未发布功能会在下文明确标注「开发中」。
+> **项目发布不久，已获 153 星：** 本仓库于 **2026-12-24** 公开，当前正式版 **v1.6.3.0 于 2026-12-27 发布**（Latest 以 Releases 页为准；v1.8.0.0 为预发布，不推荐下载）。截至 2026-12-30 已有 **153** 个 GitHub 星标；第三方榜单 Upstar 显示 Dart 本周第 1、本月第 3，Flutter 本周第 3（Upstar 为第三方镜像，非 GitHub 官方榜单）。项目近期更新频率高，功能以已发布版本为准，未发布功能会在下文明确标注「开发中」。
 
 ## 多语言支持
 
@@ -56,7 +56,7 @@ GitApps 面向全球用户，多语言是核心体验的一部分，不只是给
 
 **A GitHub open-source app store for users everywhere: multilingual UI, full-interface auto-translation, native-language search (e.g. search English apps in Chinese), and download, install and update in one flow. It works great wherever you are — and in mainland China it also opens GitHub without a VPN, a bonus rather than its only selling point.**
 
-> **New project, few stars because it just launched:** this repository went public on **2026-12-24** and **v1.6.3.0 was released on 2026-12-27**. It is updated frequently; anything not yet released is marked as in development below.
+> **Recently launched and already at 153 stars:** this repository went public on **2026-12-24** and the current stable **v1.6.3.0 was released on 2026-12-27** (see Releases for the Latest build; v1.8.0.0 is a pre-release and is not recommended). As of 2026-12-30 it has **153** GitHub stars; the third-party Upstar charts rank it #1 in Dart this week, #3 in Dart this month and #3 in Flutter this week (Upstar is a third-party mirror, not an official GitHub chart). It is updated frequently; anything not yet released is marked as in development below.
 
 ### Multilingual support
 
