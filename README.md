@@ -38,7 +38,7 @@ GitApps 面向全球用户，多语言是核心体验的一部分，不只是给
 - **开源可审计：** GPL-3.0 开源，源码公开可查，免费、无广告、无内购。
 - **签名校验：** 安装/自更新前校验签名，签名不一致或文件与发布不一致时会弹风险确认（读不到签名时按默认策略放行，详见 v1.6.3.0 发布说明）；Release 提供 SHA-256 校验和。
 
-## 自研功能清单（截至 v1.8.0.11 已发布）- **个性化推荐（已发布）：**基于本机使用行为生成推荐，v1.8.0.11 起默认开启，可在设置中关闭；行为数据只存本机、不上传。
+## 自研功能清单（截至 v1.8.0.11 已发布）
 
 - 全球可用、国内也快：中国大陆无需魔法直连 GitHub（加分项）；GitHub 加速线路与镜像目录、自动测速选线、卡住自动切换，线路可关、可导入自定义
 - 用母语搜外语应用：例如中文搜英文应用，中文关键词、拼写纠错、模糊匹配，语言/许可证/更新时间筛选
@@ -51,7 +51,7 @@ GitApps 面向全球用户，多语言是核心体验的一部分，不只是给
 
 ## 路线图
 
-- 🚧 **个性化推荐：开发中**，尚未发布，不计入当前版本功能。
+- ✅ **个性化推荐：已发布**（v1.8.0.11 起默认开启，可在设置中关闭；行为数据只存本机、不上传）。
 - 💡 **电脑版、鸿蒙版：后续考虑**，未承诺发布时间。
 
 **A GitHub open-source app store for users everywhere: multilingual UI, full-interface auto-translation, native-language search (e.g. search English apps in Chinese), and download, install and update in one flow. It works great wherever you are — and in mainland China it also opens GitHub without a VPN, a bonus rather than its only selling point.**
@@ -87,7 +87,7 @@ Translation quality depends on the translation service and the source text; for 
 - **Open and auditable:** GPL-3.0, free, no ads, no in-app purchases.
 - **Signature checks:** signatures are verified before install/self-update, with a risk prompt on mismatch; releases publish SHA-256 checksums.
 
-### Features built in-house (shipped as of v1.8.0.11)  - **Personalized recommendations (released):** based on on-device usage behavior; on by default since v1.8.0.11 and can be turned off in settings. Behavior data stays on-device and is not uploaded.
+### Features built in-house (shipped as of v1.8.0.11)
 
 - Works worldwide, great in mainland China too: no-VPN GitHub access there is a bonus; acceleration routes and mirror directory, auto speed-test and failover, routes can be disabled or customized
 - Native-language search (e.g. Chinese search for English apps) with typo correction, fuzzy matching and filters
@@ -100,7 +100,7 @@ Translation quality depends on the translation service and the source text; for 
 
 ### Roadmap
 
-- 🚧 **Personalized recommendations: in development**, not in the current release.
+- ✅ **Personalized recommendations: released** (on by default since v1.8.0.11, can be turned off in settings; behavior data stays on-device and is not uploaded).
 - 💡 **Desktop and HarmonyOS versions: under consideration** for later, no release date promised.
 
 
