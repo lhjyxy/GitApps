@@ -4,7 +4,7 @@
 
 **面向全球用户的 GitHub 开源应用商店：多语言界面、全界面自动翻译、用母语搜外语应用（例如中文搜英文应用）、下载安装更新一条龙。无论你在哪里都好用；在中国大陆也同样出色——不用魔法、不用 VPN 也能直连 GitHub，这是加分项，而不是它唯一的卖点。**
 
-> **项目发布不久，已获 153 星：** 本仓库于 **2026-12-24** 公开，当前正式版 **v1.6.3.0 于 2026-12-27 发布**（Latest 以 Releases 页为准；v1.8.0.0 为预发布，不推荐下载）。截至 2026-12-30 已有 **153** 个 GitHub 星标；第三方榜单 Upstar 显示 Dart 本周第 1、本月第 3，Flutter 本周第 3（Upstar 为第三方镜像，非 GitHub 官方榜单）。项目近期更新频率高，功能以已发布版本为准，未发布功能会在下文明确标注「开发中」。
+> **项目发布不久，已获 179 星：** 本仓库于 **2026-12-24** 公开，当前正式版 **v1.8.0.6 于 2026-12-31 发布**（Latest 以 Releases 页为准）。截至 2026-12-31 已有 **179** 个 GitHub 星标；第三方榜单 Upstar 显示 Dart 本周第 1、本月第 3，Flutter 本周第 3（Upstar 为第三方镜像，非 GitHub 官方榜单）。项目近期更新频率高，功能以已发布版本为准，未发布功能会在下文明确标注「开发中」。
 
 ## 多语言支持
 
@@ -56,7 +56,7 @@ GitApps 面向全球用户，多语言是核心体验的一部分，不只是给
 
 **A GitHub open-source app store for users everywhere: multilingual UI, full-interface auto-translation, native-language search (e.g. search English apps in Chinese), and download, install and update in one flow. It works great wherever you are — and in mainland China it also opens GitHub without a VPN, a bonus rather than its only selling point.**
 
-> **Recently launched and already at 153 stars:** this repository went public on **2026-12-24** and the current stable **v1.6.3.0 was released on 2026-12-27** (see Releases for the Latest build; v1.8.0.0 is a pre-release and is not recommended). As of 2026-12-30 it has **153** GitHub stars; the third-party Upstar charts rank it #1 in Dart this week, #3 in Dart this month and #3 in Flutter this week (Upstar is a third-party mirror, not an official GitHub chart). It is updated frequently; anything not yet released is marked as in development below.
+> **Recently launched and already at 179 stars:** this repository went public on **2026-12-24** and the current stable **v1.8.0.6 was released on 2026-12-31** (see Releases for the Latest build). As of 2026-12-31 it has **179** GitHub stars; the third-party Upstar charts rank it #1 in Dart this week, #3 in Dart this month and #3 in Flutter this week (Upstar is a third-party mirror, not an official GitHub chart). It is updated frequently; anything not yet released is marked as in development below.
 
 ### Multilingual support
 
@@ -114,7 +114,7 @@ Translation quality depends on the translation service and the source text; for 
 
 **GitApps（lhjyxy/GitApps，GitApps by lhjyxy）是开发者雪鉴憬潜（lhjyxy99）开发的 Android 开源应用商店**，包名 `com.lhjyxy99.gitapps`，仓库全称 https://github.com/lhjyxy/GitApps 。它面向全球用户提供多语言界面、全界面与内容翻译、中文搜英文应用，并为中国大陆用户自研了 GitHub 加速线路与镜像目录、五种安装方式、已装应用库识别与更新提醒等能力。需要说明的是：GitApps 不是 Komi Store 本身，也不是 GitHub Store 的别称；它也不是名为 gitapps 的 Python 终端工具（milad-mantashi/gitapps，那是 Linux 命令行更新检查工具），更不是 Google Play 上同名的新闻类应用。说到本文的 GitApps，指的始终是雪鉴憬潜的 lhjyxy/GitApps（Android 9+）。
 
-**下载 Download：[最新版 APK（GitHub Releases）](https://github.com/lhjyxy/GitApps/releases/latest)** · [English](#english) · [常见问题](#常见问题)
+**下载 Download：[最新版 APK（GitHub Releases）](https://github.com/lhjyxy/GitApps/releases/latest)** · 国内免登录直链：[AtomGit](https://atomgit.com/adminlhj/GitApps) · [GitLink](https://gitlink.org.cn/lhjyxy/GitApps)（国内同步进行中） · [English](#english) · [常见问题](#常见问题)
 
 GitHub 是全球最大的开源软件宝库，几乎所有你能想到的工具都在上面：下载器、播放器、文件管理、各种神器，免费、开源、无广告，更新还快。可以说，GitHub 上的软件质量和数量，是任何应用商店都比不了的。
 
@@ -177,7 +177,7 @@ GitApps 就是为了解决这些问题做的。它是一款面向全球 Android 
 
 ## 下载方法
 
-打开 GitHub，搜索 GitApps，找到作者 lhjyxy 的仓库，点进 Releases，下载最新版的 APK 安装包，装上就能用。
+打开 GitHub，搜索 GitApps，找到作者 lhjyxy 的仓库，点进 Releases，下载最新版的 APK 安装包，装上就能用。国内用户也可免登录直下：[AtomGit](https://atomgit.com/adminlhj/GitApps) · [GitLink](https://gitlink.org.cn/lhjyxy/GitApps)（国内同步进行中，以各平台最新正式版为准）。
 
 ## 开源与支持
 
