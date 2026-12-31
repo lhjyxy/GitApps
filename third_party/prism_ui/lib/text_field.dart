@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:prism_ui/context.dart';
 import 'package:prism_ui/input_border.dart';
+import 'package:prism_ui/liquid_glass.dart';
 import 'package:prism_ui/navigation_dock.dart';
 import 'package:prism_ui/shape.dart';
 import 'package:prism_ui/text_loupe.dart';
@@ -431,10 +432,13 @@ class InputDecorator extends StatelessWidget {
     final prefixIcon = decoration.prefixIcon;
     final suffixIcon = decoration.suffixIcon;
     final iconColor = _iconColor(context, decoration);
+    final globalGlass = filled && GlobalLiquidGlassScope.of(context);
     final field = _Container(
       border: border,
       fill: filled
-          ? decoration.fillColor ?? colorScheme.surfaceContainerHighest
+          ? globalGlass
+                ? const Color(0x00000000)
+                : decoration.fillColor ?? colorScheme.surfaceContainerHighest
           : null,
       hover: filled && isHovering && decoration.enabled
           ? decoration.hoverColor ??
@@ -493,13 +497,25 @@ class InputDecorator extends StatelessWidget {
 
     final subtext = _subtext(context, decoration, padding, inputGap, direction);
     final constraints = decoration.constraints;
+    final Widget glassField = globalGlass
+        ? LiquidGlass(
+            style: LiquidGlassStyle.regular(colorScheme),
+            borderRadius: border is AppInputBorder
+                ? border.borderRadius
+                : AppRadius.md,
+            child: field,
+          )
+        : field;
     final body = subtext == null
-        ? field
+        ? glassField
         : Column(
             mainAxisSize: expands ? MainAxisSize.max : MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              if (expands) Expanded(child: field) else Flexible(child: field),
+              if (expands)
+                Expanded(child: glassField)
+              else
+                Flexible(child: glassField),
               subtext,
             ],
           );

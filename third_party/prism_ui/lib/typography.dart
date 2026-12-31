@@ -14,10 +14,10 @@ enum AppTextStyle {
   headline(17, 22, weight: FontWeight.w600),
   body(17, 22),
   callout(16, 21),
-  subheadline(15, 20),
-  footnote(13, 18),
-  caption1(12, 16),
-  caption2(11, 13);
+  subheadline(16, 21),
+  footnote(14, 19),
+  caption1(13, 17),
+  caption2(12, 15);
 
   const AppTextStyle(
     this.size,

@@ -127,7 +127,7 @@ class TooltipLabel extends StatelessWidget {
       text: Text(
         text,
         maxLines: maxLines,
-        overflow: TextOverflow.ellipsis,
+        softWrap: true,
         style: DefaultTextStyle.of(context).style.merge(style),
       ),
     );
@@ -162,12 +162,14 @@ class EmojiText extends StatelessWidget {
   final TextStyle? style;
   final int? maxLines;
   final TextOverflow? overflow;
+  final bool softWrap;
 
   const EmojiText(
     this.text, {
     super.key,
     this.maxLines,
     this.overflow,
+    this.softWrap = true,
     this.style,
   });
 
@@ -245,6 +247,7 @@ class EmojiText extends StatelessWidget {
       _spanOf(text, style, EmojiFont.of(context)),
       style: style,
       maxLines: maxLines,
+      softWrap: softWrap,
       overflow: overflow ?? TextOverflow.clip,
     );
   }

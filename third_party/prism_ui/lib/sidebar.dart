@@ -347,7 +347,8 @@ class _SidebarPane extends StatelessWidget {
                           ),
                       ],
                     ),
-                    if (selectedIndex < destinations.length)
+                    if (selectedIndex >= 0 &&
+                        selectedIndex < destinations.length)
                       _SelectionIndicator(
                         color: colors.indicator,
                         index: selectedIndex,
@@ -477,9 +478,7 @@ class _DestinationRow extends StatelessWidget {
                 alwaysIncludeSemantics: true,
                 child: Text(
                   destination.label,
-                  maxLines: 1,
-                  softWrap: false,
-                  overflow: TextOverflow.ellipsis,
+                  maxLines: 1,                  softWrap: true,
                   style: style,
                 ),
               ),
