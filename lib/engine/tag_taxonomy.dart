@@ -3629,6 +3629,7 @@ void main() {
   assert(dispositionOf('android').layer == TagLayer.tech);
   assert(dispositionOf('xxx-music-player').subcategory == 'local-music-player');
   assert(dispositionOf('totally-unknown-thing').weight > 0);
+  // ignore: avoid_print
   print(
     'tag_taxonomy OK: ${tagCategories.length} categories, '
     '$subs subcategories, ${topicToSubcategory.length} synonyms',
