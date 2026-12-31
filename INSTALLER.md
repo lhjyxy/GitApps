@@ -42,10 +42,13 @@ flutter_windows.dll 起不来）。解法两条并行：①zip 内加 `GitApps\`
 ## VC++ 运行库
 
 `gitapps.exe`/`flutter_windows.dll` 导入 MSVCP140.dll、VCRUNTIME140.dll、
-VCRUNTIME140_1.dll（本机 strings 实查 0.2.0 产物）。干净 Win10/11 未必装有
-VC++ 2015-2022 运行库，缺了同样起不来。workflow 把这三个 dll 从 runner
-System32 拷进 Release 目录 app-local 随包分发（微软允许随应用分发运行库 dll），
-zip 与安装程序同时受益，不另下 25MB 的 vc_redist。
+VCRUNTIME140_1.dll（本机 strings 全导入表实查 0.2.0 产物，非系统 dll 只有
+这三个；api-ms-win-* 是 Win10+ 系统 UCRT，不用带）。用户模拟机截图已实证：
+干净系统缺 MSVCP140.dll 直接无法启动。解法 app-local：workflow 优先从 runner
+的 VS redist 目录（`VC\Redist\MSVC\<版本>\x64\Microsoft.VC143.CRT`，微软
+官方随应用分发位置）拷这三个 dll 进 Release，找不到再退 System32 同名文件；
+拷入发生在打 zip 与编安装程序之前，文件夹版 zip 与 Setup.exe 同时带，
+不另下 25MB 的 vc_redist、安装器也不用检测静默装运行库。
 
 ## workflow 追加（接口无 workflows 权限，须浏览器网页编辑）
 
@@ -59,8 +62,13 @@ zip 与安装程序同时受益，不另下 25MB 的 vc_redist。
         shell: pwsh
         run: |
           $rel = 'build/windows/x64/runner/Release'
+          # VC++ 运行库 app-local：干净系统缺 MSVCP140.dll 起不来（用户模拟机实证）
+          $crt = Get-ChildItem "${env:ProgramFiles}\Microsoft Visual Studio\2022\*\VC\Redist\MSVC\*\x64\Microsoft.VC*.CRT" -Directory -ErrorAction SilentlyContinue |
+            Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
           foreach ($dll in 'MSVCP140.dll','VCRUNTIME140.dll','VCRUNTIME140_1.dll') {
-            Copy-Item "$env:SystemRoot\System32\$dll" $rel
+            $src = if ($crt -and (Test-Path "$crt\$dll")) { "$crt\$dll" } else { "$env:SystemRoot\System32\$dll" }
+            Copy-Item $src $rel
+            Write-Host "runtime $dll <- $src"
           }
           New-Item -ItemType Directory -Force stage/GitApps | Out-Null
           Copy-Item "$rel/*" stage/GitApps -Recurse

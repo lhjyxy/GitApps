@@ -58,7 +58,9 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: checkedonce
 
 [Files]
-; Release 整目录：exe + flutter_windows.dll + data\ 必须同目录，缺一启动不了
+; Release 整目录：exe + flutter_windows.dll + data\ 必须同目录，缺一启动不了；
+; CI 已把 VC++ 运行库 MSVCP140/VCRUNTIME140/VCRUNTIME140_1 拷入 Release
+; app-local 随包（干净系统缺运行库实证无法启动），此处递归一并装入
 Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
