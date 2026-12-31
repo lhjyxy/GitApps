@@ -38,7 +38,7 @@ GitHub 是全球最大的开源软件宝库，软件多、质量高、免费无�
 
 GitApps 把这些都解决了：不用开 VPN、不用魔法，打开就能直连 GitHub；自带翻译，项目介绍、更新日志一键变中文；中文搜英文项目、一键下载安装、自动识别已装软件提醒更新，还有多种安装方式。界面是液态玻璃风格，颜值在线，深色浅色纯黑都能换。
 
-免费开源、无广告、无内购，支持 Windows 10/11 与 Android 9 及以上。
+免费开源、无广告、无内购，支持 Windows 10/11。
 
 下载方法：打开 GitHub，搜索 GitApps，找到作者 lhjyxy 的仓库，点进 Releases，下载最新版安装包，装上就能用。
 
@@ -853,12 +853,6 @@ class _OnboardingPageState extends State<OnboardingPage> {
             s.reduceMotion,
             (v) => _update((x) => x.reduceMotion = v),
           ),
-          _switch(
-            tr('触感反馈', 'Tactile feedback'),
-            tr('点按振动反馈', 'Click vibration feedback'),
-            s.haptics,
-            (v) => _update((x) => x.haptics = v),
-          ),
         ];
       case 3:
         return [
@@ -1149,7 +1143,7 @@ class _OnboardingPageState extends State<OnboardingPage> {
           ),
           _switch(
             tr(
-              '${widget.state.favoritesTabLabel}显示在标签栏',
+              '${widget.state.favoritesTabLabel}显示在侧边栏',
               '${widget.state.favoritesTabLabel} in the tab bar',
             ),
             tr(

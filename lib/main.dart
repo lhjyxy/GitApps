@@ -8,11 +8,7 @@ import 'dart:ui' show PlatformDispatcher;
 
 import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/services.dart'
-    show
-        DeviceOrientation,
-        LogicalKeyboardKey,
-        SystemChrome,
-        SystemUiMode;
+    show DeviceOrientation, LogicalKeyboardKey, SystemChrome, SystemUiMode;
 import 'package:flutter/widgets.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:prism_ui/icons/icons.dart';
@@ -38,6 +34,7 @@ import 'ui/l10n.dart';
 import 'ui/pages.dart';
 import 'ui/profile.dart';
 import 'ui/settings_about.dart';
+import 'ui/windows_breakpoints.dart';
 import 'ui/swipe_feed.dart';
 
 void main() {
@@ -89,7 +86,7 @@ String shellSignature(
     '${s.iconFrameMode}|${s.iconFrameColor}|${s.language}|$effectiveLanguage|'
     '${s.dockStyle}|${s.landscapeDockMode}|${s.landscapeDockSide}|'
     '${s.showHomeSearchBox}|${s.hideTabBarOnScroll}|${s.showFloatingTopButtons}|'
-    '${s.gridColumns}|${s.onlyAndroidApk}';
+    '${s.gridColumns}|${s.onlyAndroidApk}|${s.sidebarExpanded}';
 
 class GitAppsApp extends StatefulWidget {
   const GitAppsApp({super.key});
@@ -143,6 +140,7 @@ class _GitAppsAppState extends State<GitAppsApp> with WidgetsBindingObserver {
   }
 
   String? _pendingImportText;
+  bool _dragHover = false;
 
   /// 分享/打开配置文件到 GitApps：进导入预览确认才生效，
   /// 不静默应用（成熟方案口径）。
@@ -252,6 +250,9 @@ class _GitAppsAppState extends State<GitAppsApp> with WidgetsBindingObserver {
     PlatformBridge.instance.onIncomingUrl = _handleIncomingUrl;
     PlatformBridge.instance.onIncomingImportText = _handleIncomingImportText;
     PlatformBridge.instance.onIncomingFiles = _handleIncomingFiles;
+    PlatformBridge.instance.onDragHover = (v) {
+      if (mounted && _dragHover != v) setState(() => _dragHover = v);
+    };
     try {
       final supportDir = await PlatformBridge.instance.supportDir();
       final downloadDir = await PlatformBridge.instance.downloadDir();
@@ -477,16 +478,48 @@ class _GitAppsAppState extends State<GitAppsApp> with WidgetsBindingObserver {
           // 库内漏网件（Dock 果冻等）仍会动，设置页已注明。
           mq = mq.copyWith(disableAnimations: true);
         }
+        final dark =
+            settings.themeMode == 'dark' ||
+            settings.themeMode == 'pureBlack' ||
+            (settings.themeMode == 'system' &&
+                MediaQuery.platformBrightnessOf(context) == Brightness.dark);
+        PlatformBridge.instance.setTitleBarDark(dark);
         return MediaQuery(
           data: mq,
           child: ViewScope(
             size: size,
-            isMobile: size.width < 600,
+            isMobile: size.width < WindowsBreakpoints.compact,
             // 玻璃档位根部注入：各表面按层判定（悬浮/控件/
             // 内容/装饰），不再整树套全局玻璃主题逐行 pane。
             child: GlassTierScope(
               tier: _state?.effectiveGlassTier ?? settings.glass,
-              child: child ?? const SizedBox.shrink(),
+              child: Stack(
+                children: [
+                  SelectionArea(child: child ?? const SizedBox.shrink()),
+                  if (_dragHover)
+                    Positioned.fill(
+                      child: IgnorePointer(
+                        child: DecoratedBox(
+                          decoration: BoxDecoration(
+                            border: Border.all(
+                              color: const Color(0xFF0A84FF),
+                              width: 3,
+                            ),
+                            color: const Color(0x220A84FF),
+                          ),
+                          child: Center(
+                            child: Text(
+                              tr(
+                                '松开以导入配置或安装 Windows 包',
+                                'Drop to import config or install Windows package',
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
             ),
           ),
         );
@@ -606,7 +639,7 @@ class _HomeState extends State<_Home> {
   /// 侧边栏展开态（Windows 恒定侧边栏，标签栏已删）（组件库 NavigationSidebar 现成形态：
   /// 展开 220 图标+文字整块贴边，收起 48 只图标；切换钮
   /// 原地变宽，与 prism demo 同接法）。默认收起（用户定版）。
-  bool _sidebarExpanded = true; // Windows 桌面默认展开，窄窗自动折叠
+  bool get _sidebarExpanded => state.settings.sidebarExpanded;
   final _bodyKey = GlobalKey();
 
   /// 已访问页集合：6 页不全预建（启动不多路网络），
@@ -664,10 +697,10 @@ class _HomeState extends State<_Home> {
       if (settings.showSwipeTab) 6,
     ];
     final size = MediaQuery.sizeOf(context);
-    final landscape = size.width > size.height;
     // 导航恒定侧边栏，不随窗口宽高切换形态；窄窗口自动
     // 折叠为图标栏，仍是侧栏。
-    final sidebarExpanded = _sidebarExpanded && size.width >= 720;
+    final sidebarExpanded =
+        _sidebarExpanded && WindowsBreakpoints.sidebarExpanded(size.width);
     // 个性化/翻译按键：竖屏进顶栏，横屏无顶栏改悬浮。
     final topActions = <Widget>[
       // 卡片翻译开关放顶栏右侧小按钮（默认关），不占标签栏
@@ -749,13 +782,6 @@ class _HomeState extends State<_Home> {
       AppTonalButton(
         layer: GlassLayer.floating,
         size: TonalButtonSize.bar,
-        glyph: Glyphs.search,
-        label: tr('搜索 Ctrl+K', 'Search Ctrl+K'),
-        onPressed: () => onTabChanged(1),
-      ),
-      AppTonalButton(
-        layer: GlassLayer.floating,
-        size: TonalButtonSize.bar,
         label: switch (settings.themeMode) {
           'light' => tr('浅色', 'Light'),
           'dark' => tr('深色', 'Dark'),
@@ -770,13 +796,6 @@ class _HomeState extends State<_Home> {
             _ => 'system',
           };
         }),
-      ),
-      AppTonalButton(
-        layer: GlassLayer.floating,
-        size: TonalButtonSize.bar,
-        glyph: AppGlyphs.settings,
-        label: tr('设置', 'Settings'),
-        onPressed: () => onTabChanged(4),
       ),
       // 主页更新提示已砍（用户定版）：更新只在应用库徽标/内显示。
     ];
@@ -819,16 +838,6 @@ class _HomeState extends State<_Home> {
                       // 主页悬浮翻译按钮进头部行尾随流排版，不再
                       // 悬浮覆盖排序/链接错位（用户截图定版）；
                       // 默认关，设置开启才传。
-                      headerTrailing:
-                          landscape &&
-                              effectiveTab == 0 &&
-                              settings.showFloatingTopButtons &&
-                              topActions.isNotEmpty
-                          ? Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: topActions,
-                            )
-                          : null,
                     )
                   else
                     const SizedBox.shrink(),
@@ -874,37 +883,21 @@ class _HomeState extends State<_Home> {
               ],
             ),
           ),
-          // 主页已进头部行尾（见 DiscoverPage.headerTrailing），
-          // 悬浮层只剩其余界面，避免主页双份与错位。
-          if (landscape &&
-              effectiveTab != 0 &&
-              settings.showFloatingTopButtons &&
-              topActions.isNotEmpty)
-            Positioned(
-              // 贴系统状态栏下方不错位；我的集中第一板块，
-              // 首页/收藏两边摊开靠右悬浮。
-              top: MediaQuery.paddingOf(context).top + 4,
-              left: effectiveTab == 3 && state.isLoggedIn
-                  ? (sidebarExpanded ? 220 : 48)
-                  : null,
-              right: effectiveTab == 3 && state.isLoggedIn ? null : 12,
-              width: effectiveTab == 3 && state.isLoggedIn
-                  ? (size.width - (sidebarExpanded ? 220 : 48)) * 0.4 - 16
-                  : null,
-              child: Align(
-                alignment: Alignment.centerRight,
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: topActions,
-                ),
-              ),
-            ),
         ],
       ),
       foot: _WindowsStatusBar(state: state, tabTitle: titles[effectiveTab]),
       footInset: 28,
     );
-    // 桌面快捷键：Ctrl+1..7 切页、Ctrl+K 搜索。
+    bool typing() {
+      final w = FocusManager.instance.primaryFocus?.context?.widget;
+      return w is EditableText;
+    }
+
+    void go(int i) {
+      if (!typing()) onTabChanged(i);
+    }
+
+    // 桌面快捷键：输入框聚焦时不抢键。
     return CallbackShortcuts(
       bindings: {
         for (var i = 0; i < 7; i++)
@@ -912,15 +905,33 @@ class _HomeState extends State<_Home> {
             LogicalKeyboardKey(LogicalKeyboardKey.digit1.keyId + i),
             control: true,
           ): () =>
-              onTabChanged(i),
+              go(i),
         const SingleActivator(LogicalKeyboardKey.keyK, control: true): () =>
-            onTabChanged(1),
+            go(1),
         const SingleActivator(LogicalKeyboardKey.keyF, control: true): () =>
-            onTabChanged(1),
+            go(1),
         const SingleActivator(LogicalKeyboardKey.comma, control: true): () =>
-            onTabChanged(4),
+            go(4),
         const SingleActivator(LogicalKeyboardKey.keyL, control: true): () =>
-            onTabChanged(2),
+            go(2),
+        const SingleActivator(LogicalKeyboardKey.keyB, control: true): () {
+          if (!typing()) {
+            state.updateSettings((x) => x.sidebarExpanded = !x.sidebarExpanded);
+          }
+        },
+        const SingleActivator(LogicalKeyboardKey.tab, control: true): () =>
+            go((effectiveTab + 1) % 7),
+        const SingleActivator(
+          LogicalKeyboardKey.tab,
+          control: true,
+          shift: true,
+        ): () =>
+            go((effectiveTab + 6) % 7),
+        const SingleActivator(LogicalKeyboardKey.escape): () {
+          if (!typing() && effectiveTab == 1) {
+            onExitSearch();
+          }
+        },
       },
       child: Focus(autofocus: true, child: scaffold),
     );
@@ -1007,7 +1018,11 @@ class _HomeState extends State<_Home> {
     return NavigationSidebar(
       destinations: [
         for (final tab in tabs)
-          SidebarDestination(glyph: destOf(tab).$1, label: destOf(tab).$2),
+          SidebarDestination(
+            glyph: destOf(tab).$1,
+            label: destOf(tab).$2,
+            badgeCount: tab == 2 ? updateCount : 0,
+          ),
       ],
       // 选中映射与底栏一致：关于停靠设置，其余不在栏内
       // 不高亮任何项，不再 clamp 误亮发现。
@@ -1018,7 +1033,8 @@ class _HomeState extends State<_Home> {
           : -1,
       expanded: sidebarExpanded,
       onSelected: (index) => onTabChanged(tabs[index]),
-      onToggle: () => setState(() => _sidebarExpanded = !_sidebarExpanded),
+      onToggle: () =>
+          state.updateSettings((x) => x.sidebarExpanded = !x.sidebarExpanded),
     );
   }
 }
@@ -1069,10 +1085,7 @@ class _WindowsStatusBar extends StatelessWidget {
                   style: AppTextStyle.footnote.of(context),
                 ),
               const SizedBox(width: 16),
-              Text(
-                'Ctrl+K / Ctrl+,',
-                style: AppTextStyle.footnote.of(context),
-              ),
+              Text('Ctrl+K / Ctrl+,', style: AppTextStyle.footnote.of(context)),
             ],
           ),
         ),

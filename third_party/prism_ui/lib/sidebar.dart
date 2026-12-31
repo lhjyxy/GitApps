@@ -31,10 +31,15 @@ const _indicatorDuration = Duration(milliseconds: 320);
 final _itemShape = AppShape.all(10);
 
 class SidebarDestination {
-  const SidebarDestination({required this.glyph, required this.label});
+  const SidebarDestination({
+    required this.glyph,
+    required this.label,
+    this.badgeCount = 0,
+  });
 
   final Glyph glyph;
   final String label;
+  final int badgeCount;
 }
 
 /// Where the sidebar cannot widen in place, [onToggle] is null and the toggle
@@ -478,11 +483,28 @@ class _DestinationRow extends StatelessWidget {
                 alwaysIncludeSemantics: true,
                 child: Text(
                   destination.label,
-                  maxLines: 1,                  softWrap: true,
+                  maxLines: 1,
+                  softWrap: true,
                   style: style,
                 ),
               ),
             ),
+            if (destination.badgeCount > 0)
+              Container(
+                constraints: const BoxConstraints(minWidth: 20),
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+                decoration: BoxDecoration(
+                  color: Theme.of(context).colorScheme.primary,
+                  borderRadius: BorderRadius.circular(999),
+                ),
+                child: Text(
+                  destination.badgeCount > 99
+                      ? '99+'
+                      : '${destination.badgeCount}',
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(color: Colors.white, fontSize: 11),
+                ),
+              ),
             const SizedBox(width: _labelGap),
           ],
         ),

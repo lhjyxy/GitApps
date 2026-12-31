@@ -103,3 +103,17 @@
 | windows/runner/win32_window.h | 103 | 0 |
 
 合计 90 文件。
+
+## P0 下一批销账
+- 顶栏三份重复删：只留命令栏，删悬浮层与发现页头部副本，删侧栏已有的搜索/设置顶栏按钮。
+- 标题栏主题同步：Dart 按浅/深/纯黑/跟随系统调用 setTitleBarDark，原生 DWM immersive dark + Win11 caption/text 色，旧系统忽略失败。
+- 设置搜索双栏修复：搜索结果在双栏时左结果右分类，不再整页单栏。
+- 侧栏角标/折叠持久化：prism SidebarDestination.badgeCount，应用库更新数角标；sidebarExpanded 设置持久化。
+- 快捷键全修：输入框聚焦不抢键；Ctrl+1..7/K/F/L/逗号/B/Tab/Shift+Tab/Esc。
+- 右键扩：卡片加收藏/点赞/复制仓库名/复制链接/浏览器；行动作右键菜单。
+- 左滑禁用：SwipeRevealActions 删除横拖状态机，改右键菜单，提示文案改右键。
+- SelectionArea：全应用文本可选。
+- Windows 设置分类：侧边栏展开、标题栏主题、托盘任务栏、快捷键与拖放说明，搜索可达。
+- 拖放反馈：原生 IDropTarget DragEnter/Leave 通知 Dart，蓝色边框遮罩提示，Drop 走原 incomingFiles；注册失败回退 DragAcceptFiles。
+- 断点统一：WindowsBreakpoints compact 720/twoPane 900/expanded 1100，主界面与双栏判定共用。
+- 安卓残留继续删：引导振动开关、质感振动文案、原生 installApk/openApkWith/extractApk 方法名删除；远端 apk_extract 文件若存在需 delete_file 单独删（push_files 不能删）。

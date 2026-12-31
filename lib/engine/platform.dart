@@ -2,7 +2,6 @@
 /// Windows 平台通道：目录、注册表应用库、图标、安装/打开。
 library;
 
-
 import 'package:flutter/services.dart';
 
 import 'models.dart';
@@ -20,7 +19,7 @@ class PlatformBridge {
 
   /// Windows 拖拽到窗口的文件路径列表。
   void Function(List<String> paths)? onIncomingFiles;
-
+  void Function(bool hovering)? onDragHover;
 
   static String _s(Object? v) => v is String ? v : '';
   static int _i(Object? v) => v is num ? v.toInt() : 0;
@@ -35,6 +34,8 @@ class PlatformBridge {
         if (text is String && text.trim().isNotEmpty) {
           onIncomingImportText?.call(text);
         }
+      } else if (call.method == 'dragHover') {
+        onDragHover?.call(call.arguments == true);
       } else if (call.method == 'incomingFiles') {
         final raw = call.arguments;
         if (raw is List) {
@@ -47,6 +48,15 @@ class PlatformBridge {
   }
 
   Future<String?> supportDir() => _invokeString('supportDir');
+  Future<void> setTitleBarDark(bool dark) async {
+    try {
+      await _channel.invokeMethod<void>('setTitleBarDark', {'dark': dark});
+    } on PlatformException {
+      return;
+    } on MissingPluginException {
+      return;
+    }
+  }
 
   Future<String?> takePendingImportText() =>
       _invokeString('takePendingImportText');

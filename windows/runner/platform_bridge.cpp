@@ -11,6 +11,8 @@
 #include <wincrypt.h>
 #include <wintrust.h>
 #include <cwctype>
+#include <dwmapi.h>
+#include <ole2.h>
 #include "resource.h"
 
 #include <algorithm>
@@ -667,13 +669,85 @@ bool CopyTextToClipboard(const std::wstring& text) {
   return ok;
 }
 
+void NotifyDragHover(bool hovering) {
+  if (g_channel) {
+    g_channel->InvokeMethod("dragHover",
+                            std::make_unique<EncodableValue>(hovering));
+  }
+}
+
+class DropTarget : public IDropTarget {
+ public:
+  ULONG STDMETHODCALLTYPE AddRef() override { return ++refs_; }
+  ULONG STDMETHODCALLTYPE Release() override {
+    ULONG r = --refs_;
+    if (r == 0) delete this;
+    return r;
+  }
+  HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
+    if (riid == IID_IUnknown || riid == IID_IDropTarget) {
+      *ppv = static_cast<IDropTarget*>(this);
+      AddRef();
+      return S_OK;
+    }
+    *ppv = nullptr;
+    return E_NOINTERFACE;
+  }
+  HRESULT STDMETHODCALLTYPE DragEnter(IDataObject*, DWORD, POINTL,
+                                      DWORD* effect) override {
+    NotifyDragHover(true);
+    *effect = DROPEFFECT_COPY;
+    return S_OK;
+  }
+  HRESULT STDMETHODCALLTYPE DragOver(DWORD, POINTL, DWORD* effect) override {
+    *effect = DROPEFFECT_COPY;
+    return S_OK;
+  }
+  HRESULT STDMETHODCALLTYPE DragLeave() override {
+    NotifyDragHover(false);
+    return S_OK;
+  }
+  HRESULT STDMETHODCALLTYPE Drop(IDataObject* data, DWORD, POINTL,
+                                 DWORD* effect) override {
+    NotifyDragHover(false);
+    *effect = DROPEFFECT_COPY;
+    FORMATETC fmt{CF_HDROP, nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
+    STGMEDIUM medium{};
+    if (SUCCEEDED(data->GetData(&fmt, &medium))) {
+      HDROP drop = static_cast<HDROP>(medium.hGlobal);
+      UINT count = ::DragQueryFileW(drop, 0xFFFFFFFF, nullptr, 0);
+      EncodableList files;
+      for (UINT i = 0; i < count; i++) {
+        wchar_t path[MAX_PATH] = {};
+        if (::DragQueryFileW(drop, i, path, MAX_PATH) > 0) {
+          files.push_back(EncodableValue(WideToUtf8(path)));
+        }
+      }
+      ::ReleaseStgMedium(&medium);
+      if (g_channel && !files.empty()) {
+        g_channel->InvokeMethod("incomingFiles",
+                                std::make_unique<EncodableValue>(files));
+      }
+    }
+    return S_OK;
+  }
+
+ private:
+  ULONG refs_ = 1;
+};
+DropTarget* g_drop_target = nullptr;
+
 }  // namespace
 
 PlatformBridge::PlatformBridge(flutter::BinaryMessenger* messenger, HWND window)
     : window_(window) {
   g_window = window;
   TrayAdd(window);
-  ::DragAcceptFiles(window, TRUE);
+  ::OleInitialize(nullptr);
+  g_drop_target = new DropTarget();
+  if (FAILED(::RegisterDragDrop(window, g_drop_target))) {
+    ::DragAcceptFiles(window, TRUE);
+  }
   channel_ = std::make_unique<flutter::MethodChannel<EncodableValue>>(
       messenger, "com.lhjyxy99.gitapps/platform",
       &flutter::StandardMethodCodec::GetInstance());
@@ -698,8 +772,7 @@ PlatformBridge::PlatformBridge(flutter::BinaryMessenger* messenger, HWND window)
         } else if (m == "openUrl" || m == "openUrlChooser") {
           result->Success(
               EncodableValue(ShellOpen(Utf8ToWide(ArgString(args, "url")))));
-        } else if (m == "openFile" || m == "installApk" ||
-                   m == "openApkWith" || m == "installWithPackage") {
+        } else if (m == "openFile" || m == "installWithPackage") {
           // Windows installer assets (EXE/MSI/MSIX/ZIP) open with the
           // system handler; the OS installer UI is the confirmation.
           result->Success(
@@ -846,6 +919,19 @@ PlatformBridge::PlatformBridge(flutter::BinaryMessenger* messenger, HWND window)
           }
           result->Success(EncodableValue(InstallResult(
               ok, ok ? "" : "uninstall_launch_failed")));
+        } else if (m == "setTitleBarDark") {
+          BOOL dark = ArgBool(args, "dark") ? TRUE : FALSE;
+          bool ok = window_ && SUCCEEDED(::DwmSetWindowAttribute(
+                                   window_, DWMWA_USE_IMMERSIVE_DARK_MODE,
+                                   &dark, sizeof(dark)));
+          // Win11 caption/text colors; ignored (error) on older Windows.
+          COLORREF caption = dark ? RGB(32, 32, 32) : RGB(243, 243, 243);
+          COLORREF text = dark ? RGB(255, 255, 255) : RGB(0, 0, 0);
+          if (window_) {
+            ::DwmSetWindowAttribute(window_, 35, &caption, sizeof(caption));
+            ::DwmSetWindowAttribute(window_, 36, &text, sizeof(text));
+          }
+          result->Success(EncodableValue(ok));
         } else if (m == "registerProtocol") {
           result->Success(EncodableValue(RegisterProtocol()));
         } else if (m == "taskbarProgress") {
@@ -925,8 +1011,7 @@ PlatformBridge::PlatformBridge(flutter::BinaryMessenger* messenger, HWND window)
         } else if (m == "appIcon") {
           result->Success(
               RegistryAppIcon(ArgString(args, "packageName")));
-        } else if (m == "takePendingImportText" ||
-                   m == "apkPackageInfo" || m == "extractApk") {
+        } else if (m == "takePendingImportText" || m == "apkPackageInfo") {
           result->Success(EncodableValue());
         } else if (m == "openApp" || m == "uninstallApp") {
           HKEY key = OpenUninstallKey(ArgString(args, "packageName"));
@@ -972,7 +1057,14 @@ PlatformBridge::PlatformBridge(flutter::BinaryMessenger* messenger, HWND window)
 }
 
 PlatformBridge::~PlatformBridge() {
-  if (g_window) TrayRemove(g_window);
+  if (g_window) {
+    ::RevokeDragDrop(g_window);
+    TrayRemove(g_window);
+  }
+  if (g_drop_target) {
+    g_drop_target->Release();
+    g_drop_target = nullptr;
+  }
   g_channel = nullptr;
   g_window = nullptr;
 }

@@ -186,6 +186,7 @@ class _SettingsPageState extends State<SettingsPage> {
     'personalization' => _personalizationSection(),
     'texture' => _appearanceSection(textureOnly: true),
     'login' => _loginSection(),
+    'windows' => _windowsSection(),
     _ => _appearanceSection(),
   };
 
@@ -944,6 +945,7 @@ class _SettingsPageState extends State<SettingsPage> {
       'personalization' => tr('个性化数据', 'Personalization data'),
       'texture' => tr('质感', 'Texture'),
       'login' => tr('登录选项', 'Sign-in options'),
+      'windows' => tr('Windows', 'Windows'),
       _ => tr('外观与个性化', 'Appearance & personalization'),
     };
     return PrismScaffold(
@@ -1130,8 +1132,8 @@ class _SettingsPageState extends State<SettingsPage> {
             AppGlyphs.star,
             tr('质感', 'Texture'),
             tr(
-              '液态玻璃档位、图标框、减动画、振动反馈与强度',
-              'Liquid glass tier, icon frame, reduce motion, haptics',
+              '液态玻璃档位、图标框、减动画',
+              'Liquid glass tier, icon frame, reduce motion',
             ),
             'texture',
             GlyphTone.data,
@@ -1147,11 +1149,21 @@ class _SettingsPageState extends State<SettingsPage> {
             GlyphTone.data,
           ),
           entry(
+            AppGlyphs.settings,
+            tr('Windows', 'Windows'),
+            tr(
+              '侧边栏、标题栏主题、托盘、快捷键、拖放',
+              'Sidebar, title bar, tray, shortcuts, drag and drop',
+            ),
+            'windows',
+            GlyphTone.system,
+          ),
+          entry(
             AppGlyphs.compass,
             tr('刷项目', 'Swipe projects'),
             tr(
               '专属设置：侧边栏显示、操作栏左右、个性化',
-              'Dedicated: sidebar entry, actions side, Android APK only, personalization',
+              'Dedicated: sidebar entry, actions side, personalization',
             ),
             'swipe',
             GlyphTone.data,
@@ -1382,9 +1394,9 @@ class _SettingsPageState extends State<SettingsPage> {
       (
         AppGlyphs.star,
         tr('质感', 'Texture'),
-        tr('液态玻璃、图标、振动', 'Glass, icons, haptics'),
+        tr('液态玻璃、图标', 'Glass, icons'),
         'texture',
-        '玻璃 图标 振动 glass icon',
+        '玻璃 图标 glass icon',
       ),
       (
         AppGlyphs.phone,
@@ -1436,6 +1448,13 @@ class _SettingsPageState extends State<SettingsPage> {
         '备份 导入 导出 数据 backup',
       ),
       (
+        AppGlyphs.settings,
+        tr('Windows', 'Windows'),
+        tr('侧边栏、托盘、快捷键', 'Sidebar, tray, shortcuts'),
+        'windows',
+        'windows 侧边栏 托盘 快捷键 标题栏 sidebar tray shortcut',
+      ),
+      (
         AppGlyphs.log,
         tr('高级与诊断', 'Advanced'),
         tr('预加载、诊断', 'Preload, diagnostics'),
@@ -1485,7 +1504,30 @@ class _SettingsPageState extends State<SettingsPage> {
           ),
       ];
       if (!_twoPane(context)) return SectionsView(children: resultSections);
-      return SectionsView(children: resultSections);
+      Widget pane(List<Widget> children, ScrollController controller) =>
+          SingleChildScrollView(
+            controller: controller,
+            padding: EdgeInsets.fromLTRB(
+              16,
+              context.contentTopPadding,
+              16,
+              32 + context.bottomInset,
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: children,
+            ),
+          );
+      return Row(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Expanded(flex: 4, child: pane(resultSections, _leftScroll)),
+          Expanded(
+            flex: 6,
+            child: pane([_categorySection(_landscapeCategory)], _rightScroll),
+          ),
+        ],
+      );
     }
     // 搜索框排在顶部淡入层下方，静止时不被淡入遮挡。
     sections.insertAll(0, [const SizedBox(height: 56), searchBox]);
@@ -1513,6 +1555,48 @@ class _SettingsPageState extends State<SettingsPage> {
         Expanded(
           flex: 6,
           child: pane([_categorySection(_landscapeCategory)], _rightScroll),
+        ),
+      ],
+    );
+  }
+
+  Widget _windowsSection() {
+    return generateSection(
+      title: 'Windows',
+      footer: tr(
+        '快捷键：Ctrl+K/F 搜索、Ctrl+L 应用库、Ctrl+, 设置、Ctrl+B 侧边栏、Ctrl+Tab 切页。拖入配置文件导入、拖入 Windows 安装包安装。',
+        'Shortcuts: Ctrl+K/F search, Ctrl+L library, Ctrl+, settings, Ctrl+B sidebar, Ctrl+Tab switch page. Drop config to import, drop Windows installer to install.',
+      ),
+      items: [
+        _switchRow(
+          glyph: AppGlyphs.settings,
+          title: tr('侧边栏展开', 'Sidebar expanded'),
+          subtitle: tr(
+            '窄窗口自动折叠为图标，展开状态会记住',
+            'Auto-collapses in narrow windows; state is remembered',
+          ),
+          value: settings.sidebarExpanded,
+          onChanged: (v) => _update((x) => x.sidebarExpanded = v),
+        ),
+        DecorationListItem(
+          leading: const GlyphIcon(AppGlyphs.settings),
+          title: Text(tr('标题栏跟随主题', 'Title bar follows theme')),
+          subtitle: Text(
+            tr(
+              '浅色、深色、纯黑与跟随系统同步到 Windows 标题栏',
+              'Light, dark, pure black and system sync to the Windows title bar',
+            ),
+          ),
+        ),
+        DecorationListItem(
+          leading: const GlyphIcon(AppGlyphs.settings),
+          title: Text(tr('托盘与任务栏', 'Tray and taskbar')),
+          subtitle: Text(
+            tr(
+              '托盘右键打开/退出，下载进度显示在任务栏',
+              'Tray right-click to open/exit; download progress on taskbar',
+            ),
+          ),
         ),
       ],
     );
@@ -3026,8 +3110,8 @@ class _SettingsPageState extends State<SettingsPage> {
     final textureSection = generateSection(
       title: tr('质感', 'Texture'),
       footer: tr(
-        '材质与振动：玻璃档位影响标签等玻璃效果，振动可关、强度可调。',
-        'Material & haptics: glass tier affects glass effects; haptics can be off or adjusted.',
+        '材质：玻璃档位影响侧边栏等玻璃效果。',
+        'Material: glass tier affects sidebar and overlay effects.',
       ),
       items: [
         DecorationListItem(

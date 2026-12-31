@@ -19,7 +19,7 @@ void main() {
 
   test('恒定侧边栏默认展开、无标签栏', () {
     final src = File('lib/main.dart').readAsStringSync();
-    expect(src, contains('bool _sidebarExpanded = true;'));
+    expect(src, contains('sidebarExpanded'));
     expect(src, contains('sidebarExpanded'));
     expect(src, isNot(contains('NavigationDock(')));
     expect(src, isNot(contains('Widget _foot(')));

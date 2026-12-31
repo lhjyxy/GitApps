@@ -133,6 +133,7 @@ class AppSettings {
     this.swipeShowDetail = true,
     this.swipeShowTopics = true,
     List<String>? swipeBlockOrder, // 刷项目数据板块 curve曲线/notes更新公告，用户可选
+    this.sidebarExpanded = true,
     this.showFloatingTopButtons = false, // 横屏悬浮个性化/翻译按钮显示，默认关（用户定版），设置可开
     this.floatingTopButtonsDefaultOffApplied =
         true, // 默认关一次性迁移标记，防旧存档 true 继续显示、手动开后不顶回
@@ -462,6 +463,7 @@ class AppSettings {
   bool swipeShowDetail;
   bool swipeShowTopics;
   List<String> swipeBlockOrder;
+  bool sidebarExpanded;
   bool showFloatingTopButtons;
   bool floatingTopButtonsDefaultOffApplied;
   bool recommendV2Enabled;
@@ -701,6 +703,7 @@ class AppSettings {
     'swipeShowDetail': swipeShowDetail,
     'swipeShowTopics': swipeShowTopics,
     'swipeBlockOrder': swipeBlockOrder,
+    'sidebarExpanded': sidebarExpanded,
     'showFloatingTopButtons': showFloatingTopButtons,
     'floatingTopButtonsDefaultOffApplied': floatingTopButtonsDefaultOffApplied,
     'gridColumns': gridColumns,
@@ -1168,6 +1171,9 @@ class AppSettings {
       // 默认关一次性迁移：旧存档无标记时强制关（旧默认 true
       // 已落盘、只改构造默认值对老用户不生效）；标记落盘后
       // 用户在设置手动开以显式值持久化，永不顶回。
+      sidebarExpanded: j['sidebarExpanded'] is bool
+          ? safeBool(j['sidebarExpanded'])
+          : true,
       showFloatingTopButtons:
           safeBool(j['floatingTopButtonsDefaultOffApplied']) &&
               j['showFloatingTopButtons'] is bool

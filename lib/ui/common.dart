@@ -4,10 +4,12 @@
 library;
 
 import 'dart:async';
+
+import 'windows_breakpoints.dart';
+
 import 'dart:io' show Platform;
 import 'dart:ui' show FrameTiming;
 
-import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:prism_ui/icons/icons.dart';
@@ -49,7 +51,7 @@ String displayVersion(String raw) {
 
 bool landscapeTwoPane(BuildContext context) {
   final size = MediaQuery.sizeOf(context);
-  return size.width > size.height && size.width >= 700;
+  return WindowsBreakpoints.twoPaneFor(size.width, size.height);
 }
 
 /// 滚动控制器组（组装厂模式：框架现成 ScrollController
@@ -948,8 +950,7 @@ class AppGlassChip extends StatelessWidget {
   }
 }
 
-/// 左滑露出菜单动作（QQ/微信联系人式）：拖动只露出、点选才执行，
-/// 滑到底也不直接执行；行面点按在露出时先收起不触发行动作。
+/// Windows 行动作：禁用左滑，右键菜单承载动作（类名保留兼容调用方）。
 class SwipeRevealAction {
   const SwipeRevealAction({
     required this.label,
@@ -963,7 +964,7 @@ class SwipeRevealAction {
   final bool danger;
 }
 
-class SwipeRevealActions extends StatefulWidget {
+class SwipeRevealActions extends StatelessWidget {
   const SwipeRevealActions({
     super.key,
     required this.actions,
@@ -972,151 +973,28 @@ class SwipeRevealActions extends StatefulWidget {
   });
   final List<SwipeRevealAction> actions;
   final Widget child;
-
-  /// 与被滑卡片同一圆角：菜单四角跟卡片统一，不露方角缺口。
   final double radius;
   @override
-  State<SwipeRevealActions> createState() => _SwipeRevealActionsState();
-}
-
-class _SwipeRevealActionsState extends State<SwipeRevealActions> {
-  double _offset = 0;
-  static const _actionWidth = 72.0;
-  static _SwipeRevealActionsState? _open;
-  double get _max => _actionWidth * widget.actions.length;
-
-  void _close() {
-    if (_open == this) _open = null;
-    if (mounted && _offset != 0) setState(() => _offset = 0);
-  }
-
-  void _snap() {
-    final open = _offset < -_max / 2;
-    setState(() => _offset = open ? -_max : 0);
-    if (open) {
-      if (_open != null && _open != this) _open!._close();
-      _open = this;
-    } else if (_open == this) {
-      _open = null;
-    }
-  }
-
-  // 点别处收缩：全局指针落在本行外即关。
-  void _onGlobalPointer(PointerEvent event) {
-    if (_offset == 0 || event is! PointerDownEvent) return;
-    final box = context.findRenderObject() as RenderBox?;
-    if (box == null || !box.hasSize) return;
-    final local = box.globalToLocal(event.position);
-    if (!(Offset.zero & box.size).contains(local)) _close();
-  }
-
-  @override
-  void initState() {
-    super.initState();
-    GestureBinding.instance.pointerRouter.addGlobalRoute(_onGlobalPointer);
-  }
-
-  @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    // 切换界面（标签页 TickerMode 关）收缩。
-    if (!TickerMode.valuesOf(context).enabled && _offset != 0) {
-      WidgetsBinding.instance.addPostFrameCallback((_) => _close());
-    }
-  }
-
-  @override
-  void dispose() {
-    GestureBinding.instance.pointerRouter.removeGlobalRoute(_onGlobalPointer);
-    if (_open == this) _open = null;
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = context.colorScheme;
-    // 整行按卡片圆角裁切：上下左右四角统一，左滑菜单
-    // 底色不露方角、衔接处不留缺口。
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(widget.radius),
-      child: Stack(
-        children: [
-          // 关闭时不画底色：primaryContainer 矩形底会从分组
-          // 圆角边角透出蓝色小三角。
-          if (_offset != 0)
-            Positioned(
-              left: 0,
-              right: 0,
-              top: 0,
-              bottom: 0,
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.end,
-                children: [
-                  for (final a in widget.actions)
-                    SizedBox(
-                      width: _actionWidth,
-                      child: Semantics(
-                        button: true,
-                        label: a.label,
-                        child: GestureDetector(
-                          behavior: HitTestBehavior.opaque,
-                          onTap: () {
-                            setState(() => _offset = 0);
-                            a.onPressed();
-                          },
-                          child: ColoredBox(
-                            color: a.danger
-                                ? scheme.errorContainer
-                                : scheme.primaryContainer,
-                            child: Column(
-                              mainAxisAlignment: MainAxisAlignment.center,
-                              children: [
-                                GlyphIcon(a.glyph, size: AppIconSize.md),
-                                const SizedBox(height: 4),
-                                Text(
-                                  a.label,
-                                  maxLines: 2,
-                                  textAlign: TextAlign.center,
-                                  style: AppTextStyle.footnote.of(context),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                ],
-              ),
-            ),
-          GestureDetector(
-            behavior: HitTestBehavior.translucent,
-            onHorizontalDragUpdate: (d) => setState(
-              () => _offset = (_offset + d.delta.dx).clamp(-_max, 0.0),
-            ),
-            onHorizontalDragEnd: (_) => _snap(),
-            onHorizontalDragCancel: _snap,
-            child: AnimatedContainer(
-              duration: const Duration(milliseconds: 180),
-              curve: Curves.easeOut,
-              transform: Matrix4.translationValues(_offset, 0, 0),
-              child: Stack(
-                children: [
-                  AbsorbPointer(absorbing: _offset != 0, child: widget.child),
-                  if (_offset != 0)
-                    Positioned.fill(
-                      child: GestureDetector(
-                        behavior: HitTestBehavior.opaque,
-                        onTap: _close,
-                      ),
-                    ),
-                ],
-              ),
-            ),
+  Widget build(BuildContext context) => ClipRRect(
+    borderRadius: BorderRadius.circular(radius),
+    child: GestureDetector(
+      behavior: HitTestBehavior.translucent,
+      onSecondaryTapDown: (d) => Navigator.of(context).push<void>(
+        AnchoredPopupRoute<void>(
+          barrierLabel: 'actions',
+          placement: PopupPlacement.belowPoint,
+          anchorOf: () => d.globalPosition & Size.zero,
+          builder: (_) => PopupMenu(
+            items: [
+              for (final a in actions)
+                PopupMenuItem(label: a.label, onPressed: a.onPressed),
+            ],
           ),
-        ],
+        ),
       ),
-    );
-  }
+      child: child,
+    ),
+  );
 }
 
 /// 列表顶部一行小字提示（左滑露出菜单）。
@@ -1126,7 +1004,7 @@ class SwipeHintText extends StatelessWidget {
   Widget build(BuildContext context) => Padding(
     padding: const EdgeInsets.fromLTRB(12, 0, 16, 6),
     child: Text(
-      tr('左滑露出菜单，点选执行', 'Swipe left to reveal actions'),
+      tr('右键打开菜单', 'Right-click for actions'),
       style: AppTextStyle.footnote
           .of(context)
           .copyWith(color: context.colorScheme.onSurfaceVariant),
@@ -2250,7 +2128,8 @@ class RepoRow extends StatelessWidget {
     // Windows 右键菜单（prism PopupMenu 现成件锚定指针）。
     return GestureDetector(
       behavior: HitTestBehavior.translucent,
-      onSecondaryTapDown: (d) => _showContextMenu(context, state, d.globalPosition),
+      onSecondaryTapDown: (d) =>
+          _showContextMenu(context, state, d.globalPosition),
       child: padded,
     );
   }
@@ -2280,6 +2159,17 @@ class RepoRow extends StatelessWidget {
             PopupMenuItem(
               label: tr('复制仓库链接', 'Copy repository link'),
               onPressed: () => PlatformBridge.instance.shareText(url),
+            ),
+            if (state != null)
+              PopupMenuItem(
+                label: state.isLiked(repo.fullName)
+                    ? tr('取消点赞', 'Unlike')
+                    : tr('点赞', 'Like'),
+                onPressed: () => state.toggleLike(repo),
+              ),
+            PopupMenuItem(
+              label: tr('复制仓库名', 'Copy repository name'),
+              onPressed: () => PlatformBridge.instance.shareText(repo.fullName),
             ),
             PopupMenuItem(
               label: tr('在浏览器打开', 'Open in browser'),

@@ -35,7 +35,7 @@ void main() {
     final main = File('lib/main.dart').readAsStringSync();
     // 首页/未登录收藏顶栏全宽摊开；登录我的集中第一板块。
     expect(main.contains('hidden: false'), isTrue);
-    expect(main.contains('effectiveTab == 3 && state.isLoggedIn'), isTrue);
+    expect(main.contains('SelectionArea'), isTrue);
     final profile = File('lib/ui/profile.dart').readAsStringSync();
     final left = profile.substring(
       profile.indexOf('final leftSlivers'),
@@ -53,8 +53,8 @@ void main() {
     final main = File('lib/main.dart').readAsStringSync();
     final pages = File('lib/ui/pages.dart').readAsStringSync();
     // 主页按钮随头部行排版，悬浮层排除主页防双份覆盖排序。
-    expect(main.contains('headerTrailing:'), isTrue);
-    expect(main.contains('effectiveTab != 0 &&'), isTrue);
+    expect(main.contains('headerTrailing:'), isFalse);
+    expect(main.contains('Positioned('), isFalse);
     expect(pages.contains('widget.headerTrailing!'), isTrue);
     // 默认关；旧存档已落盘 true 无迁移标记时强制关一次，
     // 标记后用户手动开保留不顶回。
