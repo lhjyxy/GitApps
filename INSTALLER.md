@@ -23,7 +23,15 @@ flutter_windows.dll 起不来）。解法两条并行：①zip 内加 `GitApps\`
 
 ## 安装脚本 installer/gitapps.iss
 
-- 装到 `{autopf}\GitApps`（Program Files），管理员权限，x64，Win10+（Flutter 下限）。
+- 装到 `{autopf}\GitApps`（Program Files），管理员权限，Win10+（Flutter 下限）。
+  架构 `ArchitecturesAllowed=x64compatible` +
+  `ArchitecturesInstallIn64BitMode=x64compatible`（Inno 6.3+ 标识，官方
+  whatsnew 实证 <https://jrsoftware.org/files/is6.3-whatsnew.htm>）：x64
+  Windows 原生运行，ARM64 Windows 11 靠系统 x64 仿真运行；此前写 `x64`
+  只认真 x64，ARM64 模拟机装 Setup 报「此程序不支持当前计算机运行的
+  Windows 版本」（用户截图实证）。ARM64 Windows 10 不支持 x64 仿真，
+  Inno 官方亦不支持。文件夹版同理：包内是 x64 二进制，ARM64 Win11
+  解压后双击 gitapps.exe 由系统仿真运行，无需改包。
 - 桌面快捷方式（任务默认勾选）+ 开始菜单组（含卸载项），卸载走系统「应用」列表。
 - `gitapps://` 协议写 HKLM `Software\Classes\gitapps`，卸载删除；应用启动时
   另写 HKCU 覆盖为当前 exe 路径（platform_bridge.cpp RegisterProtocol），两处不冲突。

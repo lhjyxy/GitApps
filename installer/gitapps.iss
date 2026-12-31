@@ -40,8 +40,10 @@ SolidCompression=yes
 WizardStyle=modern
 ; 装到 Program Files 需要管理员；协议写 HKLM 同理
 PrivilegesRequired=admin
-ArchitecturesAllowed=x64
-ArchitecturesInstallIn64BitMode=x64
+; x64compatible（Inno 6.3+）：x64 Windows 原生 + ARM64 Windows 11 x64 仿真都放行；
+; 写 x64 只认真 x64，ARM64 模拟机报「不支持当前 Windows 版本」（用户实证）
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0
 ; 覆盖升级：同 AppId 自动装回原目录；运行中先关（单实例互斥名与 main.cpp 一致）
 AppMutex=GitAppsSingleInstance
