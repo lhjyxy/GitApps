@@ -24,6 +24,7 @@ import '../engine/swipe_feed_logic.dart'
     show seenDwellThresholdMs, shouldMarkSeen;
 import '../engine/translate.dart';
 import '../engine/update_logic.dart';
+import '../engine/windows_install.dart';
 import 'bar.dart';
 import 'browser.dart';
 import 'common.dart';
@@ -2096,7 +2097,11 @@ class _DetailPageState extends State<DetailPage> {
   Future<void> _pickAsset(BuildContext context, Release release) async {
     // 所选系统包排前，其余资产也能手选直接下载（反馈需求：
     // 能选包就行），不把用户锁死在一种系统包里。
-    final platformFirst = platformAssets(release.assets, _platform);
+    // Windows 资产按架构→类型（安装器/msix/压缩包/便携）
+    // 分组排序，本机架构包排最前。
+    final platformFirst = _platform == DownloadPlatform.windows
+        ? sortWindowsAssets(platformAssets(release.assets, _platform))
+        : platformAssets(release.assets, _platform);
     final rest = release.assets
         .where((a) => !platformFirst.contains(a))
         .toList();
@@ -2109,7 +2114,8 @@ class _DetailPageState extends State<DetailPage> {
         items: items,
         label: (a) =>
             '${a.name} · ${formatBytes(a.size)}'
-            '${assetMatchesPlatform(a, _platform) ? ' · ${_platform.shortLabel}' : ''}',
+            '${assetMatchesPlatform(a, _platform) ? ' · ${_platform.shortLabel}' : ''}'
+            '${_platform == DownloadPlatform.windows && isWindowsInstallable(a.name) ? ' · ${windowsKindGroupLabel(classifyWindowsPackage(a.name))}' : ''}',
         selected: (a) =>
             a.name ==
             (_selectedAssetName ??
@@ -2210,9 +2216,9 @@ class _DetailPageState extends State<DetailPage> {
       ),
     );
     if (confirmed != true || !context.mounted) return;
-    final launched = await PlatformBridge.instance.uninstallApp(
-      linked.packageName,
-    );
+    // Windows 走注册表卸载入口，安卓走系统卸载确认，
+    // state 内按平台分流并轮询确认消失。
+    final launched = await widget.state.uninstallAndWait(linked.packageName);
     if (!launched) {
       if (context.mounted) {
         showBanner(
@@ -3442,8 +3448,8 @@ class _DetailPageState extends State<DetailPage> {
                 builder: (context, download, _) => IconButton(
                   // 下载忙时排队，不再禁用。
                   onPressed: () => asset.isApk
-                            ? _download(asset, release)
-                            : _downloadFile(asset, release),
+                      ? _download(asset, release)
+                      : _downloadFile(asset, release),
                   icon: GlyphIcon(
                     AppGlyphs.download,
                     size: AppIconSize.md,

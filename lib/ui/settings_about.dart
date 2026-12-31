@@ -937,7 +937,7 @@ class _SettingsPageState extends State<SettingsPage> {
       'mirror' => tr('镜像与加速', 'Mirrors & acceleration'),
       'library' => tr('应用库与识别', 'Library & recognition'),
       'advanced' => tr('高级与诊断', 'Advanced & diagnostics'),
-      'tabs' => tr('标签栏与首页', 'Tab bar & home'),
+      'tabs' => tr('侧边栏与首页', 'Sidebar & home'),
       'swipe' => tr('刷项目', 'Swipe projects'),
       'translate' => tr('翻译', 'Translation'),
       'data' => tr('数据管理', 'Data management'),
@@ -995,7 +995,7 @@ class _SettingsPageState extends State<SettingsPage> {
       _apiOverviewLogin = apiLogin;
       _apiOverviewFuture = null;
     }
-    // 收藏页快捷入口条件：收藏/我的开关关，或已登录（标签栏
+    // 收藏页快捷入口条件：收藏/我的开关关，或已登录（侧边栏
     // 收藏位已换成「我的」，收藏页改从这里打开）。
     final hasHiddenEntry =
         !settings.showSearchTab ||
@@ -1138,7 +1138,7 @@ class _SettingsPageState extends State<SettingsPage> {
           ),
           entry(
             AppGlyphs.phone,
-            tr('标签栏与首页', 'Tab bar & home'),
+            tr('侧边栏与首页', 'Sidebar & home'),
             tr(
               '标签显示/独立搜索、启动默认页、发现默认分类',
               'Tag display/independent search, start default page, discover default categories',
@@ -1150,8 +1150,8 @@ class _SettingsPageState extends State<SettingsPage> {
             AppGlyphs.compass,
             tr('刷项目', 'Swipe projects'),
             tr(
-              '专属设置：标签栏显示、操作栏左右、仅安卓 APK、个性化',
-              'Dedicated: tab bar entry, actions side, Android APK only, personalization',
+              '专属设置：侧边栏显示、操作栏左右、个性化',
+              'Dedicated: sidebar entry, actions side, Android APK only, personalization',
             ),
             'swipe',
             GlyphTone.data,
@@ -1208,8 +1208,8 @@ class _SettingsPageState extends State<SettingsPage> {
         generateSection(
           title: tr('快捷入口', 'Shortcuts'),
           footer: tr(
-            '已从标签栏取消的页面在这里进入，可在「标签栏与首页」恢复显示；登录后收藏页也在这里进入。',
-            'Pages removed from the tab bar open here and can be restored in "Tab Bar & Home"; signed in, Favorites opens here too.',
+            '已从侧边栏取消的页面在这里进入，可在「侧边栏与首页」恢复显示；登录后收藏页也在这里进入。',
+            'Pages removed from the sidebar open here and can be restored in "Tab Bar & Home"; signed in, Favorites opens here too.',
           ),
           items: [
             if (!settings.showSearchTab)
@@ -1217,7 +1217,7 @@ class _SettingsPageState extends State<SettingsPage> {
                 leading: const GlyphIcon(Glyphs.search),
                 title: Text(tr('搜索', 'Search')),
                 subtitle: Text(
-                  tr('已从标签栏取消，在这里进入', 'Hidden from tab bar; open here'),
+                  tr('已从侧边栏取消，在这里进入', 'Hidden from sidebar; open here'),
                 ),
                 trailing: const GlassChevron(),
                 // 与其他入口同一搜索页，不再外套一层标题栏造成双标题。
@@ -1228,7 +1228,7 @@ class _SettingsPageState extends State<SettingsPage> {
                 leading: const GlyphIcon(AppGlyphs.phone),
                 title: Text(tr('应用库', 'Library')),
                 subtitle: Text(
-                  tr('已从标签栏取消，在这里进入', 'Hidden from tab bar; open here'),
+                  tr('已从侧边栏取消，在这里进入', 'Hidden from sidebar; open here'),
                 ),
                 trailing: const GlassChevron(),
                 onPressed: () => pushPage(
@@ -1249,10 +1249,10 @@ class _SettingsPageState extends State<SettingsPage> {
                 subtitle: Text(
                   state.isLoggedIn && settings.showFavoritesTab
                       ? tr(
-                          '登录后标签栏显示「我的」，收藏页在这里进入',
-                          'Signed in, the tab bar shows "Me"; open Favorites here',
+                          '登录后侧边栏显示「我的」，收藏页在这里进入',
+                          'Signed in, the sidebar shows "Me"; open Favorites here',
                         )
-                      : tr('已从标签栏取消，在这里进入', 'Hidden from tab bar; open here'),
+                      : tr('已从侧边栏取消，在这里进入', 'Hidden from sidebar; open here'),
                 ),
                 trailing: const GlassChevron(),
                 onPressed: () => pushPage(
@@ -1274,7 +1274,7 @@ class _SettingsPageState extends State<SettingsPage> {
                 leading: const GlyphIcon(AppGlyphs.compass),
                 title: Text(tr('刷项目', 'Swipe projects')),
                 subtitle: Text(
-                  tr('已从标签栏取消，在这里进入', 'Hidden from tab bar; open here'),
+                  tr('已从侧边栏取消，在这里进入', 'Hidden from sidebar; open here'),
                 ),
                 trailing: const GlassChevron(),
                 onPressed: () => pushPage(
@@ -1294,7 +1294,7 @@ class _SettingsPageState extends State<SettingsPage> {
                 leading: const GlyphIcon(AppGlyphs.info),
                 title: Text(tr('关于', 'About')),
                 subtitle: Text(
-                  tr('已从标签栏取消，在这里进入', 'Hidden from tab bar; open here'),
+                  tr('已从侧边栏取消，在这里进入', 'Hidden from sidebar; open here'),
                 ),
                 trailing: const GlassChevron(),
                 onPressed: () =>
@@ -1388,7 +1388,7 @@ class _SettingsPageState extends State<SettingsPage> {
       ),
       (
         AppGlyphs.phone,
-        tr('标签栏与首页', 'Tab bar & home'),
+        tr('侧边栏与首页', 'Sidebar & home'),
         tr('标签、列数、启动页', 'Tabs, columns, start'),
         'tabs',
         '标签 列数 首页 tab column',
@@ -1799,7 +1799,7 @@ class _SettingsPageState extends State<SettingsPage> {
           glyph: AppGlyphs.update,
           title: tr('关闭所有更新提示', 'Hide all update hints'),
           subtitle: tr(
-            '开启后顶栏、标签栏角标与关于页不再提示更新，只在应用库里显示可更新；检查更新照常进行',
+            '开启后顶栏、侧边栏角标与关于页不再提示更新，只在应用库里显示可更新；检查更新照常进行',
             'When on, no update hints in the top bar, tab badge or About; updates show only in the Library. Checking still runs',
           ),
           value: settings.hideUpdateHints,
@@ -1821,50 +1821,12 @@ class _SettingsPageState extends State<SettingsPage> {
         DecorationListItem(
           leading: const GlyphIcon(AppGlyphs.download),
           title: Text(tr('安装方式', 'Installation method')),
-          subtitle: Text(switch (settings.installMethod) {
-            'auto' => tr(
-              '自动：${settings.installPriority.map((m) => installMethodLabels[m] ?? m).join(' → ')}',
-              'Automatic:${settings.installPriority.map((m) => installMethodLabels[m] ?? m).join(' → ')}',
-            ),
-            'root' => tr('超级权限静默安装', 'Root silent installation'),
-            'shizuku' => tr('Shizuku 静默安装', 'Shizuku silent installation'),
-            'dhizuku' => tr('Dhizuku 静默安装', 'Dhizuku silent installation'),
-            'thirdParty' => tr(
-              '第三方安装器：${settings.thirdPartyInstallerLabel.isEmpty ? tr('未选择', 'Not selected') : settings.thirdPartyInstallerLabel}',
-              'Third-party installer: ${settings.thirdPartyInstallerLabel.isEmpty ? tr('未选择', 'Not selected') : settings.thirdPartyInstallerLabel}',
-            ),
-            _ => tr('系统安装器（默认）', 'System installer (default)'),
-          }),
-          trailing: const GlassChevron(),
-          onPressed: () => _pickInstallMethod(context),
-        ),
-        DecorationListItem(
-          leading: const GlyphIcon(AppGlyphs.download),
-          title: Text(tr('自动安装优先级', 'Auto-install priority')),
-          subtitle: Text(
-            settings.installPriority
-                .map((m) => installMethodLabels[m] ?? m)
-                .join(' → '),
-          ),
-          trailing: const GlassChevron(),
-          onPressed: () => _installPrioritySheet(context),
-        ),
-        DecorationListItem(
-          leading: const GlyphIcon(AppGlyphs.download),
-          title: Text(
-            tr('自动申请安装权限', 'Automatically apply for installation permission'),
-          ),
           subtitle: Text(
             tr(
-              '依次申请超级权限 / Shizuku / Dhizuku 授权，已授权的自动跳过',
-              'Apply for Root / Shizuku / Dhizuku authorization in sequence, and the authorized ones will be automatically skipped.',
+              'EXE/MSI 提权打开系统安装器（UAC 确认），MSIX 用应用安装程序，ZIP/7Z 解压使用，便携版直接运行；静默参数只用已确证的，未知不猜',
+              'EXE/MSI open the system installer elevated (UAC), MSIX uses App Installer, ZIP/7Z extract, portable runs directly; silent parameters only when verified',
             ),
           ),
-          trailing: const GlassChevron(),
-          onPressed: () async {
-            final msg = await state.requestInstallPermissions();
-            if (mounted) showBanner(context, msg);
-          },
         ),
         DecorationListItem(
           leading: const GlyphIcon(AppGlyphs.download),
@@ -2082,202 +2044,6 @@ class _SettingsPageState extends State<SettingsPage> {
           ),
       ],
     );
-  }
-
-  /// 安装方式选择：真检测 Root/Shizuku 可用性，未就绪明确标注；
-  /// 第三方安装器从已装安装器应用里选。选择持久化即时生效。
-  Future<void> _pickInstallMethod(BuildContext context) async {
-    final status = await PlatformBridge.instance.installMethodStatus();
-    if (!context.mounted) return;
-    const methods = [
-      'auto',
-      'root',
-      'shizuku',
-      'dhizuku',
-      'system',
-      'thirdParty',
-    ];
-    final index = await showChoiceSheet(
-      context,
-      title: tr('安装方式', 'Installation method'),
-      labels: [
-        tr('自动（按优先级）', 'Auto (by priority)'),
-        tr('超级权限静默', 'Root (silent)'),
-        tr('Shizuku 静默', 'Shizuku (silent)'),
-        tr('Dhizuku 静默', 'Dhizuku (silent)'),
-        tr('系统安装器', 'System installer'),
-        tr('第三方安装器', 'Third-party installer'),
-      ],
-      subtitles: [
-        tr(
-          '只用已授权通道，未授权不弹窗，无权限走系统安装',
-          'Uses only authorized channels; no permission prompts, falls back to system installer',
-        ),
-        status.root
-            ? tr('已检测到超级权限，静默安装', 'Root detected, install silently')
-            : tr('未检测到超级权限，未就绪', 'Root not detected, not ready'),
-        !status.shizukuInstalled
-            ? tr('未安装 Shizuku，未就绪', 'Shizuku is not installed, not ready')
-            : !status.shizukuRunning
-            ? tr('Shizuku 未运行，未就绪', 'Shizuku is not running, not ready')
-            : status.shizukuPermission
-            ? tr(
-                'Shizuku 已运行并授权，静默安装',
-                'Shizuku is running and authorized, installed silently',
-              )
-            : tr(
-                'Shizuku 已运行，首次安装时会请求授权',
-                'Shizuku is already running and will ask for authorization when installing for the first time.',
-              ),
-        !status.dhizukuInstalled
-            ? tr('未安装 Dhizuku，未就绪', 'Dhizuku is not installed and not ready')
-            : !status.dhizukuActive
-            ? tr('Dhizuku 未激活，未就绪', 'Dhizuku is not activated, not ready')
-            : status.dhizukuPermission
-            ? tr(
-                'Dhizuku 已激活并授权，静默安装',
-                'Dhizuku is activated and authorized, install silently',
-              )
-            : tr(
-                'Dhizuku 已激活，首次安装时会请求授权',
-                'Dhizuku is activated and will ask for authorization when installing for the first time',
-              ),
-        tr('系统确认安装', 'System confirms installation'),
-        settings.thirdPartyInstallerLabel.isEmpty
-            ? tr('选择已装的安装器应用', 'Select an installed installer app')
-            : tr(
-                '当前：${settings.thirdPartyInstallerLabel}',
-                'Current:${settings.thirdPartyInstallerLabel}',
-              ),
-      ],
-      current: methods.indexOf(settings.installMethod).clamp(0, 5),
-    );
-    if (index == null || !context.mounted) return;
-    final method = methods[index];
-    if (method == 'thirdParty') {
-      final apps = await PlatformBridge.instance.installerApps();
-      if (!context.mounted) return;
-      if (apps == null) {
-        showBanner(
-          context,
-          tr(
-            '读取第三方安装器列表失败，请重试',
-            'Failed to read third-party installers, please retry',
-          ),
-          error: true,
-        );
-        return;
-      }
-      if (apps.isEmpty) {
-        showBanner(
-          context,
-          tr(
-            '没找到可用的第三方安装器应用',
-            'No available third-party installer application found',
-          ),
-          error: true,
-        );
-        return;
-      }
-      final chosen = await showChoiceSheet(
-        context,
-        title: tr('选择第三方安装器', 'Choose a third-party installer'),
-        labels: [for (final a in apps) a.label],
-        subtitles: [for (final a in apps) a.packageName],
-        // 名称重复（如多个「应用安装器」）靠图标+包名区分。
-        leadings: [
-          for (final a in apps) AppIcon(packageName: a.packageName, size: 40),
-        ],
-        // 当前安装器不在列表时 -1 = 无选中，不误标第一个。
-        current: apps.indexWhere(
-          (a) => a.packageName == settings.thirdPartyInstallerPackage,
-        ),
-      );
-      if (chosen == null) return;
-      _update((s) {
-        s.installMethod = 'thirdParty';
-        s.thirdPartyInstallerPackage = apps[chosen].packageName;
-        s.thirdPartyInstallerLabel = apps[chosen].label;
-        s.thirdPartyInstallerActivity = apps[chosen].activityName;
-      });
-    } else {
-      _update((s) => s.installMethod = method);
-    }
-    if (mounted) setState(() {});
-  }
-
-  /// 自动安装优先级调整：点一项上移一位，真实生效并持久化。
-  Future<void> _installPrioritySheet(BuildContext context) async {
-    var order = List<String>.of(settings.installPriority);
-    await showSheet<void>(
-      context: context,
-      builder: (sheetContext) => StatefulBuilder(
-        builder: (sheetContext, setSheetState) => PrismScaffold(
-          bar: prismBar(
-            sheetContext,
-            AppBar(
-              leading: IconButton(
-                onPressed: () => Navigator.of(sheetContext).pop(),
-                icon: const GlyphIcon(Glyphs.close),
-                tooltip: tr('关闭', 'Close'),
-              ),
-              title: Text(tr('自动安装优先级', 'Auto-install priority')),
-              centerTitle: true,
-            ),
-          ),
-          body: SectionsView(
-            children: [
-              generateSection(
-                title: tr(
-                  '点一项上移（越靠前优先级越高）',
-                  'Click an item to move it up (the higher it is, the higher the priority)',
-                ),
-                footer:
-                    tr(
-                      '自动安装按此顺序识别：只用已授权的超级权限/Shizuku/Dhizuku，未授权不弹窗、静默跳过；',
-                      'Automatic installation follows this order using only already-authorized Root/Shizuku/Dhizuku; unauthorized channels are skipped without prompts. ',
-                    ) +
-                    tr(
-                      '失败自动切下一种，无权限且未配置第三方时直接系统安装。改动立即生效。',
-                      'Failures move to the next method; with no permission and no third-party installer it opens the system installer directly. Changes apply immediately.',
-                    ),
-                items: [
-                  for (var i = 0; i < order.length; i++)
-                    DecorationListItem(
-                      title: Text(
-                        '${i + 1}. ${installMethodLabels[order[i]] ?? order[i]}',
-                      ),
-                      subtitle: Text(
-                        i == 0
-                            ? tr('最高优先级', 'Highest priority')
-                            : tr('点按上移一位', 'Tap to move up'),
-                      ),
-                      trailing: i == 0
-                          ? null
-                          : const GlyphIcon(
-                              AppGlyphs.arrowUp,
-                              size: AppIconSize.sm,
-                            ),
-                      onPressed: i == 0
-                          ? null
-                          : () {
-                              setSheetState(() {
-                                final item = order.removeAt(i);
-                                order.insert(i - 1, item);
-                              });
-                              _update(
-                                (s) => s.installPriority = List.of(order),
-                              );
-                            },
-                    ),
-                ],
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-    if (mounted) setState(() {});
   }
 
   /// 安装选择顺序调整：点一项上移一位，顺序真实生效并持久化。
@@ -3006,8 +2772,8 @@ class _SettingsPageState extends State<SettingsPage> {
         'All solid, no glass sampling, smoothest and most battery-friendly',
       ),
       tr(
-        '仅悬浮层玻璃：标签栏、返回钮、浮层；列表与按钮实色，滚动零玻璃',
-        'Glass only on floating layers: tab bar, back button, overlays; lists and buttons solid, zero glass while scrolling',
+        '仅悬浮层玻璃：侧边栏、返回钮、浮层；列表与按钮实色，滚动零玻璃',
+        'Glass only on floating layers: sidebar, back button, overlays; lists and buttons solid, zero glass while scrolling',
       ),
       tr(
         '悬浮层加独立控件玻璃：主按钮、胶囊、可点标签；折射更强更吃性能，列表行仍实色',
@@ -3106,18 +2872,6 @@ class _SettingsPageState extends State<SettingsPage> {
             () => SettingsPage(state: state, category: 'personalization'),
           ),
         ),
-        _switchRow(
-          glyph: AppGlyphs.compass,
-          title: tr('上滑隐藏标签栏（测试）', 'Hide tab bar on scroll up (Test)'),
-          subtitle: settings.hideTabBarOnScroll
-              ? tr(
-                  '已开启：列表上滑隐藏底栏，下滑或回顶部恢复',
-                  'On: tab bar hides scrolling up, returns scrolling down',
-                )
-              : tr('已关闭：标签栏常驻', 'Off: tab bar always visible'),
-          value: settings.hideTabBarOnScroll,
-          onChanged: (v) => _update((s) => s.hideTabBarOnScroll = v),
-        ),
         DecorationListItem(
           leading: const GlyphIcon(AppGlyphs.compass),
           title: Text(tr('列表列数', 'List columns')),
@@ -3164,58 +2918,9 @@ class _SettingsPageState extends State<SettingsPage> {
             }
           },
         ),
-        _switchRow(
-          glyph: AppGlyphs.compass,
-          title: tr('锁定竖屏', 'Lock portrait'),
-          subtitle: settings.lockPortrait
-              ? tr('已开启：默认锁定竖屏', 'On: portrait locked by default')
-              : tr(
-                  '已关闭：可横屏，列数随宽度适配（手机横屏多列、平板4列）',
-                  'Off: landscape allowed, columns adapt to width',
-                ),
-          value: settings.lockPortrait,
-          onChanged: (v) {
-            _update((s) => s.lockPortrait = v);
-            SystemChrome.setPreferredOrientations(
-              v
-                  ? const [
-                      DeviceOrientation.portraitUp,
-                      DeviceOrientation.portraitDown,
-                    ]
-                  : DeviceOrientation.values,
-            );
-          },
-        ),
         DecorationListItem(
           leading: const GlyphIcon(AppGlyphs.compass),
-          title: Text(tr('横屏标签栏形态', 'Landscape tab bar style')),
-          subtitle: Text(
-            settings.landscapeDockMode == 'bottom'
-                ? tr('底部悬浮；横屏时标签栏悬浮在底部', 'Bottom floating in landscape')
-                : tr('侧边栏；横屏时标签栏整块竖排在侧边', 'Side rail in landscape'),
-          ),
-          trailing: GlassChevron(
-            label: settings.landscapeDockMode == 'bottom'
-                ? tr('底部悬浮', 'Bottom')
-                : tr('侧边栏', 'Side rail'),
-          ),
-          onPressed: () async {
-            final chosen = await showChoiceSheet(
-              context,
-              title: tr('横屏标签栏形态', 'Landscape tab bar style'),
-              labels: [tr('侧边栏', 'Side rail'), tr('底部悬浮', 'Bottom floating')],
-              current: settings.landscapeDockMode == 'bottom' ? 1 : 0,
-            );
-            if (chosen != null) {
-              _update(
-                (s) => s.landscapeDockMode = chosen == 1 ? 'bottom' : 'side',
-              );
-            }
-          },
-        ),
-        DecorationListItem(
-          leading: const GlyphIcon(AppGlyphs.compass),
-          title: Text(tr('横屏标签栏位置', 'Landscape tab bar position')),
+          title: Text(tr('侧边栏位置', 'Sidebar position')),
           subtitle: Text(
             settings.landscapeDockSide == 'right'
                 ? tr(
@@ -3235,7 +2940,7 @@ class _SettingsPageState extends State<SettingsPage> {
           onPressed: () async {
             final chosen = await showChoiceSheet(
               context,
-              title: tr('横屏标签栏位置', 'Landscape tab bar position'),
+              title: tr('侧边栏位置', 'Sidebar position'),
               labels: [tr('左侧', 'Left'), tr('右侧', 'Right')],
               current: settings.landscapeDockSide == 'right' ? 1 : 0,
             );
@@ -3243,37 +2948,6 @@ class _SettingsPageState extends State<SettingsPage> {
               _update(
                 (s) => s.landscapeDockSide = chosen == 1 ? 'right' : 'left',
               );
-            }
-          },
-        ),
-        DecorationListItem(
-          leading: const GlyphIcon(AppGlyphs.compass),
-          title: Text(tr('底栏样式', 'Bottom tab bar style')),
-          subtitle: Text(
-            settings.dockStyle == 'flush'
-                ? tr(
-                    '贴边；底栏整块贴边，横屏侧边栏恒整块贴边',
-                    'Flush; bottom bar flush, landscape sidebar always flush',
-                  )
-                : tr(
-                    '悬浮；底栏悬浮显示，横屏侧边栏恒整块贴边',
-                    'Floating bottom bar; landscape sidebar always flush',
-                  ),
-          ),
-          trailing: GlassChevron(
-            label: settings.dockStyle == 'flush'
-                ? tr('贴边', 'Flush')
-                : tr('悬浮', 'Floating'),
-          ),
-          onPressed: () async {
-            final chosen = await showChoiceSheet(
-              context,
-              title: tr('底栏样式', 'Bottom tab bar style'),
-              labels: [tr('悬浮', 'Floating'), tr('贴边', 'Flush')],
-              current: settings.dockStyle == 'flush' ? 1 : 0,
-            );
-            if (chosen != null) {
-              _update((s) => s.dockStyle = chosen == 1 ? 'flush' : 'floating');
             }
           },
         ),
@@ -3515,8 +3189,8 @@ class _SettingsPageState extends State<SettingsPage> {
           glyph: AppGlyphs.refresh,
           title: tr('减动画', 'Subtract animation'),
           subtitle: tr(
-            '应用层拦截动画时长；标签栏果冻等库内漏网件仍会动',
-            'The application layer intercepts the animation duration; leaky network components in the library such as tab bar jelly will still move',
+            '应用层拦截动画时长；侧边栏果冻等库内漏网件仍会动',
+            'The application layer intercepts the animation duration; leaky network components in the library such as sidebar jelly will still move',
           ),
           value: settings.reduceMotion,
           onChanged: (v) => _update((s) => s.reduceMotion = v),
@@ -4738,8 +4412,8 @@ class _SettingsPageState extends State<SettingsPage> {
               title: Text(tr('恢复个性化默认', 'Restore personalized defaults')),
               subtitle: Text(
                 tr(
-                  '重置外观、启动项、标签栏显示与预加载，不动加速配置与收藏/识别/记录',
-                  'Reset appearance, startup items, tab bar display and preloading; acceleration settings and favorites/recognition/records are untouched',
+                  '重置外观、启动项、侧边栏显示与预加载，不动加速配置与收藏/识别/记录',
+                  'Reset appearance, startup items, sidebar display and preloading; acceleration settings and favorites/recognition/records are untouched',
                 ),
               ),
               trailing: const GlassChevron(),
@@ -4751,9 +4425,9 @@ class _SettingsPageState extends State<SettingsPage> {
     );
   }
 
-  /// 标签栏定制 + 首页自定义合并为一个板块（lhj 2026-12-23）。
+  /// 侧边栏定制 + 首页自定义合并为一个板块（lhj 2026-12-23）。
 
-  /// 刷项目专属设置板块：标签栏显示、操作栏左右、仅安卓
+  /// 刷项目专属设置板块：侧边栏显示、操作栏左右、仅安卓
   /// APK、个性化入口归入此处（prism 组件）。
   Widget _swipeSection() {
     return SectionColumn(
@@ -4761,16 +4435,16 @@ class _SettingsPageState extends State<SettingsPage> {
         generateSection(
           title: tr('刷项目', 'Swipe projects'),
           footer: tr(
-            '上下滑一页一个项目；内容区避让标签栏不互相遮挡。',
-            'Swipe up/down, one project per page; content avoids the tab bar.',
+            '上下滑一页一个项目；内容区避让侧边栏不互相遮挡。',
+            'Swipe up/down, one project per page; content avoids the sidebar.',
           ),
           items: [
             _switchRow(
               glyph: AppGlyphs.compass,
-              title: tr('刷项目显示在标签栏', 'Swipe projects in the tab bar (Test)'),
+              title: tr('刷项目显示在侧边栏', 'Swipe projects in the sidebar (Test)'),
               subtitle: tr(
-                '默认关闭；开启后标签栏可直接进入上下滑刷项目模式',
-                'Off by default; when on, swipe through projects from the tab bar',
+                '默认关闭；开启后侧边栏可直接进入上下滑刷项目模式',
+                'Off by default; when on, swipe through projects from the sidebar',
               ),
               value: settings.showSwipeTab,
               onChanged: (v) => _update((s) => s.showSwipeTab = v),
@@ -4800,16 +4474,6 @@ class _SettingsPageState extends State<SettingsPage> {
                 }
               },
             ),
-            _switchRow(
-              glyph: AppGlyphs.phone,
-              title: tr('仅显示有安卓 APK', 'Android APK only'),
-              subtitle: tr(
-                '默认开启；发现、搜索、刷项目与相关推荐只显示有安卓安装包的项目，未知保留待核实',
-                'On by default; Discover, Search, Swipe and Related only show projects with an Android package; unknown kept',
-              ),
-              value: settings.onlyAndroidApk,
-              onChanged: (v) => _update((s) => s.onlyAndroidApk = v),
-            ),
             DecorationListItem(
               leading: const GlyphIcon(AppGlyphs.person),
               title: Text(tr('个性化数据', 'Personalization data')),
@@ -4835,15 +4499,15 @@ class _SettingsPageState extends State<SettingsPage> {
     return SectionColumn(
       children: [
         generateSection(
-          title: tr('标签栏定制', 'Tab bar customization'),
+          title: tr('侧边栏定制', 'Sidebar customization'),
           footer: tr(
-            '发现与设置不能取消；取消后改在设置主页进入。默认发现、应用库、收藏、设置，登录后收藏位换成「我的」不新增项，收藏页仍可在设置主页打开。标签栏最多显示 5 项：超出时先收起关于、再把搜索改成独立按钮，窄屏独立按钮时收起关于，入口都在设置主页。',
-            'Discover and Settings cannot be removed; removed tabs are reached from the Settings home. By default: Discover, Library, Favorites, Settings; signed in, Favorites becomes "Me" in the same slot and Favorites opens from the Settings home. The tab bar shows at most 5 items: overflow first hides About, then moves Search to a standalone button; on narrow screens with the standalone button About tucks away. All remain reachable from the Settings home.',
+            '发现与设置不能取消；取消后改在设置主页进入。默认发现、应用库、收藏、设置，登录后收藏位换成「我的」不新增项，收藏页仍可在设置主页打开。侧边栏恒定显示，窄窗口自动折叠为图标栏。',
+            'Discover and Settings cannot be removed; removed tabs are reached from the Settings home. By default: Discover, Library, Favorites, Settings; signed in, Favorites becomes "Me" in the same slot and Favorites opens from the Settings home. The sidebar is always shown and collapses to icons in narrow windows.',
           ),
           items: [
             _switchRow(
               glyph: Glyphs.search,
-              title: tr('搜索显示在标签栏', 'Searches appear in the tab bar'),
+              title: tr('搜索显示在侧边栏', 'Searches appear in the sidebar'),
               subtitle: tr(
                 '关掉后在设置主页进入搜索',
                 'After turning it off, enter the search on the settings home page.',
@@ -4856,7 +4520,7 @@ class _SettingsPageState extends State<SettingsPage> {
             ),
             _switchRow(
               glyph: AppGlyphs.phone,
-              title: tr('应用库显示在标签栏', 'The library is displayed in the tab bar'),
+              title: tr('应用库显示在侧边栏', 'The library is displayed in the sidebar'),
               subtitle: tr(
                 '关掉后在设置主页进入应用库',
                 'After turning it off, go to the settings homepage and enter the library.',
@@ -4867,13 +4531,13 @@ class _SettingsPageState extends State<SettingsPage> {
             _switchRow(
               glyph: state.isLoggedIn ? AppGlyphs.person : AppGlyphs.star,
               title: tr(
-                '${state.favoritesTabLabel}显示在标签栏',
-                '${state.favoritesTabLabel} in the tab bar',
+                '${state.favoritesTabLabel}显示在侧边栏',
+                '${state.favoritesTabLabel} in the sidebar',
               ),
               subtitle: state.isLoggedIn
                   ? tr(
-                      '与收藏同一位置；关掉后「我的」不在标签栏，收藏页在设置主页进入',
-                      'Same slot as Favorites; when off, "Me" leaves the tab bar and Favorites opens from the Settings home',
+                      '与收藏同一位置；关掉后「我的」不在侧边栏，收藏页在设置主页进入',
+                      'Same slot as Favorites; when off, "Me" leaves the sidebar and Favorites opens from the Settings home',
                     )
                   : tr(
                       '登录后同一位置换成「我的」；关掉后在设置主页进入收藏',
@@ -4884,7 +4548,7 @@ class _SettingsPageState extends State<SettingsPage> {
             ),
             _switchRow(
               glyph: AppGlyphs.info,
-              title: tr('关于显示在标签栏', 'About displaying in tab bar'),
+              title: tr('关于显示在侧边栏', 'About displaying in sidebar'),
               subtitle: tr(
                 '关掉后在设置主页进入关于',
                 'After turning it off, go to the Settings homepage and enter About',
@@ -4894,7 +4558,7 @@ class _SettingsPageState extends State<SettingsPage> {
             ),
             _switchRow(
               glyph: AppGlyphs.compass,
-              title: tr('刷项目显示在标签栏', 'Swipe projects in the tab bar (Test)'),
+              title: tr('刷项目显示在侧边栏', 'Swipe projects in the sidebar (Test)'),
               subtitle: tr(
                 '默认关闭；关掉后在设置主页快捷入口进入刷项目',
                 'Off by default; when off, open Swipe projects from Settings shortcuts',
@@ -4909,8 +4573,8 @@ class _SettingsPageState extends State<SettingsPage> {
                 'Independent search button style (Test)',
               ),
               subtitle: tr(
-                '开启后搜索单独列在标签栏旁的圆形按钮；默认关，搜索在标签栏内',
-                'When turned on, search for the circular button listed separately next to the tab bar; the default is off, and the search is in the tab bar.',
+                '开启后搜索单独列在侧边栏旁的圆形按钮；默认关，搜索在侧边栏内',
+                'When turned on, search for the circular button listed separately next to the sidebar; the default is off, and the search is in the sidebar.',
               ),
               value: settings.separateSearchButton,
               onChanged: (v) => _update((s) {
@@ -4924,12 +4588,12 @@ class _SettingsPageState extends State<SettingsPage> {
               subtitle: Text(
                 settings.separateSearchSide == 'left'
                     ? tr(
-                        '左侧（标签栏左边）；开启独立搜索按钮后生效',
-                        'Left of the tab bar; applies when the standalone search button is on',
+                        '左侧（侧边栏左边）；开启独立搜索按钮后生效',
+                        'Left of the sidebar; applies when the standalone search button is on',
                       )
                     : tr(
-                        '右侧（标签栏右边）；开启独立搜索按钮后生效',
-                        'Right of the tab bar; applies when the standalone search button is on',
+                        '右侧（侧边栏右边）；开启独立搜索按钮后生效',
+                        'Right of the sidebar; applies when the standalone search button is on',
                       ),
               ),
               trailing: GlassChevron(
@@ -5171,7 +4835,7 @@ class AboutPage extends StatelessWidget {
 
   final AppState state;
 
-  /// 标签栏入口：无返回按钮、标题只出现一次（外层顶栏已有「关于」）；
+  /// 侧边栏入口：无返回按钮、标题只出现一次（外层顶栏已有「关于」）；
   /// 设置入口（push）：有返回按钮。
   final bool fromTab;
 
@@ -5391,7 +5055,7 @@ class AboutPage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    // 标签栏入口：外层顶栏已有「关于」，这里不再套一层顶栏，
+    // 侧边栏入口：外层顶栏已有「关于」，这里不再套一层顶栏，
     // 无返回按钮、标题不重复；设置入口 push 进来则带返回顶栏。
     if (fromTab) return _sections(context);
     return PrismScaffold(

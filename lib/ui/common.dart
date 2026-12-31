@@ -4,6 +4,7 @@
 library;
 
 import 'dart:async';
+import 'dart:io' show Platform;
 import 'dart:ui' show FrameTiming;
 
 import 'package:flutter/gestures.dart';
@@ -20,6 +21,7 @@ import '../engine/recommendation_v2.dart'
     show RecoEventType, RecoNotInterestedReason;
 import '../engine/share_text.dart';
 import '../engine/update_logic.dart';
+import '../engine/windows_install.dart';
 import '../engine/perf.dart';
 import '../engine/platform.dart';
 import '../engine/downloader.dart';
@@ -2487,6 +2489,7 @@ class _CardDownloadButtonState extends State<_CardDownloadButton> {
       final platform = cardDownloadPlan(
         hasUpdate: widget.isUpdate,
         selectedPlatform: widget.state.settings.downloadPlatform,
+        hostIsWindows: Platform.isWindows,
       ).platform;
       // 卡片下载与详情页同口径：优先带目标系统包的最新稳定版。
       final stableWithPackage = stable
@@ -2525,9 +2528,18 @@ class _CardDownloadButtonState extends State<_CardDownloadButton> {
         repoFullName: widget.repo.fullName,
         tag: latest.tag,
         line: line,
-        // 非安卓包只下载保存，绝不走安装链路。
-        autoInstall: asset.isApk ? null : false,
-        installMethod: asset.isApk ? 'installer' : 'downloadOnly',
+        // 本机可装包（APK / Windows 资产）走安装链，
+        // 其他系统包只下载保存。
+        autoInstall:
+            (asset.isApk ||
+                (Platform.isWindows && isWindowsInstallable(asset.name)))
+            ? null
+            : false,
+        installMethod:
+            (asset.isApk ||
+                (Platform.isWindows && isWindowsInstallable(asset.name)))
+            ? 'installer'
+            : 'downloadOnly',
         // 卡片是自动挑最新版入口（找茬 P1-8）：已装更新
         // 时下载包不高于已装停装明示；未装时防线无-op。
         forUpdate: asset.isApk,
@@ -2540,7 +2552,9 @@ class _CardDownloadButtonState extends State<_CardDownloadButton> {
           state: widget.state,
           fileName: asset.name,
           path: savedPath,
-          canInstall: asset.isApk,
+          canInstall:
+              asset.isApk ||
+              (Platform.isWindows && isWindowsInstallable(asset.name)),
         );
       } else if (mounted) {
         showBanner(

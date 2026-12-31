@@ -13,6 +13,19 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
     CreateAndAttachConsole();
   }
 
+  // Single instance: a second launch (e.g. gitapps:// protocol)
+  // brings the existing window forward instead of double-writing
+  // the same data files.
+  HANDLE mutex = ::CreateMutexW(nullptr, TRUE, L"GitAppsSingleInstance");
+  if (mutex && ::GetLastError() == ERROR_ALREADY_EXISTS) {
+    HWND existing = ::FindWindowW(L"FLUTTER_RUNNER_WIN32_WINDOW", L"GitApps");
+    if (existing) {
+      ::ShowWindow(existing, SW_RESTORE);
+      ::SetForegroundWindow(existing);
+    }
+    return EXIT_SUCCESS;
+  }
+
   // Initialize COM, so that it is available for use in the library and/or
   // plugins.
   ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);

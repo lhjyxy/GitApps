@@ -86,8 +86,8 @@ enum DownloadPlatform {
       'Matches .hap and HarmonyOS-marked .app/archives; download only',
     ),
     DownloadPlatform.windows => tr(
-      '认 EXE/MSI/MSIX 与带 Windows 标记的压缩包，仅下载保存',
-      'Matches EXE/MSI/MSIX and Windows-marked archives; download only',
+      '认 EXE/MSI/MSIX 与带 Windows 标记的压缩包，下载后按类型安装/解压',
+      'Matches EXE/MSI/MSIX and Windows-marked archives; installs or extracts after download',
     ),
     DownloadPlatform.macos => tr(
       '认 DMG/PKG 与带 macOS 标记的压缩包，仅下载保存',
@@ -1080,8 +1080,14 @@ bool _isDesktopPlatform(DownloadPlatform platform) =>
 ({DownloadPlatform platform, bool isUpdate}) cardDownloadPlan({
   required bool hasUpdate,
   required DownloadPlatform selectedPlatform,
+  bool hostIsWindows = false,
 }) => hasUpdate
-    ? (platform: DownloadPlatform.android, isUpdate: true)
+    ? (
+        platform: hostIsWindows
+            ? DownloadPlatform.windows
+            : DownloadPlatform.android,
+        isUpdate: true,
+      )
     : (platform: selectedPlatform, isUpdate: false);
 
 /// 按所选系统挑包：Android 沿用原架构挑包（默认 arm64 优先）；

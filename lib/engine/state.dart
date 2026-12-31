@@ -34,6 +34,7 @@ import 'recommendation_adapter.dart';
 import 'recommendation_v2.dart' hide rankCandidates;
 import 'haptics.dart';
 import 'settings.dart';
+import 'windows_install.dart';
 import 'swipe_feed_logic.dart' show appendRecommendSeen;
 import 'tiers.dart';
 import 'l10n.dart';
@@ -886,7 +887,21 @@ class AppState extends ChangeNotifier {
   /// 轮询已装列表确认包消失才返回 true；取消/失败/超时
   /// 返回 false，调用方保留安装包可重试。
   Future<bool> uninstallAndWait(String packageName) async {
-    if (!await PlatformBridge.instance.uninstallApp(packageName)) {
+    if (Platform.isWindows) {
+      // Windows 卸载入口：注册表 UninstallString 提权拉起
+      // 系统卸载向导，轮询注册表确认条目消失。
+      InstalledApp? target;
+      for (final a in installedApps) {
+        if (a.packageName == packageName) target = a;
+      }
+      final parts = (target?.manifestHint ?? '').split('\n');
+      final uninstallString = parts.length > 1 ? parts[1].trim() : '';
+      if (uninstallString.isEmpty) return false;
+      final (ok, _) = await PlatformBridge.instance.uninstallWindowsApp(
+        uninstallString,
+      );
+      if (!ok) return false;
+    } else if (!await PlatformBridge.instance.uninstallApp(packageName)) {
       return false;
     }
     for (var i = 0; i < 60; i++) {
@@ -6197,11 +6212,14 @@ class AppState extends ChangeNotifier {
   bool _downloadBusy = false;
   DownloadCancelToken? _activeCancelToken;
   // 下载队列：忙时排队等候（FIFO），不再直接报错拒绝。
-  final List<({String name, Future<String> Function() run, Completer<String> done})>
+  final List<
+    ({String name, Future<String> Function() run, Completer<String> done})
+  >
   _downloadQueue = [];
   int get queuedDownloadCount => _downloadQueue.length;
-  List<String> get queuedDownloadNames =>
-      [for (final q in _downloadQueue) q.name];
+  List<String> get queuedDownloadNames => [
+    for (final q in _downloadQueue) q.name,
+  ];
 
   /// 是否有下载/安装进行中（UI 取消按钮显隐用）。
   bool get downloadRunning => _downloadBusy;
@@ -7474,9 +7492,13 @@ class AppState extends ChangeNotifier {
       final effectiveTag = (tag != null && tag.isNotEmpty)
           ? tag
           : (parsedRelease?.tag ?? '');
-      // 非 APK 资产永不触发安装链，只下载保存。
+      // Windows 本机可装资产（exe/msi/msix/zip/7z/portable）
+      // 与 APK 同等进安装链；其他系统资产只下载保存。
+      final windowsInstallable =
+          Platform.isWindows && isWindowsInstallable(asset.name);
       final shouldInstall =
-          asset.isApk && (autoInstall ?? settings.autoInstall);
+          (asset.isApk || windowsInstallable) &&
+          (autoInstall ?? settings.autoInstall);
       // 安装方式：installer 跟随设置（系统默认/Root/Shizuku/第三方）。
       final method = installMethod == 'installer'
           ? settings.installMethod
@@ -7629,7 +7651,7 @@ class AppState extends ChangeNotifier {
       // 停装明示、不写关联、安装包保留。digest 取已
       // 核实的 verifiedDigest（资产自带或复用记录值）。
       var signatureRiskConfirmed = false;
-      if (willInstall) {
+      if (willInstall && asset.isApk) {
         if (parsedPkg.isEmpty) {
           installNotice = tr(
             '无法解析下载包的包名，已停止安装，安装包已保留',
@@ -7713,11 +7735,15 @@ class AppState extends ChangeNotifier {
           donePath: dest.path,
           status: tr('校验通过，正在拉起安装器…', 'Verified, opening installer…'),
         );
-        await _installByMethod(
-          dest.path,
-          method,
-          signatureRiskConfirmed: signatureRiskConfirmed,
-        );
+        if (windowsInstallable && !asset.isApk) {
+          await installWindowsLocal(dest.path);
+        } else {
+          await _installByMethod(
+            dest.path,
+            method,
+            signatureRiskConfirmed: signatureRiskConfirmed,
+          );
+        }
         // 系统/第三方/打开方式是外部安装器：排轮询确认装好
         // 收录；静默安装已在 _collectAfterSilentInstall 确认，
         // 待确认清完时轮询自动停。
@@ -7826,7 +7852,45 @@ class AppState extends ChangeNotifier {
   /// 第三方/打开方式/系统），不另写一套假安装。
   /// 本地 APK 按指定/设置方式安装（浏览器手动确认后也走这里，
   /// 不再硬编码系统安装器绕过 Shizuku/第三方设置）。
+
+  /// Windows 本地包安装闭环：Authenticode 明示（无效停装）、
+  /// 按类型分流（UAC 安装器/msix/解压/portable）、状态记录、
+  /// 装后轮询注册表收录。静默只用确证参数，未知走交互。
+  Future<void> installWindowsLocal(String path, {bool silent = false}) async {
+    final fileName = path.split(RegExp(r'[/\\]')).last;
+    final plan = planWindowsInstall(fileName, silent: silent);
+    final (status, signer) = await PlatformBridge.instance.authenticodeInfo(
+      path,
+    );
+    final label = authenticodeLabel(status, signer);
+    if (status == 'invalid') {
+      installNotice = tr(
+        '$label，已停止安装，安装包已保留',
+        '$label. Installation stopped, package kept',
+      );
+      throw ApiException(installNotice!);
+    }
+    final (ok, error) = await PlatformBridge.instance.installWindowsPackage(
+      path,
+      action: plan.action.name,
+      silentArgs: plan.silentArgs,
+    );
+    if (!ok) {
+      installNotice = tr(
+        '安装启动失败（$error），安装包已保留，可手动打开重试',
+        'Install failed to start ($error); package kept, open it manually to retry',
+      );
+      throw ApiException(installNotice!);
+    }
+    installNotice = '${plan.description}。$label';
+    notifyListeners();
+    _schedulePendingRecheck();
+  }
+
   Future<void> installLocalApk(String path, {String? method}) async {
+    if (Platform.isWindows && !path.toLowerCase().endsWith('.apk')) {
+      return installWindowsLocal(path);
+    }
     // 浏览器下载手动确认安装：先解析包内包名（fail-closed），
     // 再按已下载记录绑定仓库（记录没有时按记录里的 GitHub
     // Release 地址解析）直写关联+待确认，不靠识别猜。
@@ -8053,11 +8117,12 @@ class AppState extends ChangeNotifier {
     }
     _pendingInstallBusy = true;
     try {
-      if (!pending.assetName.toLowerCase().endsWith('.apk')) {
+      if (!pending.assetName.toLowerCase().endsWith('.apk') &&
+          !(Platform.isWindows && isWindowsInstallable(pending.assetName))) {
         throw ApiException(
           tr(
-            '这条记录没有可安装的 APK，请进仓库详情重新下载',
-            'There is no installable APK for this record. Please go to the repository details to download again.',
+            '这条记录没有可安装的包，请进仓库详情重新下载',
+            'There is no installable package for this record. Please go to the repository details to download again.',
           ),
         );
       }
@@ -8095,6 +8160,11 @@ class AppState extends ChangeNotifier {
             'The local APK package is inconsistent with this record. The installation has been stopped. Please go to the repository for details and download again.',
           ),
         );
+      }
+      if (Platform.isWindows &&
+          !pending.assetName.toLowerCase().endsWith('.apk')) {
+        await installWindowsLocal(file.path);
+        return;
       }
       // 保存的 digest 在下方签名校验里一并真校验
       // （verifyApkForInstall）：文件被同大小替换（包名/

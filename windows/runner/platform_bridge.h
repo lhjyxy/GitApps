@@ -6,6 +6,7 @@
 #include <flutter/standard_method_codec.h>
 
 #include <memory>
+#include <windows.h>
 
 // Windows equivalent of the Android Kotlin platform channel
 // (com.lhjyxy99.gitapps/platform). Dart side is unchanged:
@@ -14,11 +15,12 @@
 // results instead of pretending to succeed.
 class PlatformBridge {
  public:
-  explicit PlatformBridge(flutter::BinaryMessenger* messenger);
+  PlatformBridge(flutter::BinaryMessenger* messenger, HWND window);
   ~PlatformBridge();
 
  private:
   std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>> channel_;
+  HWND window_ = nullptr;
 };
 
 #endif  // RUNNER_PLATFORM_BRIDGE_H_

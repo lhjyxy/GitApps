@@ -7,7 +7,11 @@ import 'dart:ui' show PlatformDispatcher;
 
 import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/services.dart'
-    show DeviceOrientation, SystemChrome, SystemUiMode;
+    show
+        DeviceOrientation,
+        LogicalKeyboardKey,
+        SystemChrome,
+        SystemUiMode;
 import 'package:flutter/widgets.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:prism_ui/icons/icons.dart';
@@ -15,12 +19,10 @@ import 'package:prism_ui/prism_ui.dart';
 
 import 'engine/authorship.dart';
 import 'engine/crash_log.dart';
-import 'engine/dock_tabs.dart';
 import 'engine/link_parse.dart';
 import 'engine/platform.dart';
 import 'engine/settings.dart';
 import 'engine/state.dart';
-import 'engine/swipe_layout.dart' show landscapeDockWidth;
 import 'engine/translate.dart';
 import 'engine/update_logic.dart' show SignatureRiskChoice;
 import 'ui/bar.dart';
@@ -38,6 +40,8 @@ import 'ui/swipe_feed.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
+  // gitapps:// 协议注册（HKCU，无需管理员），失败不阻断启动。
+  PlatformBridge.instance.registerProtocol();
   ensureChoiceTapRoute(); // 小列表锚点：首点前装好，防首次左下角
   // ImageCache 上限（beta26）：默认 1000 张/100MB 对低内存机
   // 偏大，头像/图标小图为主，封顶 300 张/50MB 防解码缓存
@@ -548,18 +552,37 @@ class _Home extends StatefulWidget {
 }
 
 class _HomeState extends State<_Home> {
-  bool _dockHidden = false;
+  double _lastTaskbarProgress = -2;
 
-  /// 横屏侧边栏展开态（组件库 NavigationSidebar 现成形态：
+  @override
+  void initState() {
+    super.initState();
+    // 任务栏下载进度（Windows ITaskbarList3）：下载中显示
+    // 进度条，结束清除；变化超过 1% 才发通道防刷。
+    widget.state.download.addListener(_onDownloadForTaskbar);
+  }
+
+  @override
+  void dispose() {
+    widget.state.download.removeListener(_onDownloadForTaskbar);
+    super.dispose();
+  }
+
+  void _onDownloadForTaskbar() {
+    final d = widget.state.download.value;
+    final value = d.running && d.total > 0
+        ? (d.downloaded / d.total).clamp(0.0, 1.0)
+        : -1.0;
+    if ((value - _lastTaskbarProgress).abs() < 0.01 && value >= 0) return;
+    _lastTaskbarProgress = value;
+    PlatformBridge.instance.taskbarProgress(value);
+  }
+
+  /// 侧边栏展开态（Windows 恒定侧边栏，标签栏已删）（组件库 NavigationSidebar 现成形态：
   /// 展开 220 图标+文字整块贴边，收起 48 只图标；切换钮
   /// 原地变宽，与 prism demo 同接法）。默认收起（用户定版）。
   bool _sidebarExpanded = false;
-  bool _sidebarWasOnSide = false;
   final _bodyKey = GlobalKey();
-  double get _sidebarWidth => _sidebarExpanded ? 220 : 48;
-
-  /// 上滑隐藏的方向滞回累计（默认关，设置可开）。
-  final _dockHideTracker = DockHideTracker();
 
   /// 已访问页集合：6 页不全预建（启动不多路网络），
   /// 访问过的页留在 IndexedStack 里保状态/滚动位置。
@@ -604,27 +627,22 @@ class _HomeState extends State<_Home> {
       });
     }
     final updateCount = state.apkUpdateBadgeCount;
-    // Dock 恒不超过 5 项：溢出先收关于、再把搜索改独立按钮、
-    // 窄屏独立按钮时收关于（见 engine/dock_tabs.dart）。登录
-    // 只换 3 号位身份（收藏→我的），不改变项数。独立搜索场景
-    // （含溢出强制独立）进入搜索页时收起标签栏，返回退出搜索。
-    final dockLayout = resolveDockTabs(
-      showSearchTab: settings.showSearchTab,
-      separateSearchButton: settings.separateSearchButton,
-      showLibraryTab: settings.showLibraryTab,
-      showFavoritesTab: settings.showFavoritesTab,
-      showAboutTab: settings.showAboutTab,
-      showSwipeTab: settings.showSwipeTab,
-      narrow: MediaQuery.sizeOf(context).width < 400,
-    );
-    final hideFoot =
-        settings.showSearchTab &&
-        dockLayout.separateSearchButton &&
-        effectiveTab == 1;
+    // Windows 恒定侧边栏（用户定版）：全部启用页进侧栏，
+    // 不设 5 项上限、无独立搜索按钮形态。
+    final sidebarTabs = <int>[
+      0,
+      if (settings.showSearchTab) 1,
+      if (settings.showLibraryTab) 2,
+      if (settings.showFavoritesTab) 3,
+      4,
+      if (settings.showAboutTab) 5,
+      if (settings.showSwipeTab) 6,
+    ];
     final size = MediaQuery.sizeOf(context);
     final landscape = size.width > size.height;
-    final dockOnSide =
-        landscape && !hideFoot && settings.landscapeDockMode != 'bottom';
+    // 导航恒定侧边栏，不随窗口宽高切换形态；窄窗口自动
+    // 折叠为图标栏，仍是侧栏。
+    final sidebarExpanded = _sidebarExpanded && size.width >= 720;
     // 个性化/翻译按键：竖屏进顶栏，横屏无顶栏改悬浮。
     final topActions = <Widget>[
       // 卡片翻译开关放顶栏右侧小按钮（默认关），不占标签栏
@@ -715,12 +733,6 @@ class _HomeState extends State<_Home> {
         AppBar(
           // 横屏顶栏遮挡压缩到特别小：工具栏 40，不挤压内容。
           toolbarHeight: landscape ? 32 : 40,
-          leading: hideFoot
-              ? GlassBackButton(
-                  onPressed: onExitSearch,
-                  tooltip: tr('退出搜索', 'Exit search'),
-                )
-              : null,
           // 顶栏尽量小：单行标题，不叠副标题占高。
           title: Text(titles[effectiveTab]),
           actions: topActions,
@@ -734,93 +746,75 @@ class _HomeState extends State<_Home> {
             context,
             updateCount,
             effectiveTab,
-            dockLayout,
-            dockOnSide,
-            NotificationListener<ScrollNotification>(
-              onNotification: (n) {
-                if (!state.settings.hideTabBarOnScroll) {
-                  if (_dockHidden) setState(() => _dockHidden = false);
-                  return false;
-                }
-                // 只认最外层纵向滚动：横滑截图/分段条等嵌套滚动
-                // 不触发标签栏收起，避免误收与动画抖动。
-                if (n.depth != 0 ||
-                    n.metrics.axisDirection == AxisDirection.left ||
-                    n.metrics.axisDirection == AxisDirection.right) {
-                  return false;
-                }
-                final hide = _dockHideTracker.update(n.metrics.pixels);
-                if (hide != _dockHidden) setState(() => _dockHidden = hide);
-                return false;
-              },
-              child: IndexedStack(
-                index: effectiveTab,
-                // 隐藏页停 ticker：骨架脉冲/玻璃动画不在后台页
-                // 持续驱动帧与捕获，抢当前页重绘（切标签内容
-                // 不切换、图标占位久不加载的放大因素）。
-                children: [
-                  for (final (i, page) in <Widget>[
-                    if (_visited.contains(0))
-                      DiscoverPage(
-                        key: const PageStorageKey('discover'),
-                        state: state,
-                        // 主页悬浮翻译按钮进头部行尾随流排版，不再
-                        // 悬浮覆盖排序/链接错位（用户截图定版）；
-                        // 默认关，设置开启才传。
-                        headerTrailing:
-                            landscape &&
-                                effectiveTab == 0 &&
-                                settings.showFloatingTopButtons &&
-                                topActions.isNotEmpty
-                            ? Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: topActions,
-                              )
-                            : null,
-                      )
-                    else
-                      const SizedBox.shrink(),
-                    if (_visited.contains(1))
-                      SearchPage(state: state, onClose: onExitSearch)
-                    else
-                      const SizedBox.shrink(),
-                    if (_visited.contains(2))
-                      InstalledPage(
-                        key: const PageStorageKey('library'),
-                        state: state,
-                      )
-                    else
-                      const SizedBox.shrink(),
-                    if (_visited.contains(3))
-                      // 同一位置：未登录收藏页，登录后换「我的」页；
-                      // 收藏页登录后仍可从设置主页快捷入口打开。
-                      state.isLoggedIn
-                          ? ProfilePage(state: state)
-                          : FavoritesPage(
-                              state: state,
-                              onGoDiscover: () => onTabChanged(0),
+            sidebarTabs,
+            sidebarExpanded,
+            IndexedStack(
+              index: effectiveTab,
+              // 隐藏页停 ticker：骨架脉冲/玻璃动画不在后台页
+              // 持续驱动帧与捕获，抢当前页重绘（切标签内容
+              // 不切换、图标占位久不加载的放大因素）。
+              children: [
+                for (final (i, page) in <Widget>[
+                  if (_visited.contains(0))
+                    DiscoverPage(
+                      key: const PageStorageKey('discover'),
+                      state: state,
+                      // 主页悬浮翻译按钮进头部行尾随流排版，不再
+                      // 悬浮覆盖排序/链接错位（用户截图定版）；
+                      // 默认关，设置开启才传。
+                      headerTrailing:
+                          landscape &&
+                              effectiveTab == 0 &&
+                              settings.showFloatingTopButtons &&
+                              topActions.isNotEmpty
+                          ? Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: topActions,
                             )
-                    else
-                      const SizedBox.shrink(),
-                    if (_visited.contains(4))
-                      SettingsPage(state: state)
-                    else
-                      const SizedBox.shrink(),
-                    if (_visited.contains(5))
-                      AboutPage(state: state, fromTab: true)
-                    else
-                      const SizedBox.shrink(),
-                    if (_visited.contains(6))
-                      SwipeFeedPage(
-                        key: const PageStorageKey('swipe'),
-                        state: state,
-                      )
-                    else
-                      const SizedBox.shrink(),
-                  ].indexed)
-                    TickerMode(enabled: i == effectiveTab, child: page),
-                ],
-              ),
+                          : null,
+                    )
+                  else
+                    const SizedBox.shrink(),
+                  if (_visited.contains(1))
+                    SearchPage(state: state, onClose: onExitSearch)
+                  else
+                    const SizedBox.shrink(),
+                  if (_visited.contains(2))
+                    InstalledPage(
+                      key: const PageStorageKey('library'),
+                      state: state,
+                    )
+                  else
+                    const SizedBox.shrink(),
+                  if (_visited.contains(3))
+                    // 同一位置：未登录收藏页，登录后换「我的」页；
+                    // 收藏页登录后仍可从设置主页快捷入口打开。
+                    state.isLoggedIn
+                        ? ProfilePage(state: state)
+                        : FavoritesPage(
+                            state: state,
+                            onGoDiscover: () => onTabChanged(0),
+                          )
+                  else
+                    const SizedBox.shrink(),
+                  if (_visited.contains(4))
+                    SettingsPage(state: state)
+                  else
+                    const SizedBox.shrink(),
+                  if (_visited.contains(5))
+                    AboutPage(state: state, fromTab: true)
+                  else
+                    const SizedBox.shrink(),
+                  if (_visited.contains(6))
+                    SwipeFeedPage(
+                      key: const PageStorageKey('swipe'),
+                      state: state,
+                    )
+                  else
+                    const SizedBox.shrink(),
+                ].indexed)
+                  TickerMode(enabled: i == effectiveTab, child: page),
+              ],
             ),
           ),
           // 主页已进头部行尾（见 DiscoverPage.headerTrailing），
@@ -834,11 +828,11 @@ class _HomeState extends State<_Home> {
               // 首页/收藏两边摊开靠右悬浮。
               top: MediaQuery.paddingOf(context).top + 4,
               left: effectiveTab == 3 && state.isLoggedIn
-                  ? (dockOnSide ? _sidebarWidth : 0)
+                  ? (sidebarExpanded ? 220 : 48)
                   : null,
               right: effectiveTab == 3 && state.isLoggedIn ? null : 12,
               width: effectiveTab == 3 && state.isLoggedIn
-                  ? (size.width - (dockOnSide ? _sidebarWidth : 0)) * 0.4 - 16
+                  ? (size.width - (sidebarExpanded ? 220 : 48)) * 0.4 - 16
                   : null,
               child: Align(
                 alignment: Alignment.centerRight,
@@ -850,57 +844,26 @@ class _HomeState extends State<_Home> {
             ),
         ],
       ),
-      // 标签栏收起走滑动+淡出动画（旧 footHidden 是整栏瞬间
-      // 移除、毫无动画）：foot 恒在树上保状态，隐藏时下移
-      // 出屏并淡出、禁点按；展开反向滑回。减动画设置下
-      // motionDuration 归零即瞬时切换。
-      // 标签栏按 prism 现有代码原形态：悬浮玻璃栏直接悬浮，
-      // 不加自绘蒙版/渐变遮罩（用户指出多余且上方有淡边线）。
-      foot: dockOnSide
-          ? const SizedBox.shrink()
-          : IgnorePointer(
-              ignoring: hideFoot || _dockHidden,
-              child: AnimatedSlide(
-                offset: (hideFoot || _dockHidden)
-                    ? const Offset(0, 1.6)
-                    : Offset.zero,
-                duration: context.motionDuration(
-                  const Duration(milliseconds: 300),
-                ),
-                curve: Curves.easeOutCubic,
-                // 底栏不做淡入淡出（用户定版），只滑出/滑回。
-                child: _foot(context, updateCount, effectiveTab, dockLayout),
-              ),
-            ),
-      // 底栏避让留足净空（根因：footInset 只算栏高+边距，
-      // 设置等长列表末行正好贴栏下被压住）：额外 +24，
-      // 内容末端与悬浮底栏之间留可见间隙。
-      // 横屏标签栏只在左/右一板块内贴边，另一边完整显示：
-      // 不再全宽预留底栏避让把另一页也压短，只留小净空，
-      // 栏悬浮在所在板块底部（玻璃透出内容）。
-      footInset: hideFoot || dockOnSide
-          ? 0
-          : landscape
-          ? 10
-          : NavigationDock.insetOf(context, labelMode: _tabLabelMode) +
-                (settings.dockStyle == 'floating' ? 40 : 24),
+      foot: const SizedBox.shrink(),
+      footInset: 0,
     );
-    if (!hideFoot) return scaffold;
-    // 独立搜索场景：系统返回退出搜索、恢复标签栏回原页，不退出应用。
-    // 键盘弹起时系统先收键盘（不触发 pop），此拦截不破坏该行为。
-    return PopScope(
-      canPop: false,
-      onPopInvokedWithResult: (didPop, _) {
-        if (!didPop) onExitSearch();
+    // 桌面快捷键：Ctrl+1..7 切页、Ctrl+K 搜索。
+    return CallbackShortcuts(
+      bindings: {
+        for (var i = 0; i < 7; i++)
+          SingleActivator(
+            LogicalKeyboardKey(LogicalKeyboardKey.digit1.keyId + i),
+            control: true,
+          ): () =>
+              onTabChanged(i),
+        const SingleActivator(LogicalKeyboardKey.keyK, control: true): () =>
+            onTabChanged(1),
       },
-      child: scaffold,
+      child: Focus(autofocus: true, child: scaffold),
     );
   }
 
-  /// 标签栏文字模式（组件库 NavigationDockLabelMode）：恒全显。
-  NavigationDockLabelMode get _tabLabelMode => NavigationDockLabelMode.all;
-
-  /// 横屏侧边栏（用户定版）：组件库现成 NavigationSidebar
+  /// 侧边栏（用户定版）：组件库现成 NavigationSidebar
   /// 整块贴边、全高、多按键往下排一屏排下，不悬浮胶囊、
   /// 不自绘、不改组件形态。内容区按栏宽避让（展开 220 /
   /// 收起 48，组件库写死尺寸），树结构恒定（Stack+Padding），
@@ -909,43 +872,44 @@ class _HomeState extends State<_Home> {
     BuildContext context,
     int updateCount,
     int effectiveTab,
-    ({List<int> tabs, bool separateSearchButton}) dockLayout,
-    bool dockOnSide,
+    List<int> sidebarTabs,
+    bool sidebarExpanded,
     Widget body,
   ) {
-    // 侧边栏默认收起（用户定版）：每次进入横屏侧栏形态都收起。
-    if (dockOnSide && !_sidebarWasOnSide) _sidebarExpanded = false;
-    _sidebarWasOnSide = dockOnSide;
     final onLeft = state.settings.landscapeDockSide != 'right';
     // 整块贴边融入布局（integrated attached sidebar）：
     // Row 内侧栏占真实布局宽、chrome 底与分隔线与整体
     // 一体，不再 Stack 悬浮叠加在内容上。body 用 GlobalKey
     // 保横竖屏/左右切换不重挂、不刷新、保滚动状态。
-    final sidebar = dockOnSide
-        ? SizedBox(
-            width: _sidebarWidth,
-            child: DecoratedBox(
-              decoration: BoxDecoration(
-                color: context.colorScheme.surfaceContainerLow,
-                border: Border(
-                  left: onLeft
-                      ? BorderSide.none
-                      : BorderSide(
-                          color: context.colorScheme.outlineVariant,
-                          width: 0.5,
-                        ),
-                  right: onLeft
-                      ? BorderSide(
-                          color: context.colorScheme.outlineVariant,
-                          width: 0.5,
-                        )
-                      : BorderSide.none,
-                ),
-              ),
-              child: _sideDock(context, updateCount, effectiveTab, dockLayout),
-            ),
-          )
-        : const SizedBox.shrink();
+    final sidebar = SizedBox(
+      width: sidebarExpanded ? 220 : 48,
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color: context.colorScheme.surfaceContainerLow,
+          border: Border(
+            left: onLeft
+                ? BorderSide.none
+                : BorderSide(
+                    color: context.colorScheme.outlineVariant,
+                    width: 0.5,
+                  ),
+            right: onLeft
+                ? BorderSide(
+                    color: context.colorScheme.outlineVariant,
+                    width: 0.5,
+                  )
+                : BorderSide.none,
+          ),
+        ),
+        child: _sideDock(
+          context,
+          updateCount,
+          effectiveTab,
+          sidebarTabs,
+          sidebarExpanded,
+        ),
+      ),
+    );
     final content = Expanded(key: _bodyKey, child: body);
     return Row(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -957,13 +921,9 @@ class _HomeState extends State<_Home> {
     BuildContext context,
     int updateCount,
     int effectiveTab,
-    ({List<int> tabs, bool separateSearchButton}) dockLayout,
+    List<int> tabs,
+    bool sidebarExpanded,
   ) {
-    final settings = state.settings;
-    final tabs = [
-      ...dockLayout.tabs,
-      if (dockLayout.separateSearchButton && settings.showSearchTab) 1,
-    ];
     (Glyph, String) destOf(int tab) => switch (tab) {
       1 => (Glyphs.search, tr('搜索', 'Search')),
       2 => (AppGlyphs.phone, tr('应用库', 'Library')),
@@ -993,348 +953,9 @@ class _HomeState extends State<_Home> {
           : effectiveTab == 5
           ? tabs.indexOf(4)
           : -1,
-      expanded: _sidebarExpanded,
+      expanded: sidebarExpanded,
       onSelected: (index) => onTabChanged(tabs[index]),
       onToggle: () => setState(() => _sidebarExpanded = !_sidebarExpanded),
     );
-  }
-
-  Widget _searchCircle(
-    BuildContext context,
-    ColorScheme scheme,
-    double height,
-    Glyph glyph,
-    bool active,
-  ) {
-    final inner = SizedBox(
-      width: height,
-      height: height,
-      child: GlyphIcon(
-        glyph,
-        size: AppIconSize.lg,
-        color: active ? scheme.primary : scheme.onSurface,
-      ),
-    );
-    if (!context.glassEnabled(GlassLayer.floating)) {
-      return DecoratedBox(
-        decoration: BoxDecoration(
-          color: scheme.surfaceContainerHighest,
-          shape: BoxShape.circle,
-          boxShadow: [
-            BoxShadow(
-              color: scheme.shadow.withValues(alpha: 0.18),
-              blurRadius: 16,
-              offset: const Offset(0, 4),
-            ),
-          ],
-        ),
-        child: inner,
-      );
-    }
-    return LiquidGlass(
-      style: LiquidGlassStyle.regular(scheme),
-      pressed: active,
-      shadows: [
-        BoxShadow(
-          color: scheme.shadow.withValues(alpha: 0.18),
-          blurRadius: 16,
-          offset: const Offset(0, 4),
-        ),
-      ],
-      child: inner,
-    );
-  }
-
-  /// 标签栏：按 resolveDockTabs 解析结果生成，Dock 恒不超过
-  /// 5 项；独立样式（含溢出强制）时搜索走旁边的圆形按钮，
-  /// 搜索开关关时两者都不显示。
-  Widget _foot(
-    BuildContext context,
-    int updateCount,
-    int effectiveTab,
-    ({List<int> tabs, bool separateSearchButton}) dockLayout,
-  ) {
-    final separate = dockLayout.separateSearchButton;
-    final settings = state.settings;
-    final tabs = dockLayout.tabs;
-    (Glyph, String) rawDestinationOf(int tab) => switch (tab) {
-      1 => (Glyphs.search, tr('搜索', 'Search')),
-      2 => (AppGlyphs.phone, tr('应用库', 'Library')),
-      3 => (
-        state.isLoggedIn ? AppGlyphs.person : AppGlyphs.star,
-        state.favoritesTabLabel,
-      ),
-      4 => (AppGlyphs.settings, tr('设置', 'Settings')),
-      5 => (AppGlyphs.info, tr('关于', 'About')),
-      6 => (AppGlyphs.compass, tr('刷项目', 'Swipe projects')),
-      _ => (AppGlyphs.compass, tr('发现', 'Discover')),
-    };
-    final rawDestinations = [for (final tab in tabs) rawDestinationOf(tab)];
-    // 照搬正式版/beta22：prism NavigationDock，真实标签名始终
-    // 传给组件库，徽标/红点由库按单元格真实中心绘制。
-    final selfDotIndex = settings.hideUpdateHints || !state.hasSelfUpdate
-        ? -1
-        : (tabs.contains(5) ? tabs.indexOf(5) : tabs.indexOf(4));
-    final destinations = <NavigationDockDestination>[
-      for (final (index, raw) in rawDestinations.indexed)
-        NavigationDockDestination(
-          glyph: raw.$1,
-          label: raw.$2,
-          semanticLabel: raw.$2,
-          // 可用更新只在应用库内显示，底栏不挂徽标。
-          badgeCount: 0,
-          showDot: index == selfDotIndex,
-        ),
-    ];
-    final selected = tabs.indexOf(effectiveTab);
-    // 当前页不在标签栏时 pill 停靠：被溢出收起的关于停设置项
-    // （入口在设置主页），独立搜索页停发现项。
-    final pillIndex = selected >= 0
-        ? selected
-        : effectiveTab == 5
-        ? tabs.indexOf(4)
-        : 0;
-    // 标签取消/显示时栏宽平滑增减（AnimatedSize），选中态
-    // 按 tabs 映射自洽，不抽动。
-    // 扁平整块液态玻璃底栏（参考图式）：贴底整块、
-    // 选中胶囊高亮、图标上文字下，prism LiquidGlass。
-    final dockScheme = context.colorScheme;
-    final dockRow = Row(
-      children: [
-        for (final (index, dest) in destinations.indexed)
-          Expanded(
-            child: Semantics(
-              button: true,
-              selected: index == pillIndex,
-              label: dest.label,
-              child: GestureDetector(
-                behavior: HitTestBehavior.opaque,
-                onTap: () => onTabChanged(tabs[index]),
-                child: AnimatedContainer(
-                  duration: context.motionDuration(
-                    const Duration(milliseconds: 240),
-                  ),
-                  curve: Curves.easeOutCubic,
-                  margin: const EdgeInsets.symmetric(
-                    horizontal: 4,
-                    vertical: 6,
-                  ),
-                  decoration: ShapeDecoration(
-                    color: index == pillIndex
-                        ? dockScheme.primary.withValues(alpha: 0.18)
-                        : dockScheme.surfaceContainerHighest.withValues(
-                            alpha: 0,
-                          ),
-                    shape: AppShape.full,
-                  ),
-                  child: Stack(
-                    clipBehavior: Clip.none,
-                    alignment: Alignment.center,
-                    children: [
-                      Column(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          GlyphIcon(
-                            dest.glyph,
-                            color: index == pillIndex
-                                ? Color.lerp(
-                                    dockScheme.primary,
-                                    dockScheme.onSurface,
-                                    0.45,
-                                  )
-                                : null,
-                          ),
-                          FittedBox(
-                            fit: BoxFit.scaleDown,
-                            child: Text(
-                              dest.label,
-                              style: AppTextStyle.caption1
-                                  .of(context)
-                                  .copyWith(
-                                    color: index == pillIndex
-                                        ? Color.lerp(
-                                            dockScheme.primary,
-                                            dockScheme.onSurface,
-                                            0.45,
-                                          )
-                                        : null,
-                                  ),
-                              maxLines: 1,
-                            ),
-                          ),
-                        ],
-                      ),
-                      if (dest.badgeCount > 0)
-                        Positioned(
-                          top: 2,
-                          right: 8,
-                          child: DecoratedBox(
-                            decoration: ShapeDecoration(
-                              color: dockScheme.error,
-                              shape: AppShape.full,
-                            ),
-                            child: Padding(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 5,
-                                vertical: 1,
-                              ),
-                              child: Text(
-                                '${dest.badgeCount}',
-                                style: AppTextStyle.caption2
-                                    .of(context)
-                                    .copyWith(color: dockScheme.onError),
-                              ),
-                            ),
-                          ),
-                        )
-                      else if (dest.showDot)
-                        Positioned(
-                          top: 4,
-                          right: 10,
-                          child: DecoratedBox(
-                            decoration: ShapeDecoration(
-                              color: dockScheme.error,
-                              shape: AppShape.full,
-                            ),
-                            child: const SizedBox(width: 8, height: 8),
-                          ),
-                        ),
-                    ],
-                  ),
-                ),
-              ),
-            ),
-          ),
-      ],
-    );
-    final dockHeight =
-        NavigationDock.heightOf(context, labelMode: _tabLabelMode) +
-        MediaQuery.paddingOf(context).bottom;
-    final floatingDock = settings.dockStyle != 'flush';
-    final dockRadius = floatingDock ? AppRadius.lg : BorderRadius.zero;
-    // 悬浮（默认）：组件库标准液态玻璃 NavigationDock，
-    // 透镜可拖动跟随切换；贴边：整块只能点击（用户定版）。
-    final Widget dock = floatingDock
-        ? NavigationDock(
-            destinations: destinations,
-            selectedIndex: pillIndex,
-            onSelected: (index) => onTabChanged(tabs[index]),
-            labelMode: _tabLabelMode,
-          )
-        : SizedBox(
-            height: dockHeight,
-            child: context.glassEnabled(GlassLayer.floating)
-                ? LiquidGlass(
-                    style: LiquidGlassStyle.regular(dockScheme),
-                    borderRadius: dockRadius,
-                    child: Padding(
-                      padding: EdgeInsets.only(
-                        bottom: MediaQuery.paddingOf(context).bottom,
-                      ),
-                      child: dockRow,
-                    ),
-                  )
-                : DecoratedBox(
-                    decoration: BoxDecoration(
-                      color: dockScheme.surfaceContainerHighest,
-                      borderRadius: dockRadius,
-                    ),
-                    child: Padding(
-                      padding: EdgeInsets.only(
-                        bottom: MediaQuery.paddingOf(context).bottom,
-                      ),
-                      child: dockRow,
-                    ),
-                  ),
-          );
-    // 翻译开关在顶栏右侧，不放标签栏旁边；这里只有原有的
-    // 独立搜索圆形按钮，左右位置由设置决定（默认右侧）。
-    final scheme = context.colorScheme;
-    final height = NavigationDock.heightOf(context, labelMode: _tabLabelMode);
-    final bottom = MediaQuery.paddingOf(context).bottom;
-    Widget sideButton({
-      required Glyph glyph,
-      required String label,
-      required bool active,
-      required VoidCallback onTap,
-    }) {
-      return Padding(
-        padding: EdgeInsets.only(bottom: bottom > 21 ? bottom : 21),
-        child: Semantics(
-          button: true,
-          label: label,
-          onTap: onTap,
-          child: GestureDetector(
-            onTap: onTap,
-            // 独立搜索圆钮（悬浮层）：G1 起液态玻璃圆与 Dock
-            // 同材质，G0 真关退实色圆底与 Dock 实色一致。
-            child: _searchCircle(context, scheme, height, glyph, active),
-          ),
-        ),
-      );
-    }
-
-    Widget bar;
-    if (!separate) {
-      bar = dock;
-    } else {
-      final searchButton = sideButton(
-        glyph: Glyphs.search,
-        label: tr('搜索', 'Search'),
-        active: tab == 1,
-        onTap: () => onTabChanged(1),
-      );
-      final onLeft = settings.separateSearchSide == 'left';
-      bar = Row(
-        crossAxisAlignment: CrossAxisAlignment.end,
-        children: [
-          if (onLeft) ...[
-            Padding(
-              padding: const EdgeInsets.only(left: 21),
-              child: searchButton,
-            ),
-            Expanded(child: dock),
-          ] else ...[
-            Expanded(child: dock),
-            Padding(
-              padding: const EdgeInsets.only(right: 21),
-              child: searchButton,
-            ),
-          ],
-        ],
-      );
-    }
-    final size = MediaQuery.sizeOf(context);
-    if (size.width > size.height) {
-      // 横屏底部形态：悬浮靠左/靠右（设置可切换）；
-      // 贴边整宽贴底。
-      if (!floatingDock) return bar;
-      final onLeft = settings.landscapeDockSide != 'right';
-      // 横屏标签栏靠左/靠右更贴边（用户截图圈栏）：
-      // 外框收至组件库栏体上限宽（见 landscapeDockWidth，
-      // 旧 520 外框两侧各多留约 61 空隙），外边距压到
-      // 2，只剩组件库自带边距，真正贴所选一侧。
-      return Align(
-        alignment: onLeft ? Alignment.bottomLeft : Alignment.bottomRight,
-        child: Padding(
-          padding: EdgeInsets.only(
-            left: onLeft ? 2 : 0,
-            right: onLeft ? 0 : 2,
-            bottom: 2,
-          ),
-          child: SizedBox(
-            width: landscapeDockWidth(
-              size.width,
-              separate: separate,
-              onLeft: onLeft,
-              tabCount: tabs.length,
-            ),
-            child: bar,
-          ),
-        ),
-      );
-    }
-    // 竖屏：悬浮标准 Dock 自带边距，贴边整宽贴底。
-    return bar;
   }
 }

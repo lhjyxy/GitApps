@@ -7,6 +7,10 @@
 #include <shellapi.h>
 #include <shlobj.h>
 #include <shlwapi.h>
+#include <softpub.h>
+#include <wincrypt.h>
+#include <wintrust.h>
+#include <cwctype>
 
 #include <algorithm>
 #include <cstdint>
@@ -161,14 +165,295 @@ EncodableMap InstallResult(bool ok, const std::string& error) {
                       {EncodableValue("error"), EncodableValue(error)}};
 }
 
+
+// ---- Windows install chain: registry library, Authenticode,
+// elevated installer launch, uninstall, archive extract,
+// taskbar progress, protocol registration. ----
+
+std::wstring RegString(HKEY key, const wchar_t* name) {
+  wchar_t buf[2048] = {};
+  DWORD size = sizeof(buf);
+  DWORD type = 0;
+  if (::RegQueryValueExW(key, name, nullptr, &type,
+                         reinterpret_cast<BYTE*>(buf), &size) !=
+          ERROR_SUCCESS ||
+      (type != REG_SZ && type != REG_EXPAND_SZ)) {
+    return L"";
+  }
+  std::wstring out(buf);
+  if (type == REG_EXPAND_SZ) {
+    wchar_t expanded[4096] = {};
+    if (::ExpandEnvironmentStringsW(out.c_str(), expanded, 4096) > 0) {
+      out = expanded;
+    }
+  }
+  return out;
+}
+
+DWORD RegDword(HKEY key, const wchar_t* name) {
+  DWORD value = 0;
+  DWORD size = sizeof(value);
+  DWORD type = 0;
+  if (::RegQueryValueExW(key, name, nullptr, &type,
+                         reinterpret_cast<BYTE*>(&value), &size) !=
+          ERROR_SUCCESS ||
+      type != REG_DWORD) {
+    return 0;
+  }
+  return value;
+}
+
+// Enumerate the three Uninstall registry locations (64-bit HKLM,
+// WOW6432Node HKLM, HKCU). packageName carries "hive|subkey" so
+// uninstall/open can find the entry again; manifestHint carries
+// publisher + uninstall string for Dart-side association.
+EncodableList InstalledApps() {
+  struct Hive {
+    HKEY root;
+    const wchar_t* path;
+    const char* tag;
+    REGSAM access;
+  };
+  const Hive hives[] = {
+      {HKEY_LOCAL_MACHINE,
+       L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall", "hklm64",
+       KEY_READ | KEY_WOW64_64KEY},
+      {HKEY_LOCAL_MACHINE,
+       L"SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall",
+       "hklm32", KEY_READ | KEY_WOW64_32KEY},
+      {HKEY_CURRENT_USER,
+       L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall", "hkcu",
+       KEY_READ},
+  };
+  EncodableList out;
+  for (const Hive& hive : hives) {
+    HKEY root = nullptr;
+    if (::RegOpenKeyExW(hive.root, hive.path, 0, hive.access, &root) !=
+        ERROR_SUCCESS) {
+      continue;
+    }
+    for (DWORD i = 0;; i++) {
+      wchar_t sub[512] = {};
+      DWORD sub_len = 512;
+      if (::RegEnumKeyExW(root, i, sub, &sub_len, nullptr, nullptr, nullptr,
+                          nullptr) != ERROR_SUCCESS) {
+        break;
+      }
+      HKEY key = nullptr;
+      if (::RegOpenKeyExW(root, sub, 0, hive.access, &key) != ERROR_SUCCESS) {
+        continue;
+      }
+      std::wstring label = RegString(key, L"DisplayName");
+      DWORD system_component = RegDword(key, L"SystemComponent");
+      std::wstring uninstall = RegString(key, L"UninstallString");
+      if (!label.empty() && system_component == 0 && !uninstall.empty()) {
+        std::wstring version = RegString(key, L"DisplayVersion");
+        std::wstring publisher = RegString(key, L"Publisher");
+        std::wstring install_date = RegString(key, L"InstallDate");
+        int64_t last_update = 0;
+        if (install_date.size() == 8) {
+          // YYYYMMDD -> epoch ms approximation via SYSTEMTIME.
+          SYSTEMTIME st{};
+          st.wYear = static_cast<WORD>(std::stoi(install_date.substr(0, 4)));
+          st.wMonth = static_cast<WORD>(std::stoi(install_date.substr(4, 2)));
+          st.wDay = static_cast<WORD>(std::stoi(install_date.substr(6, 2)));
+          FILETIME ft{};
+          if (::SystemTimeToFileTime(&st, &ft)) {
+            ULARGE_INTEGER u;
+            u.LowPart = ft.dwLowDateTime;
+            u.HighPart = ft.dwHighDateTime;
+            last_update = static_cast<int64_t>(u.QuadPart / 10000 - 11644473600000LL);
+          }
+        }
+        std::string pkg = std::string(hive.tag) + "|" + WideToUtf8(sub);
+        EncodableMap app;
+        app[EncodableValue("label")] = EncodableValue(WideToUtf8(label));
+        app[EncodableValue("packageName")] = EncodableValue(pkg);
+        app[EncodableValue("versionName")] = EncodableValue(WideToUtf8(version));
+        app[EncodableValue("versionCode")] = EncodableValue(0);
+        app[EncodableValue("signingFingerprint")] = EncodableValue(std::string());
+        app[EncodableValue("signingFingerprints")] = EncodableValue(EncodableList{});
+        app[EncodableValue("installerKind")] = EncodableValue(std::string("windows-registry"));
+        app[EncodableValue("manifestHint")] =
+            EncodableValue(WideToUtf8(publisher + L"\n" + uninstall));
+        app[EncodableValue("manifestHints")] = EncodableValue(EncodableList{});
+        app[EncodableValue("lastUpdateTime")] = EncodableValue(last_update);
+        app[EncodableValue("isSystemApp")] = EncodableValue(false);
+        out.push_back(EncodableValue(app));
+      }
+      ::RegCloseKey(key);
+    }
+    ::RegCloseKey(root);
+  }
+  return out;
+}
+
+bool LaunchElevated(const std::wstring& file, const std::wstring& params) {
+  SHELLEXECUTEINFOW sei{};
+  sei.cbSize = sizeof(sei);
+  sei.fMask = SEE_MASK_NOCLOSEPROCESS;
+  sei.lpVerb = L"runas";
+  sei.lpFile = file.c_str();
+  sei.lpParameters = params.empty() ? nullptr : params.c_str();
+  sei.nShow = SW_SHOWNORMAL;
+  if (!::ShellExecuteExW(&sei)) {
+    // User declined UAC or elevation unavailable: fall back to a
+    // plain open so the installer can still run per-user.
+    return ShellOpen(file);
+  }
+  if (sei.hProcess) ::CloseHandle(sei.hProcess);
+  return true;
+}
+
+// Authenticode via WinVerifyTrust; signer name from the embedded
+// PKCS#7 when present. status: signed/unsigned/invalid/unknown.
+EncodableMap AuthenticodeInfo(const std::wstring& path) {
+  std::string status = "unknown";
+  std::string signer;
+  WINTRUST_FILE_INFO file_info{};
+  file_info.cbStruct = sizeof(file_info);
+  file_info.pcwszFilePath = path.c_str();
+  GUID action = WINTRUST_ACTION_GENERIC_VERIFY_V2;
+  WINTRUST_DATA data{};
+  data.cbStruct = sizeof(data);
+  data.dwUIChoice = WTD_UI_NONE;
+  data.fdwRevocationChecks = WTD_REVOKE_NONE;
+  data.dwUnionChoice = WTD_CHOICE_FILE;
+  data.pFile = &file_info;
+  data.dwStateAction = WTD_STATEACTION_VERIFY;
+  LONG rc = ::WinVerifyTrust(nullptr, &action, &data);
+  if (rc == ERROR_SUCCESS) {
+    status = "signed";
+  } else if (rc == TRUST_E_NOSIGNATURE || rc == TRUST_E_SUBJECT_FORM_UNKNOWN ||
+             rc == TRUST_E_PROVIDER_UNKNOWN) {
+    status = "unsigned";
+  } else if (rc == TRUST_E_BAD_DIGEST || rc == TRUST_E_EXPLICIT_DISTRUST ||
+             rc == CERT_E_EXPIRED || rc == CERT_E_UNTRUSTEDROOT ||
+             rc == CERT_E_CHAINING) {
+    status = (rc == TRUST_E_BAD_DIGEST) ? "invalid" : "signed";
+  }
+  data.dwStateAction = WTD_STATEACTION_CLOSE;
+  ::WinVerifyTrust(nullptr, &action, &data);
+
+  HCERTSTORE store = nullptr;
+  HCRYPTMSG msg = nullptr;
+  if (::CryptQueryObject(CERT_QUERY_OBJECT_FILE, path.c_str(),
+                         CERT_QUERY_CONTENT_FLAG_PKCS7_SIGNED_EMBED,
+                         CERT_QUERY_FORMAT_FLAG_BINARY, 0, nullptr, nullptr,
+                         nullptr, &store, &msg, nullptr)) {
+    DWORD size = 0;
+    if (::CryptMsgGetParam(msg, CMSG_SIGNER_CERT_INFO_PARAM, 0, nullptr,
+                           &size)) {
+      std::vector<BYTE> buf(size);
+      if (::CryptMsgGetParam(msg, CMSG_SIGNER_CERT_INFO_PARAM, 0, buf.data(),
+                             &size)) {
+        auto* info = reinterpret_cast<CMSG_SIGNER_INFO*>(buf.data());
+        CERT_INFO cert_info{};
+        cert_info.Issuer = info->Issuer;
+        cert_info.SerialNumber = info->SerialNumber;
+        PCCERT_CONTEXT cert = ::CertFindCertificateInStore(
+            store, X509_ASN_ENCODING | PKCS_7_ASN_ENCODING, 0,
+            CERT_FIND_SUBJECT_CERT, &cert_info, nullptr);
+        if (cert) {
+          wchar_t name[512] = {};
+          if (::CertGetNameStringW(cert, CERT_NAME_SIMPLE_DISPLAY_TYPE, 0,
+                                   nullptr, name, 512) > 1) {
+            signer = WideToUtf8(name);
+          }
+          ::CertFreeCertificateContext(cert);
+        }
+      }
+    }
+    if (msg) ::CryptMsgClose(msg);
+    if (store) ::CertCloseStore(store, 0);
+    if (status == "unsigned" && !signer.empty()) status = "signed";
+  }
+  return EncodableMap{{EncodableValue("status"), EncodableValue(status)},
+                      {EncodableValue("signer"), EncodableValue(signer)}};
+}
+
+std::wstring QuoteArg(const std::wstring& s) {
+  return L"\"" + s + L"\"";
+}
+
+// Extract zip via built-in PowerShell Expand-Archive (no third
+// party); 7z/other archives open with the system handler.
+bool ExtractArchive(const std::wstring& path, std::wstring* out_dir) {
+  std::wstring lower = path;
+  std::transform(lower.begin(), lower.end(), lower.begin(), ::towlower);
+  std::wstring dir = DownloadDir();
+  std::wstring base = BaseName(path);
+  size_t dot = base.find_last_of(L'.');
+  if (dot != std::wstring::npos) base = base.substr(0, dot);
+  std::wstring dest = dir + L"\\" + base;
+  EnsureDir(dest);
+  *out_dir = dest;
+  if (lower.size() >= 4 && lower.compare(lower.size() - 4, 4, L".zip") == 0) {
+    std::wstring cmd =
+        L"-NoProfile -ExecutionPolicy Bypass -Command \"Expand-Archive "
+        L"-LiteralPath '" +
+        path + L"' -DestinationPath '" + dest + L"' -Force\"";
+    SHELLEXECUTEINFOW sei{};
+    sei.cbSize = sizeof(sei);
+    sei.fMask = SEE_MASK_NOCLOSEPROCESS;
+    sei.lpVerb = L"open";
+    sei.lpFile = L"powershell.exe";
+    sei.lpParameters = cmd.c_str();
+    sei.nShow = SW_HIDE;
+    if (!::ShellExecuteExW(&sei) || !sei.hProcess) return false;
+    ::WaitForSingleObject(sei.hProcess, 120000);
+    DWORD code = 1;
+    ::GetExitCodeProcess(sei.hProcess, &code);
+    ::CloseHandle(sei.hProcess);
+    if (code != 0) return false;
+    return ShellOpen(dest);
+  }
+  return ShellOpen(path);
+}
+
+bool RegisterProtocol() {
+  wchar_t exe[MAX_PATH] = {};
+  if (::GetModuleFileNameW(nullptr, exe, MAX_PATH) == 0) return false;
+  HKEY key = nullptr;
+  if (::RegCreateKeyExW(HKEY_CURRENT_USER, L"Software\\Classes\\gitapps", 0,
+                        nullptr, 0, KEY_WRITE, nullptr, &key,
+                        nullptr) != ERROR_SUCCESS) {
+    return false;
+  }
+  const wchar_t* desc = L"URL:GitApps Protocol";
+  ::RegSetValueExW(key, nullptr, 0, REG_SZ,
+                   reinterpret_cast<const BYTE*>(desc),
+                   static_cast<DWORD>((wcslen(desc) + 1) * sizeof(wchar_t)));
+  const wchar_t* empty = L"";
+  ::RegSetValueExW(key, L"URL Protocol", 0, REG_SZ,
+                   reinterpret_cast<const BYTE*>(empty), sizeof(wchar_t));
+  HKEY cmd_key = nullptr;
+  bool ok = false;
+  if (::RegCreateKeyExW(key, L"shell\\open\\command", 0, nullptr, 0,
+                        KEY_WRITE, nullptr, &cmd_key, nullptr) ==
+      ERROR_SUCCESS) {
+    std::wstring cmd = QuoteArg(exe) + L" " + QuoteArg(L"%1");
+    ok = ::RegSetValueExW(
+             cmd_key, nullptr, 0, REG_SZ,
+             reinterpret_cast<const BYTE*>(cmd.c_str()),
+             static_cast<DWORD>((cmd.size() + 1) * sizeof(wchar_t))) ==
+         ERROR_SUCCESS;
+    ::RegCloseKey(cmd_key);
+  }
+  ::RegCloseKey(key);
+  return ok;
+}
+
+
 }  // namespace
 
-PlatformBridge::PlatformBridge(flutter::BinaryMessenger* messenger) {
+PlatformBridge::PlatformBridge(flutter::BinaryMessenger* messenger, HWND window)
+    : window_(window) {
   channel_ = std::make_unique<flutter::MethodChannel<EncodableValue>>(
       messenger, "com.lhjyxy99.gitapps/platform",
       &flutter::StandardMethodCodec::GetInstance());
   channel_->SetMethodCallHandler(
-      [](const flutter::MethodCall<EncodableValue>& call,
+      [this](const flutter::MethodCall<EncodableValue>& call,
          std::unique_ptr<flutter::MethodResult<EncodableValue>> result) {
         const std::string& m = call.method_name();
         const EncodableValue* args = call.arguments();
@@ -292,6 +577,80 @@ PlatformBridge::PlatformBridge(flutter::BinaryMessenger* messenger) {
           std::string content((std::istreambuf_iterator<char>(f)),
                               std::istreambuf_iterator<char>());
           result->Success(EncodableValue(content));
+        } else if (m == "authenticodeInfo") {
+          result->Success(EncodableValue(
+              AuthenticodeInfo(Utf8ToWide(ArgString(args, "path")))));
+        } else if (m == "installWindowsPackage") {
+          std::wstring path = Utf8ToWide(ArgString(args, "path"));
+          std::string action = ArgString(args, "action");
+          std::wstring silent = Utf8ToWide(ArgString(args, "silentArgs"));
+          bool ok = false;
+          std::string error;
+          if (action == "runInstallerElevated") {
+            std::wstring lower = path;
+            std::transform(lower.begin(), lower.end(), lower.begin(),
+                           ::towlower);
+            if (lower.size() >= 4 &&
+                lower.compare(lower.size() - 4, 4, L".msi") == 0) {
+              std::wstring params = L"/i " + QuoteArg(path);
+              if (!silent.empty()) params += L" " + silent;
+              ok = LaunchElevated(L"msiexec.exe", params);
+            } else {
+              ok = LaunchElevated(path, silent);
+            }
+          } else if (action == "extractArchive") {
+            std::wstring out_dir;
+            ok = ExtractArchive(path, &out_dir);
+            if (!ok) error = "extract_failed";
+          } else {
+            ok = ShellOpen(path);
+          }
+          if (!ok && error.empty()) error = "launch_failed";
+          result->Success(EncodableValue(InstallResult(ok, error)));
+        } else if (m == "uninstallWindowsApp") {
+          std::wstring cmd = Utf8ToWide(ArgString(args, "uninstallString"));
+          bool ok = false;
+          if (!cmd.empty()) {
+            // Uninstall strings are full command lines; run via cmd
+            // elevated so quoted paths and arguments survive intact.
+            ok = LaunchElevated(L"cmd.exe", L"/c " + cmd);
+          }
+          result->Success(EncodableValue(InstallResult(
+              ok, ok ? "" : "uninstall_launch_failed")));
+        } else if (m == "registerProtocol") {
+          result->Success(EncodableValue(RegisterProtocol()));
+        } else if (m == "taskbarProgress") {
+          // ITaskbarList3 progress on the main window; value<0 clears.
+          double value = -1;
+          if (args) {
+            const auto* map = std::get_if<EncodableMap>(args);
+            if (map) {
+              auto it = map->find(EncodableValue(std::string("value")));
+              if (it != map->end()) {
+                if (const auto* d = std::get_if<double>(&it->second)) {
+                  value = *d;
+                }
+              }
+            }
+          }
+          bool ok = false;
+          ITaskbarList3* taskbar = nullptr;
+          if (window_ &&
+              SUCCEEDED(::CoCreateInstance(CLSID_TaskbarList, nullptr,
+                                           CLSCTX_INPROC_SERVER,
+                                           IID_PPV_ARGS(&taskbar))) &&
+              taskbar) {
+            if (SUCCEEDED(taskbar->HrInit())) {
+              if (value < 0) {
+                ok = SUCCEEDED(taskbar->SetProgressState(window_, TBPF_NOPROGRESS));
+              } else {
+                ULONGLONG done = static_cast<ULONGLONG>(value * 1000);
+                ok = SUCCEEDED(taskbar->SetProgressValue(window_, done, 1000));
+              }
+            }
+            taskbar->Release();
+          }
+          result->Success(EncodableValue(ok));
         } else if (m == "vibratorInfo") {
           result->Success(EncodableValue(EncodableMap{
               {EncodableValue("hasVibrator"), EncodableValue(false)},
@@ -304,11 +663,10 @@ PlatformBridge::PlatformBridge(flutter::BinaryMessenger* messenger) {
           result->Success(EncodableValue(EncodableMap{
               {EncodableValue("packageName"), EncodableValue(std::string())},
               {EncodableValue("versionName"), EncodableValue(std::string())}}));
-        } else if (m == "installedApps" || m == "installerApps" ||
+        } else if (m == "installedApps") {
+          result->Success(EncodableValue(InstalledApps()));
+        } else if (m == "installerApps" ||
                    m == "installedSigningFingerprints") {
-          // Registry-based installed-app enumeration is the next batch;
-          // empty list is truthful for the probe (library shows empty,
-          // discovery/search/download do not depend on it).
           result->Success(EncodableValue(EncodableList{}));
         } else if (m == "installMethodStatus") {
           EncodableMap map;

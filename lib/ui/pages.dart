@@ -713,7 +713,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
     final settings = widget.state.settings;
     return [
       PopupMenuItem(
-        label: tr('仅显示有安卓安装包', 'Android APK only'),
+        label: tr('仅显示有安装包', 'Has installer only'),
         checked: settings.onlyAndroidApk,
         keepsOpen: true,
         onPressed: () => widget.state.updateSettings(
@@ -1499,15 +1499,15 @@ class _SearchPageState extends State<SearchPage> {
                       ValueListenableBuilder<bool>(
                         valueListenable: _verifyingInstaller,
                         builder: (_, verifying, _) => switchRow(
-                          tr('有安卓安装包', 'There is an Android APK package'),
+                          tr('有安装包', 'Has an installer package'),
                           verifying
                               ? tr(
                                   '正在逐个核实发布版…',
                                   'Verifying Release one by one...',
                                 )
                               : tr(
-                                  '只显示已确认带 APK 的仓库',
-                                  'Only show repositories with confirmed APKs',
+                                  '只显示已确认带安装包的仓库',
+                                  'Only show repositories with a confirmed installer',
                                 ),
                           _onlyInstaller,
                           (v) {

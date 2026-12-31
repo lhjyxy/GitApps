@@ -311,6 +311,71 @@ class PlatformBridge {
   Future<bool> installApk(String path) =>
       _invokeBool('installApk', {'path': path});
 
+  // ---- Windows 安装链（原生 platform_bridge.cpp）----
+
+  /// Authenticode 状态：(status, signer)，status 为
+  /// signed/unsigned/invalid/unknown，明示不冒充。
+  Future<(String, String)> authenticodeInfo(String path) async {
+    try {
+      final raw = await _channel.invokeMapMethod<dynamic, dynamic>(
+        'authenticodeInfo',
+        {'path': path},
+      );
+      if (raw == null) return ('unknown', '');
+      return (
+        _s(raw['status']).isEmpty ? 'unknown' : _s(raw['status']),
+        _s(raw['signer']),
+      );
+    } on PlatformException {
+      return ('unknown', '');
+    } on MissingPluginException {
+      return ('unknown', '');
+    }
+  }
+
+  /// 按 WindowsInstallPlan 分流执行：action/silentArgs 由
+  /// windows_install.dart 纯逻辑决定，原生只执行。
+  Future<(bool, String)> installWindowsPackage(
+    String path, {
+    required String action,
+    String? silentArgs,
+  }) async {
+    try {
+      final raw = await _channel.invokeMapMethod<dynamic, dynamic>(
+        'installWindowsPackage',
+        {'path': path, 'action': action, 'silentArgs': silentArgs ?? ''},
+      );
+      if (raw == null) return (false, 'launch_failed');
+      return (raw['ok'] == true, _s(raw['error']));
+    } on PlatformException catch (e) {
+      return (false, e.code);
+    } on MissingPluginException {
+      return (false, 'not_supported');
+    }
+  }
+
+  /// 卸载入口：注册表 UninstallString 提权拉起系统卸载向导。
+  Future<(bool, String)> uninstallWindowsApp(String uninstallString) async {
+    try {
+      final raw = await _channel.invokeMapMethod<dynamic, dynamic>(
+        'uninstallWindowsApp',
+        {'uninstallString': uninstallString},
+      );
+      if (raw == null) return (false, 'uninstall_launch_failed');
+      return (raw['ok'] == true, _s(raw['error']));
+    } on PlatformException catch (e) {
+      return (false, e.code);
+    } on MissingPluginException {
+      return (false, 'not_supported');
+    }
+  }
+
+  Future<bool> registerProtocol() => _invokeBool('registerProtocol', const {});
+
+  /// 任务栏下载进度：value 0..1，负数清除。
+  Future<bool> taskbarProgress(double value) =>
+      _invokeBool('taskbarProgress', {'value': value});
+
   /// 用其他应用打开 APK（系统选择器），自定义安装方式之一。
   Future<bool> openApkWith(String path) =>
       _invokeBool('openApkWith', {'path': path});
