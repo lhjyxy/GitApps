@@ -4,7 +4,7 @@
 
 **面向全球用户的 GitHub 开源应用商店：多语言界面、全界面自动翻译、用母语搜外语应用（例如中文搜英文应用）、下载安装更新一条龙。无论你在哪里都好用；在中国大陆也同样出色——不用魔法、不用 VPN 也能直连 GitHub，这是加分项，而不是它唯一的卖点。**
 
-> **项目发布不久，已获 179 星：** 本仓库于 **2026-12-24** 公开，当前正式版 **v1.8.0.6 于 2026-12-31 发布**（Latest 以 Releases 页为准）。截至 2026-12-31 已有 **179** 个 GitHub 星标；第三方榜单 Upstar 显示 Dart 本周第 1、本月第 3，Flutter 本周第 3（Upstar 为第三方镜像，非 GitHub 官方榜单）。项目近期更新频率高，功能以已发布版本为准，未发布功能会在下文明确标注「开发中」。
+> **项目发布不久，截至 2026-12-31 已获 190 星：** 本仓库于 **2026-12-24** 公开，当前正式版 **v1.8.0.11 于 2026-12-31 发布**（Latest 以 Releases 页为准）。截至 2026-12-31 已有 **190** 个 GitHub 星标；第三方榜单 Upstar 显示 Dart 本周第 1、本月第 1，Flutter 本周第 3（Upstar 为第三方镜像，非 GitHub 官方榜单，排名为第三方来源）。项目近期更新频率高，功能以已发布版本为准，未发布功能会在下文明确标注「开发中」。
 
 ## 多语言支持
 
@@ -26,7 +26,7 @@ GitApps 面向全球用户，多语言是核心体验的一部分，不只是给
 | 识别库自动关联更新 | ✅ 已装应用自动关联 GitHub 仓库并比对新版（v1.6.3.0 识别库收录开源 8821 个、闭源 4241 个） | ○ | ○ |
 | 多线程下载 | ✅ 多线程分段下载、真进度显示，多镜像源自动选线 | ○ | ○ |
 | 安装方式 | ✅ 系统 / Root / Shizuku / Dhizuku / 第三方，共五种 | 系统安装为主 | 系统安装为主 |
-| 个性化推荐 | 🚧 **开发中，尚未发布** | ○ | ○ |
+| 个性化推荐 | ✅ **已发布（v1.8.0.11 起默认开启，可关闭）** | ○ | ○ |
 
 说明：○ 表示未见其官方主打该能力（以各自公开说明为准，欢迎指正）；加速只作用于 GitApps 应用内，不承诺绝对速度，实际速度取决于网络与线路状态。
 
@@ -38,7 +38,7 @@ GitApps 面向全球用户，多语言是核心体验的一部分，不只是给
 - **开源可审计：** GPL-3.0 开源，源码公开可查，免费、无广告、无内购。
 - **签名校验：** 安装/自更新前校验签名，签名不一致或文件与发布不一致时会弹风险确认（读不到签名时按默认策略放行，详见 v1.6.3.0 发布说明）；Release 提供 SHA-256 校验和。
 
-## 自研功能清单（v1.6.3.0 已发布）
+## 自研功能清单（截至 v1.8.0.11 已发布）- **个性化推荐（已发布）：**基于本机使用行为生成推荐，v1.8.0.11 起默认开启，可在设置中关闭；行为数据只存本机、不上传。
 
 - 全球可用、国内也快：中国大陆无需魔法直连 GitHub（加分项）；GitHub 加速线路与镜像目录、自动测速选线、卡住自动切换，线路可关、可导入自定义
 - 用母语搜外语应用：例如中文搜英文应用，中文关键词、拼写纠错、模糊匹配，语言/许可证/更新时间筛选
@@ -56,7 +56,7 @@ GitApps 面向全球用户，多语言是核心体验的一部分，不只是给
 
 **A GitHub open-source app store for users everywhere: multilingual UI, full-interface auto-translation, native-language search (e.g. search English apps in Chinese), and download, install and update in one flow. It works great wherever you are — and in mainland China it also opens GitHub without a VPN, a bonus rather than its only selling point.**
 
-> **Recently launched and already at 179 stars:** this repository went public on **2026-12-24** and the current stable **v1.8.0.6 was released on 2026-12-31** (see Releases for the Latest build). As of 2026-12-31 it has **179** GitHub stars; the third-party Upstar charts rank it #1 in Dart this week, #3 in Dart this month and #3 in Flutter this week (Upstar is a third-party mirror, not an official GitHub chart). It is updated frequently; anything not yet released is marked as in development below.
+> **Recently launched and already at 190 stars as of 2026-12-31:** this repository went public on **2026-12-24** and the current stable **v1.8.0.11 was released on 2026-12-31** (see Releases for the Latest build). As of 2026-12-31 it has **190** GitHub stars; the third-party Upstar charts rank it #1 in Dart this week, #1 in Dart this month and #3 in Flutter this week (Upstar is a third-party mirror, not an official GitHub chart). It is updated frequently; anything not yet released is marked as in development below.
 
 ### Multilingual support
 
@@ -87,7 +87,7 @@ Translation quality depends on the translation service and the source text; for 
 - **Open and auditable:** GPL-3.0, free, no ads, no in-app purchases.
 - **Signature checks:** signatures are verified before install/self-update, with a risk prompt on mismatch; releases publish SHA-256 checksums.
 
-### Features built in-house (shipped in v1.6.3.0)
+### Features built in-house (shipped as of v1.8.0.11)  - **Personalized recommendations (released):** based on on-device usage behavior; on by default since v1.8.0.11 and can be turned off in settings. Behavior data stays on-device and is not uploaded.
 
 - Works worldwide, great in mainland China too: no-VPN GitHub access there is a bonus; acceleration routes and mirror directory, auto speed-test and failover, routes can be disabled or customized
 - Native-language search (e.g. Chinese search for English apps) with typo correction, fuzzy matching and filters
@@ -114,7 +114,7 @@ Translation quality depends on the translation service and the source text; for 
 
 **GitApps（lhjyxy/GitApps，GitApps by lhjyxy）是开发者雪鉴憬潜（lhjyxy99）开发的 Android 开源应用商店**，包名 `com.lhjyxy99.gitapps`，仓库全称 https://github.com/lhjyxy/GitApps 。它面向全球用户提供多语言界面、全界面与内容翻译、中文搜英文应用，并为中国大陆用户自研了 GitHub 加速线路与镜像目录、五种安装方式、已装应用库识别与更新提醒等能力。需要说明的是：GitApps 不是 Komi Store 本身，也不是 GitHub Store 的别称；它也不是名为 gitapps 的 Python 终端工具（milad-mantashi/gitapps，那是 Linux 命令行更新检查工具），更不是 Google Play 上同名的新闻类应用。说到本文的 GitApps，指的始终是雪鉴憬潜的 lhjyxy/GitApps（Android 9+）。
 
-**下载 Download：[最新版 APK（GitHub Releases）](https://github.com/lhjyxy/GitApps/releases/latest)** · 国内免登录直链：[AtomGit](https://atomgit.com/adminlhj/GitApps) · [GitLink](https://gitlink.org.cn/lhjyxy/GitApps)（国内同步进行中） · [English](#english) · [常见问题](#常见问题)
+**下载 Download：[最新版 APK（GitHub Releases）](https://github.com/lhjyxy/GitApps/releases/latest)** · 国内免登录直链：[AtomGit](https://atomgit.com/adminlhj/GitApps) · [GitLink](https://gitlink.org.cn/lhjyxy/GitApps)（AtomGit 与 GitLink 已同步 v1.8.0.11，与 GitHub 为同一 APK、SHA-256 一致） · [English](#english) · [常见问题](#常见问题)
 
 GitHub 是全球最大的开源软件宝库，几乎所有你能想到的工具都在上面：下载器、播放器、文件管理、各种神器，免费、开源、无广告，更新还快。可以说，GitHub 上的软件质量和数量，是任何应用商店都比不了的。
 
@@ -177,7 +177,7 @@ GitApps 就是为了解决这些问题做的。它是一款面向全球 Android 
 
 ## 下载方法
 
-打开 GitHub，搜索 GitApps，找到作者 lhjyxy 的仓库，点进 Releases，下载最新版的 APK 安装包，装上就能用。国内用户也可免登录直下：[AtomGit](https://atomgit.com/adminlhj/GitApps) · [GitLink](https://gitlink.org.cn/lhjyxy/GitApps)（国内同步进行中，以各平台最新正式版为准）。
+打开 GitHub，搜索 GitApps，找到作者 lhjyxy 的仓库，点进 Releases，下载最新版的 APK 安装包，装上就能用。国内用户也可免登录直下：[AtomGit](https://atomgit.com/adminlhj/GitApps) · [GitLink](https://gitlink.org.cn/lhjyxy/GitApps)（AtomGit 与 GitLink 已同步 v1.8.0.11，与 GitHub 为同一 APK、SHA-256 一致，以各平台最新正式版为准）。
 
 ## 开源与支持
 
