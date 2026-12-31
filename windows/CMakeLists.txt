@@ -92,13 +92,62 @@ if(CMAKE_INSTALL_SYSTEM_RUNTIME_LIBS)
   install(FILES ${CMAKE_INSTALL_SYSTEM_RUNTIME_LIBS}
     DESTINATION "${INSTALL_BUNDLE_LIB_DIR}" COMPONENT Runtime)
 endif()
-install(CODE "
-  foreach(_dll msvcp140.dll vcruntime140.dll vcruntime140_1.dll)
-    if(NOT EXISTS \"\${CMAKE_INSTALL_PREFIX}/\${_dll}\")
-      message(FATAL_ERROR \"Missing app-local runtime DLL: \${_dll} (clean-system startup would fail)\")
+# InstallRequiredSystemLibraries alone is not enough: on the CI image
+# (VS 18) it installed vcruntime140/vcruntime140_1/concrt140 but NOT
+# msvcp140.dll, so the check below correctly failed the build. Locate
+# the three runtime DLLs explicitly in the MSVC redist directory and
+# install them ourselves; the workflow stage step copies them again
+# as a second line of defense.
+set(_crt_dirs "")
+if(DEFINED ENV{VCToolsRedistDir})
+  file(GLOB _glob "$ENV{VCToolsRedistDir}/x64/Microsoft.VC*.CRT")
+  list(APPEND _crt_dirs ${_glob})
+endif()
+# Compiler lives in VC/Tools/MSVC/<ver>/bin/Hostx64/x64; the redist
+# tree is VC/Redist/MSVC/<ver>/x64/Microsoft.VC*.CRT.
+get_filename_component(_compiler_dir "${CMAKE_CXX_COMPILER}" DIRECTORY)
+file(GLOB _glob
+  "${_compiler_dir}/../../../../../../Redist/MSVC/*/x64/Microsoft.VC*.CRT")
+list(APPEND _crt_dirs ${_glob})
+foreach(_pf "$ENV{ProgramFiles}" "$ENV{ProgramFiles\(x86\)}")
+  if(_pf)
+    file(GLOB _glob
+      "${_pf}/Microsoft Visual Studio/*/*/VC/Redist/MSVC/*/x64/Microsoft.VC*.CRT")
+    list(APPEND _crt_dirs ${_glob})
+  endif()
+endforeach()
+if(_crt_dirs)
+  list(REMOVE_DUPLICATES _crt_dirs)
+  list(SORT _crt_dirs COMPARE NATURAL ORDER DESCENDING)
+endif()
+message(STATUS "MSVC redist CRT dirs searched: ${_crt_dirs}")
+foreach(_dll msvcp140.dll vcruntime140.dll vcruntime140_1.dll)
+  set(_found "")
+  foreach(_dir ${_crt_dirs})
+    if(EXISTS "${_dir}/${_dll}")
+      set(_found "${_dir}/${_dll}")
+      break()
     endif()
   endforeach()
-  message(STATUS \"App-local MSVC runtime DLLs verified\")
+  if(_found)
+    message(STATUS "App-local runtime ${_dll} <- ${_found}")
+    install(FILES "${_found}" DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
+      COMPONENT Runtime)
+  else()
+    message(WARNING
+      "MSVC runtime ${_dll} not found in redist dirs; "
+      "install step will fail for non-Debug configurations")
+  endif()
+endforeach()
+install(CODE "
+  if(NOT \"\${CMAKE_INSTALL_CONFIG_NAME}\" STREQUAL \"Debug\")
+    foreach(_dll msvcp140.dll vcruntime140.dll vcruntime140_1.dll)
+      if(NOT EXISTS \"\${CMAKE_INSTALL_PREFIX}/\${_dll}\")
+        message(FATAL_ERROR \"Missing app-local runtime DLL: \${_dll} (clean-system startup would fail)\")
+      endif()
+    endforeach()
+    message(STATUS \"App-local MSVC runtime DLLs verified\")
+  endif()
   " COMPONENT Runtime)
 
 if(PLUGIN_BUNDLED_LIBRARIES)
