@@ -75,7 +75,7 @@ Translation quality depends on the translation service and the source text; for 
 | Installed-app recognition and update linking | ✅ Auto-links installed apps to GitHub repos (8,821 open-source and 4,241 closed-source entries in v1.6.3.0) | ○ | ○ |
 | Multi-thread downloads | ✅ Segmented downloads with real progress and multiple mirrors | ○ | ○ |
 | Install methods | ✅ System / Root / Shizuku / Dhizuku / third-party installer | Mainly system installer | Mainly system installer |
-| Personalized recommendations | 🚧 **In development, not released** | ○ | ○ |
+| Personalized recommendations | ✅ **Released (on by default since v1.8.0.11, can be turned off)** | ○ | ○ |
 
 ○ means not an officially highlighted capability of that project (per its public docs; corrections welcome). Acceleration works inside GitApps only and does not guarantee speed.
 
