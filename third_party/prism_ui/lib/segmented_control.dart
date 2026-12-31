@@ -569,8 +569,8 @@ class _SegmentState extends State<_Segment>
                 Opacity(opacity: _opacity.value.clamp(0.0, 1.0), child: child),
             child: Text(
               widget.label,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
+              maxLines: 3,
+              softWrap: true,
               style: widget.style,
             ),
           ),

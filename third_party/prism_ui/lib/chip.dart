@@ -4,6 +4,7 @@ import 'package:prism_ui/button.dart';
 import 'package:prism_ui/card.dart';
 import 'package:prism_ui/context.dart';
 import 'package:prism_ui/icons/icons.dart';
+import 'package:prism_ui/liquid_glass.dart';
 import 'package:prism_ui/measure.dart';
 import 'package:prism_ui/press_surface.dart';
 import 'package:prism_ui/shape.dart';
@@ -37,8 +38,8 @@ class Chip extends StatelessWidget {
         Flexible(
           child: Text(
             label,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
+            maxLines: 3,
+            softWrap: true,
             style: AppTextStyle.subheadline
                 .of(context, emphasized: true)
                 .copyWith(
@@ -99,16 +100,20 @@ class TonalChip extends StatelessWidget {
       padding: _padding,
       child: _CapCentered(
         fontSize: style.fontSize!,
-        child: Text(
-          label,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: style,
-        ),
+        child: Text(label, maxLines: 3, softWrap: true, style: style),
       ),
     );
     final onPressed = this.onPressed;
     if (onPressed == null) {
+      if (GlobalLiquidGlassScope.of(context)) {
+        return LiquidGlass(
+          style: color.a < 0.5
+              ? LiquidGlassStyle.regular(context.colorScheme)
+              : LiquidGlassStyle.tinted(context.colorScheme, color),
+          borderRadius: AppRadius.sm,
+          child: content,
+        );
+      }
       return DecoratedBox(
         decoration: ShapeDecoration(color: color, shape: AppShape.sm),
         child: content,

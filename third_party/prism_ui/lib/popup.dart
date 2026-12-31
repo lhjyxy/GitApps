@@ -53,13 +53,14 @@ const _itemIconSize = 20.0;
 const _detailGap = 8.0;
 const _submenuArrowSize = 16.0;
 
-const _itemPadding = EdgeInsets.symmetric(horizontal: 12, vertical: 12);
+// Moderate density: wider side padding, slightly tighter rows.
+const _itemPadding = EdgeInsets.symmetric(horizontal: 12, vertical: 10);
 
 const _itemArrowPadding = EdgeInsets.only(
-  left: 12,
-  top: 12,
-  bottom: 12,
-  right: 8,
+  left: 14,
+  top: 11,
+  bottom: 11,
+  right: 10,
 );
 
 const _dividerHeight = _cardInset * 2 + 1;
@@ -1681,12 +1682,7 @@ class PopupValueText extends StatelessWidget {
             ?current,
           ],
         ),
-        child: Text(
-          text,
-          key: ValueKey(text),
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-        ),
+        child: Text(text, key: ValueKey(text), maxLines: 3, softWrap: true),
       ),
     );
   }
@@ -1839,9 +1835,10 @@ class PopupMenuSection {
   final String? title;
 }
 
-const _menuMinWidth = 160.0;
-const _menuMaxWidth = 280.0;
-const _defaultMaxVisibleItems = 7;
+// Use more of the phone width so labels are not cramped/ellipsised;
+// placement still clamps to screen margins on narrow screens.
+const _menuMinWidth = 200.0;
+const _menuMaxWidth = 340.0;
 
 class PopupMenu extends StatefulWidget {
   const PopupMenu({super.key, required this.items, this.maxVisibleItems});
@@ -1909,7 +1906,7 @@ class _Span extends Animatable<double> {
 class _PopupMenuState extends State<PopupMenu>
     with SingleTickerProviderStateMixin {
   static const _headerIndex = -1;
-  static const _levelWidthScale = 1.12;
+  static const _levelWidthScale = 1.05;
   static const _levelScaleStep = 0.05;
   static const _levelFadeStep = 0.2;
   static const _levelShadowStep = 1 / 3;
@@ -2007,7 +2004,7 @@ class _PopupMenuState extends State<PopupMenu>
       return;
     }
     // Whole rows above, not centring, keep the half row a label cut at the foot.
-    final visible = _maxVisibleItems;
+    final visible = _visibleItems(context);
     final alignment = (visible ~/ 2) / (visible - 0.5);
     Scrollable.maybeOf(
       row,
@@ -2018,13 +2015,20 @@ class _PopupMenuState extends State<PopupMenu>
       _itemPadding.vertical +
       MediaQuery.textScalerOf(context).scale(AppTextStyle.subheadline.leading);
 
-  int get _maxVisibleItems => widget.maxVisibleItems ?? _defaultMaxVisibleItems;
+  /// Visible rows adapt to screen height: tall portrait shows
+  /// more (less scrolling), short landscape fewer (not crowded).
+  int _visibleItems(BuildContext context) {
+    if (widget.maxVisibleItems != null) return widget.maxVisibleItems!;
+    final h = MediaQuery.sizeOf(context).height;
+    return h < 540 ? 5 : (h > 800 ? 9 : 8);
+  }
 
   double _maxHeightOf(BuildContext context, _MenuLevel level) {
     if (level.owner != null) {
       return double.infinity;
     }
-    return 2 * _cardInset + (_maxVisibleItems + 0.5) * _rowExtentOf(context);
+    return 2 * _cardInset +
+        (_visibleItems(context) + 0.5) * _rowExtentOf(context);
   }
 
   static final _labelWidths = <(String, TextStyle, TextScaler, bool), double>{};
@@ -2071,7 +2075,7 @@ class _PopupMenuState extends State<PopupMenu>
   Widget _buildLazyContent(BuildContext context, _MenuLevel level) {
     final items = level.items;
     final extent = _rowExtentOf(context);
-    final visible = _maxVisibleItems;
+    final visible = _visibleItems(context);
     final height = math.min(items.length, visible + 0.5) * extent;
     final controller = _lazyController ??= () {
       final checked = items.indexWhere((item) => item.checked == true);
@@ -2424,7 +2428,7 @@ class _PopupMenuState extends State<PopupMenu>
                       EmojiText(
                         subtitle,
                         maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
+                        softWrap: true,
                         style: AppTextStyle.footnote
                             .of(context)
                             .copyWith(
@@ -2470,8 +2474,8 @@ class _PopupMenuState extends State<PopupMenu>
     final style = AppTextStyle.subheadline.of(context);
     final label = EmojiText(
       item.label,
-      maxLines: 1,
-      overflow: TextOverflow.ellipsis,
+      maxLines: 3,
+      softWrap: true,
       style: style.copyWith(color: color),
     );
     final detail = item.detail;
@@ -2483,12 +2487,15 @@ class _PopupMenuState extends State<PopupMenu>
       spacing: _detailGap,
       children: [
         Flexible(child: label),
-        EmojiText(
-          detail,
-          maxLines: 1,
-          style: _detailStyleOf(
-            style,
-          ).copyWith(color: enabled ? secondary : secondary.opacity30),
+        Flexible(
+          child: EmojiText(
+            detail,
+            maxLines: 3,
+            softWrap: true,
+            style: _detailStyleOf(
+              style,
+            ).copyWith(color: enabled ? secondary : secondary.opacity30),
+          ),
         ),
       ],
     );
@@ -2533,8 +2540,8 @@ class _PopupMenuState extends State<PopupMenu>
         header: true,
         child: EmojiText(
           title,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
+          maxLines: 3,
+          softWrap: true,
           style: AppTextStyle.footnote
               .of(context)
               .copyWith(color: context.colorScheme.onSurfaceVariant),

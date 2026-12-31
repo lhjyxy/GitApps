@@ -26,12 +26,18 @@ extension BuildContextExtension on BuildContext {
       FloatingBarScope.of(this) ??
       (isInCompactSheet
           ? sheetAppBarHeight
-          : MediaQuery.paddingOf(this).top + pageToolbarHeight);
+          : MediaQuery.paddingOf(this).top +
+                pageToolbarHeightFor(MediaQuery.sizeOf(this).height));
 
   /// A compact sheet's header already trails its own gap.
   double get contentTopPadding =>
       TopInsetScope.of(this) ??
-      (isInCompactSheet ? sheetAppBarHeight : appBarInset + appBarContentGap);
+      (isInCompactSheet
+          ? sheetAppBarHeight
+          : appBarInset +
+                (MediaQuery.sizeOf(this).height < 480
+                    ? 4.0
+                    : appBarContentGap));
 
   /// What the end of a body scrolls clear of: the system bar the body runs
   /// under and what floats over its foot. A docked search only counts below

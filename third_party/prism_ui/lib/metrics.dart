@@ -40,9 +40,9 @@ const footnoteGlyphSize = 14.0;
 class ListInsets {
   const ListInsets._({required this.margin, required this.leading});
 
-  static const compact = ListInsets._(margin: 16, leading: 16);
-  static const regular = ListInsets._(margin: 20, leading: 16);
-  static const wide = ListInsets._(margin: 20, leading: 20);
+  static const compact = ListInsets._(margin: 12, leading: 12);
+  static const regular = ListInsets._(margin: 12, leading: 12);
+  static const wide = ListInsets._(margin: 12, leading: 12);
 
   final double margin;
 
@@ -110,7 +110,12 @@ const listLeadingSlotWidth = 24.0;
 /// hangs a leading glyph this far out of its inset so its ink starts on it,
 /// and sets the title one gap past the ink's right edge.
 const listLeadingGlyphInkInset = 2.25;
-const pageToolbarHeight = 72.0;
+const pageToolbarHeight = 48.0;
+
+/// 矮屏（手机横屏高 <480）工具栏压缩：72 在 360 高
+/// 横屏占五分之一、顶部一堆空，压到 48 内容区利用高度。
+double pageToolbarHeightFor(double windowHeight) =>
+    windowHeight < 480 ? 36.0 : pageToolbarHeight;
 const sheetToolbarHeight = 48.0;
 const sheetAppBarHeight = 68.0;
 

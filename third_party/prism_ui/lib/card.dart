@@ -81,8 +81,8 @@ class InfoHeader extends StatelessWidget {
                   child: TooltipText(
                     text: Text(
                       info.label,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
+                      maxLines: 3,
+                      softWrap: true,
                       style: context.cardHeaderStyle,
                     ),
                   ),

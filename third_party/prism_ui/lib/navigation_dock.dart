@@ -24,6 +24,13 @@ import 'package:flutter/widgets.dart';
 import 'liquid_glass.dart';
 
 const double _barHeight = 62;
+// Icon-only rests shorter: no label row under the glyph, so the bar
+// itself contracts instead of leaving an empty strip.
+const double _iconOnlyBarHeight = 50;
+// A destination with its label fully away wants only its glyph's room;
+// the selected one in selected-only mode wants a wide pill.
+const double _iconCell = 46;
+const double _selectedCell = 78;
 const double _barPadding = 4;
 const double _edgeMargin = 21;
 const double _shadowRoom = 8;
@@ -83,10 +90,10 @@ final _followSpring = SpringDescription.withDampingRatio(
   ratio: 0.9,
 );
 final _liftSpring = SpringDescription.withDurationAndBounce(
-  duration: const Duration(milliseconds: 250),
+  duration: const Duration(milliseconds: 180),
 );
 final _travelSpring = SpringDescription.withDurationAndBounce(
-  duration: const Duration(milliseconds: 400),
+  duration: const Duration(milliseconds: 180),
   bounce: 0.15,
 );
 final _jellySpring = SpringDescription.withDampingRatio(
@@ -95,7 +102,7 @@ final _jellySpring = SpringDescription.withDampingRatio(
   ratio: 0.4,
 );
 final _settleSpring = SpringDescription.withDurationAndBounce(
-  duration: const Duration(milliseconds: 500),
+  duration: const Duration(milliseconds: 320),
   bounce: 0.32,
 );
 final _hoverSpring = SpringDescription.withDurationAndBounce(
@@ -319,9 +326,17 @@ _Spread _fourSpread({required bool shortTitles}) => (
 /// the span in proportion to those, with their lenses overlapping by
 /// [_crowdedOverlap]; past it, the lenses rest evenly, as wide as the widest
 /// title needs, unless that would overlap them too far.
-_DockLayout _dockLayout(double span, List<double> titles) {
+_DockLayout _dockLayout(
+  double span,
+  List<double> titles, {
+  List<double>? roomsOverride,
+  bool titledOnly = false,
+}) {
   final count = titles.length;
-  if (count <= 3) {
+  if (count == 0) {
+    return _DockLayout.even(span, 0, 0);
+  }
+  if (count <= 3 && !titledOnly) {
     return _DockLayout.even(
       span,
       count,
@@ -329,9 +344,15 @@ _DockLayout _dockLayout(double span, List<double> titles) {
     );
   }
   final widest = titles.reduce(math.max);
-  final rooms = [
-    for (final title in titles) math.max(_minCell, title + _titleRoom),
-  ];
+  final rooms =
+      roomsOverride ??
+      [for (final title in titles) math.max(_minCell, title + _titleRoom)];
+  if (titledOnly) {
+    // Label modes set out by room alone: a contracted destination
+    // really gives its span to the expanded one instead of the even
+    // spread handing it back.
+    return _DockLayout.titled(span, rooms, _crowdedOverlap);
+  }
   final shortTitles = widest + _titleRoom <= _minCell;
   final spread = count == 4
       ? _fourSpread(shortTitles: shortTitles)
@@ -507,11 +528,75 @@ class _DockSurface extends StatelessWidget {
   return size;
 }
 
+/// How destination labels rest on the dock. The label itself is always
+/// the real name; the mode only drives presence, cell room and bar
+/// size, animated on the dock's own springs.
+enum NavigationDockLabelMode {
+  /// Every destination shows its label (the resting dock).
+  all,
+
+  /// The selected destination shows its label in a wide pill and its
+  /// immediate neighbours keep theirs, so the tabs beside the current
+  /// one stay readable; the rest contract to glyph room, icons
+  /// centered. Switching springs the wide cell, the label fades and
+  /// the lens together.
+  selectedOnly,
+
+  /// No labels: the bar contracts in width and height and every
+  /// glyph centers in its cell.
+  iconOnly,
+}
+
 class NavigationDockDestination {
-  const NavigationDockDestination({required this.glyph, required this.label});
+  const NavigationDockDestination({
+    required this.glyph,
+    required this.label,
+    this.semanticLabel,
+    this.badgeCount = 0,
+    this.showDot = false,
+  });
 
   final Glyph glyph;
   final String label;
+
+  /// Name for semantics/tooltip when [label] is hidden (icon-only or
+  /// selected-only tab bars); defaults to [label].
+  final String? semanticLabel;
+
+  /// Numeric badge on the glyph's top-trailing corner (0 hides it).
+  /// Drawn by the dock at the cell's real center, so it follows the
+  /// cell through label-mode contraction and expansion.
+  final int badgeCount;
+
+  /// Small dot on the glyph's top-trailing corner.
+  final bool showDot;
+}
+
+double _presenceOf(
+  NavigationDockLabelMode mode,
+  int index,
+  int selectedIndex,
+) => switch (mode) {
+  NavigationDockLabelMode.all => 1,
+  NavigationDockLabelMode.iconOnly => 0,
+  NavigationDockLabelMode.selectedOnly =>
+    (index - selectedIndex).abs() <= 1 ? 1 : 0,
+};
+
+/// Cell room at label [presence]: glyph room away, full label room
+/// present, and a wide pill for the selected destination.
+double _roomOf(
+  double titleWidth,
+  double presence,
+  NavigationDockLabelMode mode, {
+  bool selected = false,
+}) {
+  // Only the selected cell takes the wide pill; a labelled neighbour
+  // takes ordinary label room, so three labels fit the contracted bar.
+  final full = mode == NavigationDockLabelMode.selectedOnly && selected
+      ? math.max(_selectedCell, titleWidth + _titleRoom * 3)
+      : math.max(_minCell, titleWidth + _titleRoom);
+  return lerpDouble(_iconCell, full, presence.clamp(0.0, 1.1))!;
 }
 
 class NavigationDock extends StatelessWidget {
@@ -520,13 +605,21 @@ class NavigationDock extends StatelessWidget {
     required this.destinations,
     required this.selectedIndex,
     required this.onSelected,
+    this.labelMode = NavigationDockLabelMode.all,
   });
 
   final List<NavigationDockDestination> destinations;
   final int selectedIndex;
   final ValueChanged<int> onSelected;
+  final NavigationDockLabelMode labelMode;
 
-  static double heightOf(BuildContext context) {
+  static double heightOf(
+    BuildContext context, {
+    NavigationDockLabelMode labelMode = NavigationDockLabelMode.all,
+  }) {
+    if (labelMode == NavigationDockLabelMode.iconOnly) {
+      return _iconOnlyBarHeight;
+    }
     return _barHeight +
         MediaQuery.textScalerOf(context).scale(_labelSize) -
         _labelSize;
@@ -537,9 +630,26 @@ class NavigationDock extends StatelessWidget {
   @visibleForTesting
   static List<({double start, double width})> restingLensesOf(
     double barWidth,
-    List<double> labelWidths,
-  ) {
-    final layout = _dockLayout(barWidth - _barPadding * 2, labelWidths);
+    List<double> labelWidths, {
+    NavigationDockLabelMode labelMode = NavigationDockLabelMode.all,
+    int selectedIndex = 0,
+  }) {
+    final layout = _dockLayout(
+      barWidth - _barPadding * 2,
+      labelWidths,
+      roomsOverride: labelMode == NavigationDockLabelMode.all
+          ? null
+          : [
+              for (final (index, width) in labelWidths.indexed)
+                _roomOf(
+                  width,
+                  _presenceOf(labelMode, index, selectedIndex),
+                  labelMode,
+                  selected: index == selectedIndex,
+                ),
+            ],
+      titledOnly: labelMode != NavigationDockLabelMode.all,
+    );
     return [
       for (final (index, center) in layout.centers.indexed)
         (
@@ -553,12 +663,14 @@ class NavigationDock extends StatelessWidget {
       math.max(_edgeMargin, MediaQuery.paddingOf(context).bottom);
 
   /// The room content scrolling under the dock leaves at its foot.
-  static double insetOf(BuildContext context) =>
-      heightOf(context) + _bottomMarginOf(context);
+  static double insetOf(
+    BuildContext context, {
+    NavigationDockLabelMode labelMode = NavigationDockLabelMode.all,
+  }) => heightOf(context, labelMode: labelMode) + _bottomMarginOf(context);
 
   @override
   Widget build(BuildContext context) {
-    final height = heightOf(context);
+    final height = heightOf(context, labelMode: labelMode);
     final dock = Padding(
       padding: EdgeInsets.fromLTRB(
         _edgeMargin,
@@ -577,15 +689,31 @@ class NavigationDock extends StatelessWidget {
                 child: _HitSlop(
                   child: ConstrainedBox(
                     constraints: BoxConstraints(
-                      maxWidth: destinations.length >= _fullWidthCount
-                          ? _widestPhone - _edgeMargin * 2
-                          : destinations.length * _maxItemExtent +
-                                _barPadding * 4,
+                      maxWidth: switch (labelMode) {
+                        // Contracted modes cap the bar itself, so the
+                        // pill visibly shrinks instead of stretching
+                        // glyph cells across the full row.
+                        NavigationDockLabelMode.iconOnly =>
+                          destinations.length * 54.0 + _barPadding * 4,
+                        NavigationDockLabelMode.selectedOnly => math.min(
+                          _widestPhone - _edgeMargin * 2,
+                          math.max(0, destinations.length - 3) * 52.0 +
+                              92 +
+                              2 * 66.0 +
+                              _barPadding * 4,
+                        ),
+                        NavigationDockLabelMode.all =>
+                          destinations.length >= _fullWidthCount
+                              ? _widestPhone - _edgeMargin * 2
+                              : destinations.length * _maxItemExtent +
+                                    _barPadding * 4,
+                      },
                     ),
                     child: FloatingNavigationBar(
                       destinations: destinations,
                       selectedIndex: selectedIndex,
                       onSelected: onSelected,
+                      labelMode: labelMode,
                     ),
                   ),
                 ),
@@ -1100,11 +1228,13 @@ class FloatingNavigationBar extends StatefulWidget {
     required this.destinations,
     required this.selectedIndex,
     required this.onSelected,
+    this.labelMode = NavigationDockLabelMode.all,
   });
 
   final List<NavigationDockDestination> destinations;
   final int selectedIndex;
   final ValueChanged<int> onSelected;
+  final NavigationDockLabelMode labelMode;
 
   @override
   State<FloatingNavigationBar> createState() => _FloatingNavigationBarState();
@@ -1129,6 +1259,7 @@ class _FloatingNavigationBarState extends State<FloatingNavigationBar>
   late final Listenable _motion = Listenable.merge([_lens, _lift, _jelly]);
   late final Listenable _hoverMotion = Listenable.merge([_hover, _hoverShow]);
   final List<_Spring> _parallax = [];
+  final List<_Spring> _presence = [];
   bool _lifted = false;
   int? _pointer;
   int? _pressedIndex;
@@ -1195,6 +1326,34 @@ class _FloatingNavigationBarState extends State<FloatingNavigationBar>
     _hoverAt.addListener(_leanContent);
     PaintingBinding.instance.systemFonts.addListener(_remeasureLabels);
     _syncParallax();
+    _syncPresence(animate: false);
+  }
+
+  void _presenceMoved() {
+    if (mounted) setState(() {});
+  }
+
+  double _presenceTarget(int index) =>
+      _presenceOf(widget.labelMode, index, _selectedIndex);
+
+  void _syncPresence({required bool animate}) {
+    final count = widget.destinations.length;
+    while (_presence.length > count) {
+      _presence.removeLast().dispose();
+    }
+    while (_presence.length < count) {
+      final spring = _Spring(this, _presenceTarget(_presence.length));
+      // Cell room follows presence, so layout re-runs as it springs.
+      spring.addListener(_presenceMoved);
+      _presence.add(spring);
+    }
+    if (!animate) return;
+    for (final (index, spring) in _presence.indexed) {
+      final target = _presenceTarget(index);
+      if (spring.target != target) {
+        spring.springTo(target, _travelSpring);
+      }
+    }
   }
 
   void _remeasureLabels() => setState(() => _measuredFor = null);
@@ -1203,13 +1362,14 @@ class _FloatingNavigationBarState extends State<FloatingNavigationBar>
   void didUpdateWidget(covariant FloatingNavigationBar oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (_pressedIndex case final index?) {
-      final before = oldWidget.destinations[index];
+      final before = oldWidget.destinations.elementAtOrNull(index);
       final after = widget.destinations.elementAtOrNull(index);
-      if (before.glyph != after?.glyph || before.label != after?.label) {
+      if (before?.glyph != after?.glyph || before?.label != after?.label) {
         _endPress();
       }
     }
     _syncParallax();
+    _syncPresence(animate: true);
     _leanContent();
     final rest = _lensRest;
     if (_pressedIndex == null && _lens.target != rest) {
@@ -1221,6 +1381,9 @@ class _FloatingNavigationBarState extends State<FloatingNavigationBar>
   void dispose() {
     for (final parallax in _parallax) {
       parallax.dispose();
+    }
+    for (final presence in _presence) {
+      presence.dispose();
     }
     _lens.dispose();
     _lift.dispose();
@@ -1558,14 +1721,32 @@ class _FloatingNavigationBarState extends State<FloatingNavigationBar>
               child: _FilledBoundary(
                 child: LayoutBuilder(
                   builder: (context, constraints) {
-                    final layout = _layout = _dockLayout(constraints.maxWidth, [
-                      for (final label in labels) label.width,
-                    ]);
+                    final layout = _layout = _dockLayout(
+                      constraints.maxWidth,
+                      [for (final label in labels) label.width],
+                      roomsOverride:
+                          widget.labelMode == NavigationDockLabelMode.all
+                          ? null
+                          : [
+                              for (final (index, label) in labels.indexed)
+                                _roomOf(
+                                  label.width,
+                                  _presence[index].value,
+                                  widget.labelMode,
+                                  selected: index == _selectedIndex,
+                                ),
+                            ],
+                      titledOnly:
+                          widget.labelMode != NavigationDockLabelMode.all,
+                    );
                     double roomOf(int index) =>
                         layout.cells[index] - _labelInset * 2;
                     var labelScale = 1.0;
                     for (final (index, label) in labels.indexed) {
-                      if (label.width > roomOf(index)) {
+                      // A label on its way out must not shrink the
+                      // one that stays.
+                      if (_presence[index].value > 0.5 &&
+                          label.width > roomOf(index)) {
                         labelScale = math.min(
                           labelScale,
                           roomOf(index) / label.width,
@@ -1599,14 +1780,16 @@ class _FloatingNavigationBarState extends State<FloatingNavigationBar>
                                 slots: layout,
                                 jelly: _jelly,
                                 parallax: _parallax[index],
+                                presence: _presence[index],
                                 lift: _lift,
                                 labelStyle: labelStyle.copyWith(
                                   fontSize: _labelSize * labelScale,
                                 ),
                                 labelHeight: lineHeight,
                                 labelOverflows:
+                                    _presence[index].value > 0.5 &&
                                     labels[index].width * labelScale >
-                                    roomOf(index),
+                                        roomOf(index),
                                 onActivate: () => widget.onSelected(index),
                               ),
                             ),
@@ -1668,6 +1851,69 @@ class _FloatingNavigationBarState extends State<FloatingNavigationBar>
                               ),
                             ),
                           ),
+                        // Badges stand at the cell's real center, so
+                        // they ride contraction/expansion instead of
+                        // a position guessed outside the dock.
+                        for (final (index, destination)
+                            in widget.destinations.indexed)
+                          if (destination.badgeCount > 0)
+                            PositionedDirectional(
+                              start: layout.centers[index] + 7,
+                              top: 1,
+                              child: ExcludeSemantics(
+                                child: IgnorePointer(
+                                  child: Container(
+                                    constraints: const BoxConstraints(
+                                      minWidth: 19,
+                                    ),
+                                    height: 19,
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 5,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: colorScheme.error,
+                                      borderRadius: BorderRadius.circular(999),
+                                      border: Border.all(
+                                        color: colorScheme.surface,
+                                        width: 1.5,
+                                      ),
+                                    ),
+                                    child: Center(
+                                      child: Text(
+                                        destination.badgeCount > 99
+                                            ? '99+'
+                                            : '${destination.badgeCount}',
+                                        style: const TextStyle(
+                                          color: Color(0xFFFFFFFF),
+                                          fontSize: 11,
+                                          height: 1,
+                                          fontWeight: FontWeight.w700,
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            )
+                          else if (destination.showDot)
+                            PositionedDirectional(
+                              start: layout.centers[index] + 9,
+                              top: 3,
+                              child: IgnorePointer(
+                                child: Container(
+                                  width: 10,
+                                  height: 10,
+                                  decoration: BoxDecoration(
+                                    shape: BoxShape.circle,
+                                    color: colorScheme.error,
+                                    border: Border.all(
+                                      color: colorScheme.surface,
+                                      width: 1.5,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
                       ],
                     );
                   },
@@ -1741,10 +1987,13 @@ class _Lens extends StatelessWidget {
   Widget build(BuildContext context) {
     final colorScheme = context.colorScheme;
     final lifted = lift.clamp(0.0, 1.0);
-    final tone = colorScheme.brightness == Brightness.dark ? 4.0 : 90.0;
+    // Fork: resting lens stays a shallow translucent platter (not a
+    // deep solid capsule), so the bar reads as floating liquid glass
+    // with a clear lens, matching the reference drag behaviour.
+    final tone = colorScheme.brightness == Brightness.dark ? 20.0 : 92.0;
     final secondary = Hct.fromInt(colorScheme.secondary.toARGB32());
     final hct = Hct.from(secondary.hue, secondary.chroma, tone);
-    final platter = Color(hct.toInt()).withValues(alpha: 0.85);
+    final platter = Color(hct.toInt()).withValues(alpha: 0.38);
     return PositionedDirectional(
       start: rect.left,
       top: rect.top,
@@ -1811,6 +2060,7 @@ class _FloatingBarItem extends StatefulWidget {
     required this.slots,
     required this.jelly,
     required this.parallax,
+    required this.presence,
     required this.lift,
     required this.labelStyle,
     required this.labelHeight,
@@ -1829,6 +2079,10 @@ class _FloatingBarItem extends StatefulWidget {
   final _DockLayout slots;
   final ValueListenable<double> jelly;
   final ValueListenable<double> parallax;
+
+  /// Label presence 0..1: the label row's height, fade and rise, so
+  /// the glyph glides to center as its label leaves.
+  final ValueListenable<double> presence;
   final ValueListenable<double> lift;
   final TextStyle? labelStyle;
   final double labelHeight;
@@ -1862,7 +2116,12 @@ class _FloatingBarItemState extends State<_FloatingBarItem> {
       lift: widget.lift,
       parallax: widget.parallax,
       index: widget.index,
-      color: LensContent.lit(context, colorScheme.primary),
+      color: LensContent.lit(
+        context,
+        // Fork: selected glyph/label shallow in every theme colour,
+        // never a deep solid block against the pale lens.
+        Color.lerp(colorScheme.primary, colorScheme.onSurface, 0.35)!,
+      ),
       textDirection: Directionality.of(context),
       child: Padding(
         padding: const EdgeInsets.fromLTRB(
@@ -1871,29 +2130,64 @@ class _FloatingBarItemState extends State<_FloatingBarItem> {
           _labelInset,
           _contentLift,
         ),
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            GlyphIcon(
-              widget.destination.glyph,
-              size: _iconSize,
-              color: color,
-              fill: 1,
-            ),
-            const SizedBox(height: _labelGap),
-            SizedBox(
-              height: widget.labelHeight,
-              child: Center(
-                child: Text(
-                  widget.destination.label,
-                  maxLines: 1,
-                  softWrap: false,
-                  overflow: TextOverflow.ellipsis,
-                  style: widget.labelStyle?.copyWith(color: color),
+        child: AnimatedBuilder(
+          animation: widget.presence,
+          builder: (_, _) {
+            final presence = widget.presence.value.clamp(0.0, 1.0);
+            return Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                GlyphIcon(
+                  widget.destination.glyph,
+                  size: _iconSize,
+                  color: color,
+                  fill: 1,
                 ),
-              ),
-            ),
-          ],
+                SizedBox(height: _labelGap * presence),
+                SizedBox(
+                  height: widget.labelHeight * presence,
+                  // Fork deviation from prism_ui v0.2.0 (whose label is a
+                  // bare Text): the label must never sit under an Opacity.
+                  // _RenderLensTint paints a lens-overlapped item twice
+                  // (outside clip, then inside tint clip); an OpacityLayer
+                  // can have only one parent, so the second paint steals
+                  // it into the inside clip and a neighbour's label,
+                  // lying outside the lens, is clipped away entirely
+                  // (icons paint on canvas twice and survive). Fade by
+                  // text colour alpha instead; Transform.translate is a
+                  // pure translation and creates no layer.
+                  child: presence == 0
+                      ? null
+                      : presence >= 1
+                      ? Center(
+                          child: Text(
+                            widget.destination.label,
+                            maxLines: 1,
+                            softWrap: false,
+                            overflow: TextOverflow.ellipsis,
+                            style: widget.labelStyle?.copyWith(color: color),
+                          ),
+                        )
+                      : Transform.translate(
+                          offset: Offset(0, (1 - presence) * 3),
+                          child: Center(
+                            child: Text(
+                              widget.destination.label,
+                              maxLines: 1,
+                              softWrap: false,
+                              overflow: TextOverflow.ellipsis,
+                              style: widget.labelStyle?.copyWith(
+                                color: color.withValues(
+                                  alpha: color.a * presence,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                ),
+              ],
+            );
+          },
         ),
       ),
     );
@@ -1908,7 +2202,16 @@ class _FloatingBarItemState extends State<_FloatingBarItem> {
         container: true,
         button: true,
         selected: widget.selected,
-        label: widget.destination.label,
+        // Fork badge/dot: fold into the destination's own label so
+        // assistive tech hears e.g. "Library, 3" instead of a
+        // detached number (or nothing at all for the dot).
+        label:
+            '${widget.destination.semanticLabel ?? widget.destination.label}'
+            '${widget.destination.badgeCount > 0
+                ? ', ${widget.destination.badgeCount}'
+                : widget.destination.showDot
+                ? ', •'
+                : ''}',
         excludeSemantics: true,
         onTap: widget.onActivate,
         child: DecoratedBox(
@@ -1921,7 +2224,12 @@ class _FloatingBarItemState extends State<_FloatingBarItem> {
             ),
           ),
           child: widget.labelOverflows
-              ? Tooltip(message: widget.destination.label, child: content)
+              ? Tooltip(
+                  message:
+                      widget.destination.semanticLabel ??
+                      widget.destination.label,
+                  child: content,
+                )
               : content,
         ),
       ),

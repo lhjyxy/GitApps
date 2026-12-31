@@ -23,7 +23,7 @@ class ListRow extends StatelessWidget {
     required this.title,
     this.subtitle,
     this.trailing,
-    this.padding = const EdgeInsets.symmetric(horizontal: 16),
+    this.padding = const EdgeInsets.symmetric(horizontal: 12),
     this.horizontalTitleGap,
     this.minVerticalPadding,
     this.minHeight,
@@ -133,8 +133,8 @@ class ListRow extends StatelessWidget {
           ? null
           : DefaultTextStyle(
               style: sideStyle,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
+              maxLines: 3,
+              softWrap: true,
               child: trailing,
             ),
     );

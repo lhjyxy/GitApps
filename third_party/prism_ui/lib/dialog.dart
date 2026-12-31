@@ -20,9 +20,9 @@ import 'package:prism_ui/typography.dart';
 const double _actionGap = 8;
 const double _actionInset = 16;
 const double _actionHeight = 48;
-const double _textInset = 30;
+const double _textInset = 16;
 const double _alertWidth = 348;
-const double _contentMaxWidth = 300;
+const double _contentMaxWidth = 460;
 // Material 3 sets a filled field's text 4 in past its content padding.
 const double _fieldInputGap = 4;
 const double _pressGrowth = 4;
@@ -346,12 +346,20 @@ class _RenderAlertGlass extends RenderProxyBox {
 
 /// Keeps an alert clear of the keyboard and the window's edge, centered.
 class _AlertFrame extends StatelessWidget {
-  const _AlertFrame({required this.color, required this.child});
+  const _AlertFrame({
+    required this.color,
+    required this.child,
+    this.maxWidth = 460,
+  });
 
   final Color color;
   final Widget child;
 
-  static const _inset = EdgeInsets.symmetric(horizontal: 40, vertical: 24);
+  /// 弹窗总宽上限：宽屏/平板不整屏拉伸；横屏双栏
+  /// （内容+按钮区）由调用方放宽到 640。
+  final double maxWidth;
+
+  static const _inset = EdgeInsets.symmetric(horizontal: 16, vertical: 24);
   static const _minWidth = 280.0;
 
   @override
@@ -367,7 +375,13 @@ class _AlertFrame extends StatelessWidget {
         context: context,
         child: Align(
           child: ConstrainedBox(
-            constraints: const BoxConstraints(minWidth: _minWidth),
+            // 长文规范：弹窗高度膨胀到屏幕 80% 为上限，
+            // 正文区内部滚动，标题与按钮固定可见不溢出。
+            constraints: BoxConstraints(
+              minWidth: _minWidth,
+              maxWidth: maxWidth,
+              maxHeight: MediaQuery.sizeOf(context).height * 0.8,
+            ),
             child: Surface(
               color: color,
               shape: AppShape.all(AppCorner.alert),
@@ -415,96 +429,128 @@ class AlertDialog extends StatelessWidget {
     final glass = LiquidGlassScope.of(context);
     final colorScheme = context.colorScheme;
     final fill = glass ? glassFillOf(colorScheme) : null;
-    final dialog = _AlertFrame(
-      color: glass
-          ? Colors.transparent
-          : SurfaceLevel.floatingOf(colorScheme).colorOf(colorScheme),
-      child: IntrinsicWidth(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(_textInset, 21, _textInset, 0),
-              child: DefaultTextStyle(
-                style: hasFields
-                    ? AppTextStyle.body.of(context)
-                    : AppTextStyle.headline.of(context),
-                child: Semantics(container: true, child: _buildTitle()),
-              ),
-            ),
-            Flexible(
-              child: Padding(
-                padding:
-                    padding ??
-                    EdgeInsets.fromLTRB(
-                      contentInset,
-                      hasFields ? 16 : 6,
-                      contentInset,
-                      20,
+    final contentColumn = Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(_textInset, 21, _textInset, 0),
+          child: DefaultTextStyle(
+            style: hasFields
+                ? AppTextStyle.body.of(context)
+                : AppTextStyle.headline.of(context),
+            child: Semantics(container: true, child: _buildTitle()),
+          ),
+        ),
+        Flexible(
+          child: Padding(
+            padding:
+                padding ??
+                EdgeInsets.fromLTRB(
+                  contentInset,
+                  hasFields ? 16 : 6,
+                  contentInset,
+                  20,
+                ),
+            child: DefaultTextStyle(
+              style: AppTextStyle.subheadline
+                  .of(context)
+                  .copyWith(
+                    color: colorScheme.onSurfaceVariant.withValues(
+                      alpha: colorScheme.brightness == Brightness.dark
+                          ? 1
+                          : 0.85,
                     ),
-                child: DefaultTextStyle(
-                  style: AppTextStyle.subheadline
-                      .of(context)
-                      .copyWith(
-                        color: colorScheme.onSurfaceVariant.withValues(
-                          alpha: colorScheme.brightness == Brightness.dark
-                              ? 1
-                              : 0.85,
-                        ),
-                      ),
-                  child: Semantics(
-                    container: true,
-                    child: Container(
-                      constraints: BoxConstraints(
-                        maxWidth: padding == null
-                            ? _alertWidth - contentInset * 2
-                            : _contentMaxWidth,
-                      ),
-                      width: double.infinity,
-                      child: SingleChildScrollView(
-                        child: hasFields
-                            ? FilledInputTheme(
-                                fillColor: fill,
-                                borderRadius: AppRadius.all(_actionHeight / 2),
-                                contentPadding: const EdgeInsets.symmetric(
-                                  horizontal:
-                                      _textInset -
-                                      _actionInset -
-                                      _fieldInputGap,
-                                  vertical: 12,
-                                ),
-                                child: child ?? const SizedBox.shrink(),
-                              )
-                            : child,
-                      ),
-                    ),
+                  ),
+              child: Semantics(
+                container: true,
+                child: Container(
+                  constraints: BoxConstraints(
+                    maxWidth: padding == null
+                        ? _alertWidth - contentInset * 2
+                        : _contentMaxWidth,
+                  ),
+                  width: double.infinity,
+                  child: SingleChildScrollView(
+                    child: hasFields
+                        ? FilledInputTheme(
+                            fillColor: fill,
+                            borderRadius: AppRadius.all(_actionHeight / 2),
+                            // _textInset 已由 30 收至 16，原式
+                            // 16-16-4=-4 为负内边距；改为非负的
+                            // 舒适内边距，文字不贴胶囊边缘。
+                            contentPadding: const EdgeInsets.symmetric(
+                              horizontal: _textInset - _fieldInputGap,
+                              vertical: 12,
+                            ),
+                            child: child ?? const SizedBox.shrink(),
+                          )
+                        : child,
                   ),
                 ),
               ),
             ),
-            if (actions.isNotEmpty)
-              Padding(
-                padding: const EdgeInsets.fromLTRB(
-                  _actionInset,
-                  0,
-                  _actionInset,
-                  _actionInset,
-                ),
-                child: OverflowBar(
-                  alignment: MainAxisAlignment.end,
-                  children: [
-                    AlertActions(
-                      actions: actions,
-                      fill: fill,
-                      destructive: destructive,
-                    ),
-                  ],
-                ),
-              ),
-          ],
+          ),
         ),
-      ),
+      ],
+    );
+    final actionsWidget = actions.isEmpty
+        ? null
+        : Padding(
+            padding: const EdgeInsets.fromLTRB(
+              _actionInset,
+              0,
+              _actionInset,
+              _actionInset,
+            ),
+            child: OverflowBar(
+              alignment: MainAxisAlignment.end,
+              children: [
+                AlertActions(
+                  actions: actions,
+                  fill: fill,
+                  destructive: destructive,
+                ),
+              ],
+            ),
+          );
+    // Landscape two-pane: content left, buttons in their own
+    // right block (scrollable), so short landscape height can
+    // no longer push buttons off-screen / make dialog unusable.
+    final size = MediaQuery.sizeOf(context);
+    final twoPane =
+        size.width > size.height && size.height < 540 && actions.isNotEmpty;
+    final dialog = _AlertFrame(
+      maxWidth: twoPane ? 640 : 460,
+      color: glass
+          ? Colors.transparent
+          : SurfaceLevel.floatingOf(colorScheme).colorOf(colorScheme),
+      child: twoPane
+          ? SizedBox(
+              width: math.min(640, size.width - 32),
+              height: math.min(360, size.height - 32),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Expanded(child: contentColumn),
+                  SizedBox(
+                    width: 200,
+                    child: Align(
+                      alignment: Alignment.center,
+                      child: SingleChildScrollView(child: actionsWidget),
+                    ),
+                  ),
+                ],
+              ),
+            )
+          : Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Flexible(child: contentColumn),
+                ?actionsWidget,
+              ],
+            ),
     );
     return ElasticPress(
       pullPastEdges: true,
@@ -745,7 +791,7 @@ class _AlertAction extends StatelessWidget {
                     .of(context)
                     .copyWith(fontWeight: FontWeight.w500),
           minimumSize: const Size(0, _actionHeight),
-          padding: const EdgeInsets.symmetric(horizontal: 16),
+          padding: const EdgeInsets.symmetric(horizontal: 12),
           tapTargetSize: TapTargetSize.shrinkWrap,
           pressLook: PressLook.none,
           ringStandsOff: isDefault,

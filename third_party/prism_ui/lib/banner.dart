@@ -29,6 +29,23 @@ const _dismissFraction = 0.5;
 const _pullExtent = 40.0;
 const _pullCoefficient = 0.55;
 
+/// Wall-clock expiry for resume reconciliation: timers and exit
+/// animations freeze while the app is backgrounded, so on resume
+/// a banner must be judged by its deadline, not by whether its
+/// hide timer happened to fire.
+bool bannerExpiredOnResume({
+  required DateTime deadline,
+  required DateTime now,
+}) => !now.isBefore(deadline);
+
+Duration bannerRemainingOnResume({
+  required DateTime deadline,
+  required DateTime now,
+}) {
+  final remain = deadline.difference(now);
+  return remain.isNegative ? Duration.zero : remain;
+}
+
 enum BannerLevel {
   info,
   success,
@@ -64,12 +81,23 @@ class _BannerMessage {
     required this.text,
     required this.level,
     required this.onTap,
+    this.actionLabel,
+    this.persistent = false,
   });
 
   final int id;
   final String text;
   final BannerLevel level;
   final VoidCallback? onTap;
+
+  /// Optional action button label shown at the banner's trailing edge
+  /// (e.g. 更新); tapping it (or the banner) runs [onTap].
+  final String? actionLabel;
+
+  /// Persistent banners stay until explicitly dismissed (e.g.
+  /// bound to a page/flow still being present); no auto-hide
+  /// timer or wall-clock expiry applies to them.
+  final bool persistent;
 
   Duration get duration {
     final duration = level.duration;
@@ -110,17 +138,72 @@ class BannerHost extends StatefulWidget {
   State<BannerHost> createState() => BannerHostState();
 }
 
-class BannerHostState extends State<BannerHost> {
+class BannerHostState extends State<BannerHost> with WidgetsBindingObserver {
   final _entriesNotifier = ValueNotifier<List<_BannerEntry>>([]);
   final _buffer = Queue<_BannerMessage>();
   final _hideTimers = <int, Timer>{};
   final _holdTimers = <int, Timer>{};
   final _held = <int>{};
+  final _deadlines = <int, DateTime>{};
   var _nextId = 0;
   int? _draggingId;
 
   @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      reconcileOnResume();
+    }
+  }
+
+  /// 回前台对账：后台期间 Timer 与退出动画被冻结，靠它们
+  /// 消失的横幅会卡住。已撤下但退出动画没走完的条目直接
+  /// 移除；可见横幅按墙钟截止判定，过期立即撤下，未过期
+  /// 按剩余时长重设定时，不重新给满时长。
+  void reconcileOnResume({DateTime? now}) {
+    final at = now ?? DateTime.now();
+    final stuck = _entries.where((entry) => !entry.visible).toList();
+    if (stuck.isNotEmpty) {
+      final stuckIds = {for (final entry in stuck) entry.id};
+      for (final id in stuckIds) {
+        _cancelTimersOf(id);
+        _deadlines.remove(id);
+      }
+      _entriesNotifier.value = _entries
+          .where((entry) => !stuckIds.contains(entry.id))
+          .toList(growable: false);
+    }
+    for (final entry in _visibleEntries.toList()) {
+      if (entry.message.persistent) continue;
+      final deadline = _deadlines[entry.id];
+      if (deadline == null) {
+        _startTimers(entry.message);
+      } else if (bannerExpiredOnResume(deadline: deadline, now: at)) {
+        _hide(entry.id);
+      } else if (_draggingId == null) {
+        _cancelTimersOf(entry.id);
+        _holdTimers[entry.id] = Timer(_queuedHold, () {
+          _holdTimers.remove(entry.id);
+          _held.add(entry.id);
+          _processQueue();
+        });
+        _hideTimers[entry.id] = Timer(
+          bannerRemainingOnResume(deadline: deadline, now: at),
+          () => _hide(entry.id),
+        );
+      }
+    }
+    _processQueue();
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _cancelTimers();
     _buffer.clear();
     _entriesNotifier.dispose();
@@ -138,6 +221,8 @@ class BannerHostState extends State<BannerHost> {
     String text, {
     BannerLevel level = BannerLevel.info,
     VoidCallback? onTap,
+    String? actionLabel,
+    bool persistent = false,
   }) {
     if (text.isEmpty) {
       return;
@@ -147,6 +232,8 @@ class BannerHostState extends State<BannerHost> {
       text: text,
       level: level,
       onTap: onTap,
+      actionLabel: actionLabel,
+      persistent: persistent,
     );
     if (_merge(message)) {
       return;
@@ -154,6 +241,17 @@ class BannerHostState extends State<BannerHost> {
     _buffer.add(message);
     _trimBuffer();
     _processQueue();
+  }
+
+  /// Immediately dismisses visible and queued banners whose text
+  /// matches [text], without disturbing other banners.
+  void dismissText(String text) {
+    _buffer.removeWhere((message) => message.text == text);
+    for (final entry in _entries.toList()) {
+      if (entry.visible && entry.message.text == text) {
+        _dismiss(entry.id);
+      }
+    }
   }
 
   bool _merge(_BannerMessage message) {
@@ -168,6 +266,8 @@ class BannerHostState extends State<BannerHost> {
         text: message.text,
         level: message.level,
         onTap: message.onTap,
+        actionLabel: message.actionLabel,
+        persistent: message.persistent,
       );
       _entriesNotifier.value = List<_BannerEntry>.from(entries)
         ..[index] = _BannerEntry(message: merged, visible: true);
@@ -225,9 +325,15 @@ class BannerHostState extends State<BannerHost> {
   void _startTimers(_BannerMessage message) {
     final id = message.id;
     _cancelTimersOf(id);
+    if (message.persistent) {
+      _deadlines.remove(id);
+      _held.add(id);
+      return;
+    }
     if (_draggingId != null) {
       return;
     }
+    _deadlines[id] = DateTime.now().add(message.duration);
     _holdTimers[id] = Timer(_queuedHold, () {
       _holdTimers.remove(id);
       _held.add(id);
@@ -258,6 +364,7 @@ class BannerHostState extends State<BannerHost> {
       return;
     }
     _cancelTimersOf(id);
+    _deadlines.remove(id);
     _entriesNotifier.value = List<_BannerEntry>.from(entries)
       ..[index] = _BannerEntry(message: entries[index].message, visible: false);
     _processQueue();
@@ -327,12 +434,13 @@ class BannerHostState extends State<BannerHost> {
       areaWidth: areaWidth,
       onHidden: () => _remove(entry.id),
       onDismiss: () => _dismiss(entry.id),
-      onTap: onTap == null
-          ? null
-          : () {
-              _dismiss(entry.id);
-              onTap();
-            },
+      onTap: () {
+        // Every banner is tappable: action banners run their
+        // action (persistent ones stay, bound to their page),
+        // plain notices dismiss on tap.
+        if (!message.persistent) _dismiss(entry.id);
+        onTap?.call();
+      },
       onDragging: (dragging) => _setDragging(entry.id, dragging),
       child: _BannerContent(message: message),
     );
@@ -442,6 +550,7 @@ class _BannerState extends State<_Banner> with TickerProviderStateMixin {
   late final Listenable _motion;
   double _pull = 0;
   bool _dragging = false;
+  bool _pressed = false;
 
   @override
   void initState() {
@@ -494,7 +603,10 @@ class _BannerState extends State<_Banner> with TickerProviderStateMixin {
         .animateTo(0, duration: _exitDuration, curve: Curves.easeIn)
         .orCancel
         .catchError((_) {});
-    if (mounted) {
+    // 退出动画被后台冻结/取消时也不能把横幅留在屏上：
+    // 强制落到屏外并通知移除条目。
+    if (mounted && !widget.visible) {
+      _drop.value = 0;
       widget.onHidden();
     }
   }
@@ -548,18 +660,31 @@ class _BannerState extends State<_Banner> with TickerProviderStateMixin {
   Widget build(BuildContext context) {
     final child = IgnorePointer(
       ignoring: !widget.visible,
-      child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTap: widget.onTap,
-        onVerticalDragStart: _handleDragStart,
-        onVerticalDragUpdate: _handleDragUpdate,
-        onVerticalDragEnd: (details) {
-          _handleDragEnd(details.primaryVelocity ?? 0);
-        },
-        onVerticalDragCancel: () {
-          _handleDragEnd(0);
-        },
-        child: _BannerSurface(level: widget.level, child: widget.child),
+      child: Listener(
+        onPointerDown: (_) => setState(() => _pressed = true),
+        onPointerUp: (_) => setState(() => _pressed = false),
+        onPointerCancel: (_) => setState(() => _pressed = false),
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: widget.onTap,
+          onVerticalDragStart: _handleDragStart,
+          onVerticalDragUpdate: _handleDragUpdate,
+          onVerticalDragEnd: (details) {
+            _handleDragEnd(details.primaryVelocity ?? 0);
+          },
+          onVerticalDragCancel: () {
+            _handleDragEnd(0);
+          },
+          child: AnimatedScale(
+            scale: _pressed ? 0.98 : 1,
+            duration: const Duration(milliseconds: 90),
+            child: AnimatedOpacity(
+              opacity: _pressed ? 0.82 : 1,
+              duration: const Duration(milliseconds: 90),
+              child: _BannerSurface(level: widget.level, child: widget.child),
+            ),
+          ),
+        ),
       ),
     );
     if (widget.stacked) {
@@ -651,18 +776,38 @@ class _BannerContent extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final scheme = context.colorScheme;
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
-      child: Align(
-        alignment: AlignmentDirectional.centerStart,
-        child: Text(
-          message.text,
-          maxLines: 3,
-          style: AppTextStyle.subheadline
-              .of(context, emphasized: true)
-              .copyWith(color: message.level.contentOf(context.colorScheme)),
-          overflow: TextOverflow.ellipsis,
-        ),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      child: Row(
+        children: [
+          Expanded(
+            child: Text(
+              message.text,
+              maxLines: 3,
+              style: AppTextStyle.subheadline
+                  .of(context, emphasized: true)
+                  .copyWith(color: message.level.contentOf(scheme)),
+              softWrap: true,
+            ),
+          ),
+          if (message.actionLabel != null && message.onTap != null) ...[
+            const SizedBox(width: 12),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              decoration: BoxDecoration(
+                color: scheme.primary,
+                borderRadius: BorderRadius.circular(999),
+              ),
+              child: Text(
+                message.actionLabel!,
+                style: AppTextStyle.subheadline
+                    .of(context, emphasized: true)
+                    .copyWith(color: scheme.onPrimary),
+              ),
+            ),
+          ],
+        ],
       ),
     );
   }

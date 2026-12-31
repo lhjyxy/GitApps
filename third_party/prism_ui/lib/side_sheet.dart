@@ -19,7 +19,33 @@ const double _minWidth = 360;
 const double _maxWidth = 560;
 const double _widthFactor = 0.4;
 
-double _widthFor(double viewWidth, double? maxWidth) {
+/// 横屏双栏右板块占宽比（左选择 4 : 右内容 6，与设置双栏
+/// flex 4/6 一致）：横屏半屏不再是悬浮覆盖的四成窄条，
+/// 而是整块占满另一板块（用户定版 2026-12-28）。
+const double landscapeSideSheetWidthFactor = 0.6;
+
+/// 横屏且够宽（与应用双栏门槛 700 一致）时侧边半屏的
+/// 有效占宽比；竖屏/窄屏返回 null 走默认四成限宽。
+double? sideSheetWidthFactorFor(Size viewSize, double? explicitFactor) {
+  if (explicitFactor != null) return explicitFactor;
+  if (viewSize.width > viewSize.height && viewSize.width >= 700) {
+    return landscapeSideSheetWidthFactor;
+  }
+  return null;
+}
+
+/// 侧边半屏宽度：显式占宽比（横屏整块另一板块）按比例
+/// 整块占满、不受默认 560 上限截断；无占宽比走默认
+/// 四成并钳制在 360–560。[maxWidth] 显式给出时仍封顶。
+double sideSheetWidthFor(
+  double viewWidth, {
+  double? maxWidth,
+  double? widthFactor,
+}) {
+  if (widthFactor != null) {
+    final width = viewWidth * widthFactor.clamp(0.0, 1.0);
+    return maxWidth == null ? width : math.min(width, maxWidth);
+  }
   final cap = maxWidth?.clamp(_minWidth, _maxWidth) ?? _maxWidth;
   return (viewWidth * _widthFactor).clamp(_minWidth, cap);
 }
@@ -272,7 +298,14 @@ class _ModalSideSheetState<T> extends State<_ModalSideSheet<T>> {
     final localizations = UiLocalizations.of(context);
     final String routeLabel = _getRouteLabel(localizations);
     final route = widget.route;
-    final width = _widthFor(MediaQuery.sizeOf(context).width, route.maxWidth);
+    // 宽度按当前尺寸算：半屏打开期间旋转横竖屏，占宽随
+    // 方向切换（横屏整块另一板块、竖屏默认四成限宽）。
+    final viewSize = MediaQuery.sizeOf(context);
+    final width = sideSheetWidthFor(
+      viewSize.width,
+      maxWidth: route.maxWidth,
+      widthFactor: sideSheetWidthFactorFor(viewSize, route.widthFactor),
+    );
     return AnimatedBuilder(
       animation: route.animation!,
       child: route.dragBackDetector(
@@ -316,11 +349,15 @@ class ModalSideSheetRoute<T> extends PopupRoute<T>
     this.backgroundColor,
     this.modalBarrierColor,
     this.maxWidth,
+    this.widthFactor,
   });
 
   final WidgetBuilder builder;
 
   final double? maxWidth;
+
+  /// 显式占宽比；null 时横屏够宽自动整块另一板块（0.6）。
+  final double? widthFactor;
 
   final Color? backgroundColor;
 
@@ -423,6 +460,7 @@ Future<T?> showModalSideSheet<T>({
   Color? backgroundColor,
   Color? barrierColor,
   double? maxWidth,
+  double? widthFactor,
 }) {
   assert(debugCheckHasMediaQuery(context));
 
@@ -436,6 +474,7 @@ Future<T?> showModalSideSheet<T>({
       backgroundColor: backgroundColor,
       modalBarrierColor: barrierColor,
       maxWidth: maxWidth,
+      widthFactor: widthFactor,
     ),
   );
 }

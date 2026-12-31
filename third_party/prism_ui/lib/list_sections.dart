@@ -50,9 +50,15 @@ class SectionsView extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final padding = context.listInsets.page(
-      top: context.contentTopPadding,
-      bottom: bottom + context.bottomInset,
+    // 横屏/平板限宽居中：设置等分组列表不横贯全宽拉长行，
+    // 分组层级与行内间距保持竖屏密度。
+    final width = MediaQuery.sizeOf(context).width;
+    final side = width > 840 ? (width - 720) / 2 : context.listInsets.margin;
+    final padding = EdgeInsets.fromLTRB(
+      side,
+      math.max(context.contentTopPadding, context.appBarInset + 8),
+      side,
+      bottom + context.bottomInset,
     );
     if (itemBuilder case final itemBuilder?) {
       return PrismListView(
@@ -63,11 +69,18 @@ class SectionsView extends StatelessWidget {
             _LeadSection(lead: index == 0, child: itemBuilder(context, index)),
       );
     }
-    return ListView(
+    // 懒构建 + 小缓存区：旧 ListView(children) 把每个分组
+    // 整段建好，设置页一整段几十行全量 build/layout，滚动
+    // 时整段重绘。builder 只建可见分组，RepaintBoundary
+    // 让每组独立成层、滚动只做合成平移。
+    final sections = [?banner, ..._leading(children!)];
+    return ListView.builder(
       controller: controller,
       shrinkWrap: shrinkWrap,
       padding: padding,
-      children: [?banner, ..._leading(children!)],
+      scrollCacheExtent: const ScrollCacheExtent.pixels(160),
+      itemCount: sections.length,
+      itemBuilder: (context, index) => RepaintBoundary(child: sections[index]),
     );
   }
 }
@@ -91,7 +104,7 @@ class SliverSections extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final top = context.contentTopPadding;
+    final top = math.max(context.contentTopPadding, context.appBarInset + 8);
     final banner = this.banner;
     final side = padded ? context.listInsets.margin : 0.0;
     final insets = EdgeInsets.symmetric(horizontal: side).copyWith(

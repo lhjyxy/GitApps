@@ -26,10 +26,15 @@ class SheetProps {
 
   final double? sideMaxWidth;
 
+  /// 侧边半屏显式占宽比；null 时横屏够宽自动整块占满
+  /// 另一板块（0.6，与双栏右页 flex 6/10 对齐）。
+  final double? sideWidthFactor;
+
   const SheetProps({
     this.backgroundColor,
     this.detents = snapSheetDetents,
     this.sideMaxWidth,
+    this.sideWidthFactor,
   });
 }
 
@@ -109,6 +114,7 @@ Future<T?> showSheet<T>({
     context,
     backgroundColor: props.backgroundColor,
     maxWidth: props.sideMaxWidth,
+    widthFactor: props.sideWidthFactor,
     builder: builder,
   );
 }
@@ -156,11 +162,13 @@ Future<T?> _showSideSheet<T>(
   required WidgetBuilder builder,
   Color? backgroundColor,
   double? maxWidth,
+  double? widthFactor,
 }) {
   return showModalSideSheet<T>(
     context: context,
     backgroundColor: backgroundColor,
     maxWidth: maxWidth,
+    widthFactor: widthFactor,
     barrierColor: context.colorScheme.modalScrim,
     builder: (_) => SheetProvider(
       type: SheetType.sideSheet,

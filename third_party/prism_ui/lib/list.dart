@@ -68,7 +68,7 @@ class ListHeader extends StatelessWidget {
     final titleText = Text(
       title,
       maxLines: 2,
-      overflow: TextOverflow.ellipsis,
+      softWrap: true,
       style: header
           .of(context, emphasized: true)
           .copyWith(color: context.colorScheme.onSurfaceVariant),
@@ -356,10 +356,15 @@ Widget generateGroup(Iterable<Widget> items) {
   return Column(
     crossAxisAlignment: CrossAxisAlignment.stretch,
     children: [
+      // 每行独立重绘层：设置页整段几十行同属一个 Column，
+      // 无隔离时滚动每帧整段重绘（设置页滑动卡主因之一）；
+      // 隔离后滚动只平移已栅格化的行层。
       ...items.mapIndexed<Widget>(
-        (index, item) => ItemPositionProvider(
-          position: ItemPosition.get(index, items.length),
-          child: item,
+        (index, item) => RepaintBoundary(
+          child: ItemPositionProvider(
+            position: ItemPosition.get(index, items.length),
+            child: item,
+          ),
         ),
       ),
     ],

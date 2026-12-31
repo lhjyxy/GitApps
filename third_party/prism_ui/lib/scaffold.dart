@@ -20,6 +20,7 @@ import 'loading.dart';
 import 'popup.dart';
 import 'sheet.dart';
 import 'sheet_header.dart';
+import 'liquid_glass.dart';
 import 'bar_item_presence.dart';
 
 class ScaffoldSurface {
@@ -60,6 +61,8 @@ class PrismScaffold extends StatelessWidget {
     this.footActions,
     this.backgroundColor,
     this.resizeToAvoidBottomInset,
+    this.barResetKey,
+    this.showTopButton = true,
   });
 
   final PreferredSizeWidget bar;
@@ -79,6 +82,14 @@ class PrismScaffold extends StatelessWidget {
   final Widget? footActions;
   final Color? backgroundColor;
   final bool? resizeToAvoidBottomInset;
+
+  /// Changes when the page under the bar is swapped (e.g. tab switch):
+  /// a scroll-away bar returns to sight for the new page.
+  final Object? barResetKey;
+
+  /// False hides the floating back-to-top button (swipe feed:
+  /// paging, not a long list, the button is useless there).
+  final bool showTopButton;
 
   static final _noChange = Listenable.merge(const []);
 
@@ -121,14 +132,18 @@ class PrismScaffold extends StatelessWidget {
                 ),
               Flexible(
                 fit: hugsContent ? FlexFit.loose : FlexFit.tight,
-                child: RepaintBoundary(
-                  child: MediaQuery.removePadding(
-                    context: context,
-                    removeTop: hasHeader,
-                    child: FloatingBarScope(
-                      inset: hasHeader ? 0 : overlap,
-                      child: body,
-                    ),
+                // No RepaintBoundary around the body: with the
+                // glass capture layers inside, a cached body
+                // picture can go stale on tab switches (title
+                // and dock update, body keeps the old page until
+                // the surface is recreated). Cards keep their
+                // own boundaries, so scroll repaint stays local.
+                child: MediaQuery.removePadding(
+                  context: context,
+                  removeTop: hasHeader,
+                  child: FloatingBarScope(
+                    inset: hasHeader ? 0 : overlap,
+                    child: body,
                   ),
                 ),
               ),
@@ -153,25 +168,27 @@ class PrismScaffold extends StatelessWidget {
     if (!isCompact) {
       return _ScaffoldFrame(
         bar: bar,
+        barResetKey: barResetKey,
+        showTopButton: showTopButton,
         resizeToAvoidBottomInset: resizeToAvoidBottomInset,
         backgroundColor: backgroundColor,
-        body: _BodyScope(
-          child: foot == null
-              ? content
-              : Stack(
-                  fit: StackFit.expand,
-                  children: [
-                    content,
-                    if (!footHidden)
-                      Align(
-                        alignment: Alignment.bottomCenter,
-                        child: RepaintBoundary(
-                          child: BarItemPresence.foot(child: foot),
-                        ),
+        // No body-wide repaint boundary (see bodyLayer):
+        // a stale cached picture here froze tab content.
+        body: foot == null
+            ? content
+            : Stack(
+                fit: StackFit.expand,
+                children: [
+                  content,
+                  if (!footHidden)
+                    Align(
+                      alignment: Alignment.bottomCenter,
+                      child: RepaintBoundary(
+                        child: BarItemPresence.foot(child: foot),
                       ),
-                  ],
-                ),
-        ),
+                    ),
+                ],
+              ),
       );
     }
     final sheetBody = FloatingHeaderBody(
@@ -240,12 +257,18 @@ class ScaffoldBar extends StatelessWidget implements PreferredSizeWidget {
       Size.fromHeight(isCompact ? sheetToolbarHeight : pageToolbarHeight);
 
   Widget _floating(BuildContext context, Widget bar) {
-    final top = MediaQuery.paddingOf(context).top;
+    // 顶部景深淡入层（用户定版）：最上面也有淡入效果，
+    // 标题/搜索/翻译等图标直接加载在这个效果上面
+    // （FloatingHeader 的 child 在渐隐 scrim 之上绘制）。
+    // scrim 从顶栏中段开始渐隐、向下 overhang 段完全
+    // 透明，滚动内容在顶栏下景深滑过、不硬切；顶部
+    // alpha 0.92 保标题可读，不与列表文字重叠成糊。
     return FloatingHeader(
       backgroundColor:
           backgroundColor ?? SurfaceLevel.page.colorOf(context.colorScheme),
-      fadeStart: top / (top + pageToolbarHeight),
-      overhang: _headerOverhang,
+      fadeStart: 0.45,
+      alpha: 0.92,
+      overhang: MediaQuery.sizeOf(context).height < 480 ? 20 : 40,
       child: _WindowControlsClearance(child: bar),
     );
   }
@@ -293,42 +316,6 @@ class AppBarClearance extends StatelessWidget {
         child: FloatingBarScope(inset: 0, child: child),
       ),
     );
-  }
-}
-
-/// Keeps rebuilds in the body to its own layer (.agents/architecture.md).
-class _BodyScope extends StatelessWidget {
-  const _BodyScope({required this.child});
-
-  final Widget child;
-
-  @override
-  Widget build(BuildContext context) {
-    return _BodyBoundary(child: LayoutBuilder(builder: (_, _) => child));
-  }
-}
-
-class _BodyBoundary extends SingleChildRenderObjectWidget {
-  const _BodyBoundary({super.child});
-
-  @override
-  RenderObject createRenderObject(BuildContext context) =>
-      _RenderBodyBoundary();
-}
-
-class _RenderBodyBoundary extends RenderProxyBox {
-  @override
-  bool get isRepaintBoundary => true;
-
-  @override
-  bool get sizedByParent => true;
-
-  @override
-  Size computeDryLayout(BoxConstraints constraints) => constraints.biggest;
-
-  @override
-  void performLayout() {
-    child?.layout(constraints);
   }
 }
 
@@ -452,7 +439,6 @@ class AppBarActionButton extends StatelessWidget {
 const double appBarActionSpace = 4;
 
 const double barButtonGap = 8;
-const double _headerOverhang = 16;
 const double _iconButtonTapPadding = 4;
 
 /// Where a filled button sits from the app bar edge, leading included: the
@@ -525,27 +511,94 @@ class ActionEdgeGap extends StatelessWidget {
 
 /// The surface a page or a sheet lays out on, with [bar] over the top of
 /// [body], which runs under it with the bar's height as its top padding.
-class _ScaffoldFrame extends StatelessWidget {
+class _ScaffoldFrame extends StatefulWidget {
   const _ScaffoldFrame({
     this.bar,
+    this.barResetKey,
+    this.showTopButton = true,
     required this.resizeToAvoidBottomInset,
     required this.backgroundColor,
     required this.body,
   });
 
   final PreferredSizeWidget? bar;
+  final Object? barResetKey;
+
+  /// False hides the floating back-to-top button (swipe feed:
+  /// paging, not a long list, the button is useless there).
+  final bool showTopButton;
   final bool? resizeToAvoidBottomInset;
   final Color? backgroundColor;
   final Widget body;
 
   @override
+  State<_ScaffoldFrame> createState() => _ScaffoldFrameState();
+}
+
+class _ScaffoldFrameState extends State<_ScaffoldFrame> {
+  /// Scroll depth past the top (0 = at top). The bar itself is
+  /// compact and always stays visible (user correction: show the
+  /// top as small as possible, do not cut it away entirely).
+  final _barOffset = ValueNotifier<double>(0);
+
+  /// True once scrolled well down with the bar fully away:
+  /// a floating back-to-top button appears (user request).
+  final _showTopButton = ValueNotifier<bool>(false);
+  ScrollPosition? _position;
+
+  @override
+  void didUpdateWidget(_ScaffoldFrame oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.barResetKey != widget.barResetKey) {
+      _barOffset.value = 0;
+      // 切下面界面重新识别置顶按钮需不需要显示：
+      // 新页未滚动前先隐藏，等新页自身滚动事件判定，
+      // 防上一页置顶按钮残留到刷项目/设置等页。
+      _showTopButton.value = false;
+      _position = null;
+    }
+    if (!widget.showTopButton) _showTopButton.value = false;
+  }
+
+  @override
+  void dispose() {
+    _barOffset.dispose();
+    _showTopButton.dispose();
+    super.dispose();
+  }
+
+  bool _onScroll(ScrollNotification n, double barHeight) {
+    // Only the page's own scrollable drives the bar: nested lists
+    // (waterfall columns, inner panes) sit at pixels 0 and would
+    // reset/flip the bar every frame — the flicker seen on device.
+    if (barHeight <= 0 || n.depth != 0 || n.metrics.axis != Axis.vertical) {
+      return false;
+    }
+    if (n.metrics.pixels <= 0) {
+      _barOffset.value = 0;
+      _showTopButton.value = false;
+      return false;
+    }
+    final ctx = n.context;
+    if (ctx != null) _position = Scrollable.maybeOf(ctx)?.position;
+    _barOffset.value = n.metrics.pixels.clamp(0.0, barHeight);
+    // Header (search etc.) off screen => button stays visible
+    // the whole time, not only after scrolling very deep.
+    _showTopButton.value = widget.showTopButton && n.metrics.pixels > barHeight;
+    return false;
+  }
+
+  @override
   Widget build(BuildContext context) {
     final mediaQuery = MediaQuery.of(context);
-    final resize = resizeToAvoidBottomInset ?? true;
-    final bar = this.bar;
+    final resize = widget.resizeToAvoidBottomInset ?? true;
+    final bar = widget.bar;
     final barHeight = bar == null
         ? 0.0
-        : mediaQuery.padding.top + bar.preferredSize.height;
+        : mediaQuery.padding.top +
+              (bar.preferredSize.height == pageToolbarHeight
+                  ? pageToolbarHeightFor(mediaQuery.size.height)
+                  : bar.preferredSize.height);
     var bodyData = mediaQuery.removePadding(removeTop: bar != null);
     if (resize) {
       bodyData = bodyData.removeViewInsets(removeBottom: true);
@@ -556,7 +609,8 @@ class _ScaffoldFrame extends StatelessWidget {
       );
     }
     return Surface(
-      color: backgroundColor ?? Theme.of(context).scaffoldBackgroundColor,
+      color:
+          widget.backgroundColor ?? Theme.of(context).scaffoldBackgroundColor,
       child: Stack(
         children: [
           Positioned(
@@ -566,14 +620,57 @@ class _ScaffoldFrame extends StatelessWidget {
             bottom: resize ? mediaQuery.viewInsets.bottom : 0,
             child: Align(
               alignment: Alignment.topLeft,
-              child: MediaQuery(data: bodyData, child: body),
+              child: MediaQuery(
+                data: bodyData,
+                child: NotificationListener<ScrollNotification>(
+                  onNotification: (n) => _onScroll(n, barHeight),
+                  child: widget.body,
+                ),
+              ),
             ),
           ),
+          // 顶部淡入层全界面同一套（主页/应用库统一）：
+          // 仅真有顶栏时绘制，横屏零高隐藏栏不再留一层
+          // 淡入遮挡内容；三段渐变消硬边。
+          if (bar != null && bar.preferredSize.height > 0)
+            Positioned(
+              left: 0,
+              top: 0,
+              right: 0,
+              height: barHeight + 40,
+              child: IgnorePointer(
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      begin: Alignment.topCenter,
+                      end: Alignment.bottomCenter,
+                      stops: const [0, 0.55, 0.8, 1],
+                      colors: [
+                        Theme.of(
+                          context,
+                        ).scaffoldBackgroundColor.withValues(alpha: 0.92),
+                        Theme.of(
+                          context,
+                        ).scaffoldBackgroundColor.withValues(alpha: 0.72),
+                        Theme.of(
+                          context,
+                        ).scaffoldBackgroundColor.withValues(alpha: 0.25),
+                        Theme.of(
+                          context,
+                        ).scaffoldBackgroundColor.withValues(alpha: 0),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
           if (bar != null)
             Positioned(
               left: 0,
               top: 0,
               right: 0,
+              // Top bar is compact at rest and stays that size:
+              // no shrink-on-scroll animation (user correction).
               child: ConstrainedBox(
                 constraints: BoxConstraints(maxHeight: barHeight),
                 child: MediaQuery(
@@ -582,6 +679,53 @@ class _ScaffoldFrame extends StatelessWidget {
                 ),
               ),
             ),
+          Positioned(
+            // 横屏右页行尾有更新/分享/隐藏三钮，回顶钮右移
+            // 避开隐藏图标（真机横屏圈出遮挡）；竖屏原位。
+            right: mediaQuery.size.width > mediaQuery.size.height ? 76 : 16,
+            bottom: mediaQuery.size.width > mediaQuery.size.height ? 24 : 96,
+            child: ValueListenableBuilder<bool>(
+              valueListenable: _showTopButton,
+              builder: (context, show, _) => AnimatedOpacity(
+                opacity: widget.showTopButton && show ? 1 : 0,
+                duration: const Duration(milliseconds: 200),
+                child: IgnorePointer(
+                  ignoring: !widget.showTopButton || !show,
+                  child: Semantics(
+                    button: true,
+                    label: '回到顶部',
+                    child: GestureDetector(
+                      onTap: () {
+                        if (_position case final pos?
+                            when pos.hasPixels &&
+                                pos.context.storageContext.mounted)
+                          pos.animateTo(
+                            0,
+                            duration: const Duration(milliseconds: 450),
+                            curve: Curves.easeOutCubic,
+                          );
+                        _barOffset.value = 0;
+                        _showTopButton.value = false;
+                      },
+                      child: LiquidGlass(
+                        style: LiquidGlassStyle.regular(
+                          Theme.of(context).colorScheme,
+                        ),
+                        borderRadius: BorderRadius.circular(28),
+                        child: Padding(
+                          padding: EdgeInsets.all(14),
+                          child: Transform.rotate(
+                            angle: 3.14159,
+                            child: GlyphIcon(Glyphs.chevronDown),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
         ],
       ),
     );
@@ -648,8 +792,7 @@ class AppBar extends StatelessWidget {
               AppTextStyle.title3
                   .of(context)
                   .copyWith(color: colorScheme.onSurface),
-          softWrap: false,
-          overflow: TextOverflow.ellipsis,
+          softWrap: true,
           child: Semantics(
             namesRoute: switch (defaultTargetPlatform) {
               TargetPlatform.iOS || TargetPlatform.macOS => null,
@@ -700,7 +843,10 @@ class AppBar extends StatelessWidget {
                   clipBehavior: clipBehavior,
                   child: CustomSingleChildLayout(
                     delegate: _ToolbarLayout(
-                      toolbarHeight ?? pageToolbarHeight,
+                      toolbarHeight ??
+                          pageToolbarHeightFor(
+                            MediaQuery.sizeOf(context).height,
+                          ),
                     ),
                     child: IconTheme.merge(
                       data: IconThemeData(

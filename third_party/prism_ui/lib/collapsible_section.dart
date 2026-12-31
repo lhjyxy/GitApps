@@ -326,8 +326,8 @@ class _CollapsibleHeaderState extends State<CollapsibleHeader> {
           ),
         ],
       ),
-      maxLines: 1,
-      overflow: TextOverflow.ellipsis,
+      maxLines: 3,
+      softWrap: true,
       style: AppTextStyle.headline.of(context),
     );
     return FocusableActionDetector(

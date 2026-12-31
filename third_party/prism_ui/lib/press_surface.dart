@@ -6,6 +6,8 @@ import 'package:flutter/widgets.dart';
 import 'package:prism_ui/card_surface.dart';
 import 'package:prism_ui/context.dart';
 import 'package:prism_ui/focus.dart';
+import 'package:prism_ui/liquid_glass.dart';
+import 'package:prism_ui/shape.dart';
 import 'package:prism_ui/press_sparkle.dart';
 import 'package:prism_ui/surface.dart';
 import 'package:prism_ui/theme_data.dart';
@@ -414,10 +416,14 @@ class _PressSurfaceState extends State<PressSurface>
     final look = _look!;
     final previousLook = _previousLook ?? look;
     final transition = _lookCurve ?? kAlwaysCompleteAnimation;
-    return CardSurface(
+    // Global liquid glass: a solid-filled surface (card, grouped row,
+    // chip) stands on a glass pane; transparent fills already stand on
+    // their own pane/lens (buttons, segmented control) and are left be.
+    final globalGlass = GlobalLiquidGlassScope.of(context) && widget.fill.a > 0;
+    final surface = CardSurface(
       shape: widget.shape,
-      fill: look.fill,
-      previousFill: previousLook.fill,
+      fill: globalGlass ? const Color(0x00000000) : look.fill,
+      previousFill: globalGlass ? const Color(0x00000000) : previousLook.fill,
       side: look.side,
       previousSide: previousLook.side,
       transition: transition,
@@ -450,6 +456,28 @@ class _PressSurfaceState extends State<PressSurface>
           child: _themedContent(look, previousLook, transition),
         ),
       ),
+    );
+    if (!globalGlass) return surface;
+    final radius = switch (widget.shape) {
+      RoundedSuperellipseBorder(:final borderRadius) => borderRadius.resolve(
+        Directionality.of(context),
+      ),
+      CircleBorder() => AppRadius.full,
+      _ => AppRadius.md,
+    };
+    Widget pane(bool pressed) => LiquidGlass(
+      style: widget.selected || widget.ringColor != null
+          ? LiquidGlassStyle.tinted(colorScheme, widget.fill)
+          : LiquidGlassStyle.regular(colorScheme),
+      borderRadius: radius,
+      pressed: pressed,
+      child: surface,
+    );
+    final press = _press;
+    if (press == null) return pane(false);
+    return AnimatedBuilder(
+      animation: press,
+      builder: (_, _) => pane(press.value > 0.05),
     );
   }
 

@@ -247,7 +247,7 @@ class IconButton extends StatelessWidget {
   final ButtonStyle? style;
   final bool _filled;
 
-  static const minimumSize = 40.0;
+  static const minimumSize = 44.0;
 
   /// What a button in the default style leaves beside a [glyphSize] glyph,
   /// its tap target included, for a row that ends the glyph at an inset.
@@ -300,7 +300,7 @@ class IconButton extends StatelessWidget {
       padding: const EdgeInsets.all(8),
       minimumSize: const Size.square(minimumSize),
       maximumSize: Size.infinite,
-      iconSize: 24,
+      iconSize: 27,
       tapTargetSize: theme.tapTargetSize,
       pressLook: PressLook.tint,
       ringStandsOff: false,
@@ -376,9 +376,9 @@ abstract class _LabelButton extends StatelessWidget {
       side: colors.side,
       shape: AppShape.full,
       padding: _paddingOf(textScale),
-      minimumSize: const Size(64, 40),
+      minimumSize: const Size(72, 44),
       maximumSize: Size.infinite,
-      iconSize: 18,
+      iconSize: 21,
       tapTargetSize: theme.tapTargetSize,
       pressLook: PressLook.tint,
       ringStandsOff: colors.ringStandsOff,
