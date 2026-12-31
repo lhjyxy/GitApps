@@ -25,6 +25,28 @@ abstract final class AppGlyphs {
     ], role: GlyphRole.line),
   ]);
 
+  /// 导入：下箭头进入托盘（方向向下入内）。
+  static const importIcon = download;
+
+  /// 导出：上箭头离开托盘（方向向上向外）。
+  static const exportIcon = Glyph([
+    GlyphPolyline([
+      GlyphVertex(12, 15),
+      GlyphVertex(12, 4),
+    ], role: GlyphRole.line),
+    GlyphPolyline([
+      GlyphVertex(6.5, 9),
+      GlyphVertex(12, 3.5, 0.4),
+      GlyphVertex(17.5, 9),
+    ], role: GlyphRole.line),
+    GlyphPolyline([
+      GlyphVertex(4, 17),
+      GlyphVertex(4, 19.5, 1.5),
+      GlyphVertex(20, 19.5, 1.5),
+      GlyphVertex(20, 17),
+    ], role: GlyphRole.line),
+  ]);
+
   /// 设置：多边形齿轮（8 齿轮廓 + 中心圆，简洁线条）。
   static const settings = Glyph([
     GlyphPolyline(
@@ -78,11 +100,36 @@ abstract final class AppGlyphs {
     GlyphCircle(12, 7.8, 0.4, solid: true),
   ]);
 
+  /// 翻译：地球经纬线（顶栏/浏览器工具栏翻译按钮）。
+  static const translate = Glyph([
+    GlyphCircle(12, 12, 8.5, role: GlyphRole.line),
+    GlyphPolyline([
+      GlyphVertex(3.5, 12),
+      GlyphVertex(20.5, 12),
+    ], role: GlyphRole.line),
+    GlyphPolyline([
+      GlyphVertex(12, 3.5),
+      GlyphVertex(9, 8),
+      GlyphVertex(9, 16),
+      GlyphVertex(12, 20.5),
+      GlyphVertex(15, 16),
+      GlyphVertex(15, 8),
+      GlyphVertex(12, 3.5),
+    ], role: GlyphRole.line),
+  ]);
+
   static const plus = Glyph([
     GlyphPolyline([
       GlyphVertex(12, 5),
       GlyphVertex(12, 19),
     ], role: GlyphRole.line),
+    GlyphPolyline([
+      GlyphVertex(5, 12),
+      GlyphVertex(19, 12),
+    ], role: GlyphRole.line),
+  ]);
+
+  static const minus = Glyph([
     GlyphPolyline([
       GlyphVertex(5, 12),
       GlyphVertex(19, 12),
@@ -295,7 +342,27 @@ abstract final class AppGlyphs {
         GlyphVertex(9.6, 9.2, 0.8),
       ],
       closed: true,
-      role: GlyphRole.line,
+      role: GlyphRole.body,
+    ),
+  ]);
+
+  /// 点赞：爱心（表示不错，弱于星标/下载强信号）。
+  static const heart = Glyph([
+    GlyphPolyline(
+      [
+        GlyphVertex(12, 20, 1.5),
+        GlyphVertex(4.5, 13.5, 2.5),
+        GlyphVertex(4, 8.5, 2.5),
+        GlyphVertex(7, 5.5, 2),
+        GlyphVertex(10, 6, 1.5),
+        GlyphVertex(12, 8.5, 1),
+        GlyphVertex(14, 6, 1.5),
+        GlyphVertex(17, 5.5, 2),
+        GlyphVertex(20, 8.5, 2.5),
+        GlyphVertex(19.5, 13.5, 2.5),
+      ],
+      closed: true,
+      role: GlyphRole.body,
     ),
   ]);
 
@@ -312,7 +379,7 @@ abstract final class AppGlyphs {
 
   /// 已装：手机。
   static const phone = Glyph([
-    GlyphBox(7, 3, 17, 21, 2.2),
+    GlyphBox(7, 3, 17, 21, 2.2, role: GlyphRole.line),
     GlyphPolyline([
       GlyphVertex(10.8, 18.2),
       GlyphVertex(13.2, 18.2),
@@ -344,5 +411,27 @@ abstract final class AppGlyphs {
       GlyphVertex(12, 4.5, 0.4),
       GlyphVertex(18.5, 11),
     ], role: GlyphRole.line),
+  ]);
+
+  /// 分支：左主干 + 右分叉（Git 分支语义）。
+  static const branch = Glyph([
+    GlyphCircle(6.5, 5.5, 2.4, role: GlyphRole.line),
+    GlyphCircle(6.5, 18.5, 2.4, role: GlyphRole.line),
+    GlyphCircle(17.5, 7.5, 2.4, role: GlyphRole.line),
+    GlyphPolyline([
+      GlyphVertex(6.5, 7.9),
+      GlyphVertex(6.5, 16.1),
+    ], role: GlyphRole.line),
+    GlyphPath(
+      'M17.5 9.9c0 3.4-3.2 4.1-6.4 4.6-2 .3-3.4 1-4.6 2.2',
+      role: GlyphRole.line,
+    ),
+  ]);
+
+  /// 受保护：锁（锁体 + 锁梁 + 锁孔）。
+  static const lock = Glyph([
+    GlyphBox(5.5, 10.5, 18.5, 20, 2),
+    GlyphPath('M8.5 10.5V8a3.5 3.5 0 0 1 7 0v2.5', role: GlyphRole.line),
+    GlyphCircle(12, 15.2, 0.5, solid: true),
   ]);
 }

@@ -1,10 +1,11 @@
 name: gitapps
-description: "GitApps（Flutter + prism_ui UI2 真重写，功能对照 komi-store）"
+description: "GitApps v1.8.0.2 正式版（Flutter + prism_ui，功能对照 komi-store）"
 publish_to: 'none'
 
-# 开发者预览版3·UI2（versionName 在 android/app/build.gradle.kts 里定版，
-# 这里的 build number 即 versionCode）
-version: 1.0.0+17
+# v1.8.0.2 正式版（versionName=1.8.0.2 在 android/app/build.gradle.kts
+# 里定版；pubspec 版本须为三段 semver，这里写 1.8.0，build number
+# 即 versionCode，须与 Gradle versionCode 一致）
+version: 1.8.0+115
 
 environment:
   sdk: ^3.14.4
@@ -15,9 +16,11 @@ dependencies:
     sdk: flutter
   flutter_localizations:
     sdk: flutter
-  # UI2 界面库 prism_ui v0.2.0（GPL-3.0），源码自包含在 third_party/
+  # 界面库 prism_ui v0.2.0（GPL-3.0），源码自包含在 third_party/
   prism_ui:
     path: third_party/prism_ui
+  # SHA-256 现成包（BSD-3-Clause），替代自写哈希
+  crypto: ^3.0.7
 
 dev_dependencies:
   flutter_test:
@@ -28,3 +31,4 @@ flutter:
   uses-material-design: false
   assets:
     - assets/licenses/
+    - assets/recognition_db.txt
