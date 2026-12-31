@@ -11,10 +11,10 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Generate app_icon.ico from Android launcher png
+      - name: Restore app_icon.ico from base64
         shell: pwsh
         run: |
-          python -c "import struct; png=open('android/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png','rb').read(); w,h=struct.unpack('>II',png[16:24]); ico=struct.pack('<HHH',0,1,1)+bytes([w%256,h%256,0,0])+struct.pack('<HHII',1,32,len(png),22)+png; open('windows/runner/resources/app_icon.ico','wb').write(ico); print('ico',w,h,len(ico))"
+          python -c "import base64; open('windows/runner/resources/app_icon.ico','wb').write(base64.b64decode(open('windows/runner/resources/app_icon.ico.b64').read())); print('ico restored')"
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: '3.50.4'
