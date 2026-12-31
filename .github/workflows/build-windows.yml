@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
   push:
     branches: ['windows-flutter-ci']
-    paths: ['lib/**', 'windows/**', 'pubspec.yaml', 'third_party/**', '.github/workflows/build-windows.yml']
+    paths: ['lib/**', 'windows/**', 'pubspec.yaml', 'third_party/**', 'installer/**', '.github/workflows/build-windows.yml']
 permissions:
   contents: read
 jobs:
@@ -24,16 +24,70 @@ jobs:
       - run: flutter pub get
       - run: flutter analyze lib
       - run: flutter build windows --release -v
-      - name: Package zip + sha256
+      - name: Stage release
         shell: pwsh
         run: |
-          Compress-Archive -Path build/windows/x64/runner/Release/* -DestinationPath GitApps-Flutter-Windows.zip
-          (Get-FileHash GitApps-Flutter-Windows.zip -Algorithm SHA256).Hash | Out-File GitApps-Flutter-Windows.zip.sha256
-          Get-Content GitApps-Flutter-Windows.zip.sha256
+          $ErrorActionPreference = 'Stop'
+          $release = 'build/windows/x64/runner/Release'
+          $dlls = @('MSVCP140.dll', 'VCRUNTIME140.dll', 'VCRUNTIME140_1.dll')
+          foreach ($dll in $dlls) {
+            $candidates = @()
+            $candidates += @(Get-ChildItem -Path 'C:\Program Files\Microsoft Visual Studio\*\*\VC\Redist\MSVC\*\x64\Microsoft.VC*.CRT' -Filter $dll -Recurse -ErrorAction SilentlyContinue)
+            $candidates += @(Get-ChildItem -Path 'C:\Program Files (x86)\Microsoft Visual Studio\*\*\VC\Redist\MSVC\*\x64\Microsoft.VC*.CRT' -Filter $dll -Recurse -ErrorAction SilentlyContinue)
+            $source = $candidates | Sort-Object FullName -Descending | Select-Object -First 1
+            if (-not $source) {
+              $systemDll = Join-Path $env:WINDIR "System32\$dll"
+              if (Test-Path $systemDll) { $source = Get-Item $systemDll }
+            }
+            if (-not $source) { throw "VC runtime DLL not found: $dll" }
+            Write-Host "Copying $dll from $($source.FullName)"
+            Copy-Item -Path $source.FullName -Destination (Join-Path $release $dll) -Force
+          }
+          if (Test-Path 'stage') { Remove-Item 'stage' -Recurse -Force }
+          New-Item -ItemType Directory -Path 'stage/GitApps' -Force | Out-Null
+          Copy-Item -Path "$release/*" -Destination 'stage/GitApps' -Recurse -Force
+          if (Test-Path 'GitApps-Flutter-Windows.zip') { Remove-Item 'GitApps-Flutter-Windows.zip' -Force }
+          Compress-Archive -Path 'stage/GitApps' -DestinationPath 'GitApps-Flutter-Windows.zip'
+          (Get-FileHash 'GitApps-Flutter-Windows.zip' -Algorithm SHA256).Hash | Out-File 'GitApps-Flutter-Windows.zip.sha256'
+          Get-Content 'GitApps-Flutter-Windows.zip.sha256'
+      - name: Build Inno Setup installer
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function Find-Iscc {
+            $cmd = Get-Command iscc -ErrorAction SilentlyContinue
+            if ($cmd) { return $cmd.Source }
+            $known = @(
+              "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
+              "$env:ProgramFiles\Inno Setup 6\ISCC.exe",
+              "${env:ProgramFiles(x86)}\Inno Setup 5\ISCC.exe",
+              "$env:ProgramFiles\Inno Setup 5\ISCC.exe"
+            )
+            foreach ($path in $known) {
+              if ($path -and (Test-Path $path)) { return $path }
+            }
+            return $null
+          }
+          $iscc = Find-Iscc
+          if (-not $iscc) {
+            choco install innosetup -y --no-progress
+            if ($LASTEXITCODE -ne 0) { throw "choco install innosetup failed with exit code $LASTEXITCODE" }
+            $iscc = Find-Iscc
+          }
+          if (-not $iscc) { throw 'ISCC.exe not found after installing Inno Setup' }
+          Write-Host "Using ISCC: $iscc"
+          & $iscc '/DAppVersion=0.2.0' 'installer\gitapps.iss'
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed with exit code $LASTEXITCODE" }
+          $setup = 'dist/GitApps-Setup-0.2.0.exe'
+          if (-not (Test-Path $setup)) { throw "Installer not found: $setup" }
+          (Get-FileHash $setup -Algorithm SHA256).Hash | Out-File "$setup.sha256"
+          Get-Content "$setup.sha256"
       - uses: actions/upload-artifact@v4
         with:
           name: GitApps-Flutter-Windows
           path: |
             GitApps-Flutter-Windows.zip
             GitApps-Flutter-Windows.zip.sha256
+            dist/GitApps-Setup-0.2.0.exe
+            dist/GitApps-Setup-0.2.0.exe.sha256
           retention-days: 14
