@@ -589,8 +589,9 @@ int relatedScore(Repo seed, Repo repo) {
     final days = DateTime.now().difference(pushed).inDays;
     if (days <= 90) {
       score += 10;
-    } else if (days <= 365)
+    } else if (days <= 365) {
       score += 4;
+    }
   }
   // 中文简介对大陆用户更易懂，小幅加分。
   if (RegExp(r'[\u4e00-\u9fff]').hasMatch(repo.description)) score += 6;
