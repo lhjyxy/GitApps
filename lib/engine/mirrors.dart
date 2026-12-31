@@ -2469,7 +2469,7 @@ List<Mirror> sortMirrorsByLatency(List<Mirror> mirrors) {
 /// mirrors/accelerator，本文件直引 Api 会成循环依赖，故在此
 /// 存同值常量供镜像/加速探针共用；升版本号改 Api.userAgent
 /// 时须同步改这里（translate.dart 的 UA 同理）。
-const routeProbeUserAgent = 'GitApps/1.8.0.7 (Android)';
+const routeProbeUserAgent = 'GitApps/1.8.0.7 (Windows)';
 
 /// 探针判通判据（镜像/加速共用）：仅 HTTP 200/206 且响应
 /// 不是 text/html 才算通。旧判据只排除 403/429/5xx，404/

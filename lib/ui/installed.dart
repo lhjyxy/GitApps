@@ -4,13 +4,11 @@ library;
 
 import 'dart:async';
 
-import 'package:flutter/services.dart' show PlatformException;
 import 'package:flutter/widgets.dart';
 import 'package:prism_ui/icons/icons.dart';
 import 'package:prism_ui/prism_ui.dart';
 
 import '../engine/api.dart';
-import '../engine/apk_extract.dart';
 import '../engine/hidden_apps.dart';
 import '../engine/install_collect.dart';
 import '../engine/models.dart';
@@ -1703,220 +1701,15 @@ class _InstalledPageState extends State<InstalledPage> {
     );
   }
 
-  final Set<String> _extractingPackages = {};
-
-  /// 提取 APK 到 Downloads/GitApps（单包 .apk，有 splits
-  /// 打包 .apks）：进度弹窗真实字节，完成可打开/分享文件/
-  /// 分享仓库链接，失败如实提示。独立入口，不影响识别与更新。
-  /// 分享/提取入口：弹窗三项不重复——分享 APK 文件（提取后
-  /// 以文件形式系统分享）、分享仓库链接、保存到下载目录。
+  /// Windows 分享：复制/分享仓库链接（APK 提取已删除）。
   Future<void> _shareSheet(InstalledApp app) async {
-    tapHaptic();
     final linked = state.linkedFullName(app);
-    final action = await showSheet<String>(
-      context: context,
-      builder: (sheetContext) => Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          DecorationListItem(
-            leading: const GlyphIcon(AppGlyphs.share),
-            title: Text(tr('分享 APK 文件', 'Share APK file')),
-            subtitle: Text(
-              tr(
-                '提取后以文件形式分享（有分包打包 .apks）',
-                'Extract then share as a file (.apks bundle with splits)',
-              ),
-            ),
-            onPressed: () => Navigator.of(sheetContext).pop('shareFile'),
-          ),
-          DecorationListItem(
-            leading: const GlyphIcon(AppGlyphs.link),
-            title: Text(tr('分享仓库链接', 'Share repository link')),
-            subtitle: Text(
-              linked ??
-                  tr(
-                    '未关联仓库，分享应用名与包名',
-                    'No linked repo; share name and package',
-                  ),
-            ),
-            onPressed: () => Navigator.of(sheetContext).pop('shareLink'),
-          ),
-          DecorationListItem(
-            leading: const GlyphIcon(AppGlyphs.download),
-            title: Text(tr('保存到下载目录', 'Save to Downloads')),
-            subtitle: Text(
-              tr(
-                '提取 APK 到 Downloads/GitApps',
-                'Extract APK to Downloads/GitApps',
-              ),
-            ),
-            onPressed: () => Navigator.of(sheetContext).pop('save'),
-          ),
-        ],
-      ),
+    final ok = await PlatformBridge.instance.shareText(
+      installedShareText(app, linkedFullName: linked),
+      title: app.label,
     );
-    if (!mounted || action == null) return;
-    switch (action) {
-      case 'shareFile':
-        await _extractApk(app, shareAfter: true);
-      case 'shareLink':
-        final ok = await PlatformBridge.instance.shareText(
-          installedShareText(app, linkedFullName: linked),
-          title: app.label,
-        );
-        if (!ok && mounted) {
-          showBanner(context, tr('分享失败', 'Failed to share'), error: true);
-        }
-      case 'save':
-        await _extractApk(app);
-    }
-  }
-
-  Future<void> _extractApk(InstalledApp app, {bool shareAfter = false}) async {
-    tapHaptic();
-    setState(() => _extractingPackages.add(app.packageName));
-    showBanner(
-      context,
-      shareAfter
-          ? tr(
-              '正在提取 ${app.label} 准备分享…',
-              'Extracting ${app.label} for sharing…',
-            )
-          : tr(
-              '正在提取 ${app.label} 到 Downloads/GitApps…',
-              'Extracting ${app.label} to Downloads/GitApps…',
-            ),
-    );
-    void onProgress() {
-      final p = PlatformBridge.instance.extractProgress.value[app.packageName];
-      if (p == null || !mounted || p.$2 <= 0) return;
-      final pct = (p.$1 * 100 / p.$2).clamp(0, 100).round();
-      showBanner(
-        context,
-        tr(
-          '提取 ${app.label} $pct%（${formatBytes(p.$1)} / ${formatBytes(p.$2)}）',
-          'Extracting ${app.label} $pct% (${formatBytes(p.$1)} / ${formatBytes(p.$2)})',
-        ),
-      );
-    }
-
-    PlatformBridge.instance.extractProgress.addListener(onProgress);
-    try {
-      // 分享提取走临时目录（分享后宽限清理，选项同
-      // 「安装完成后删除安装包」）；保存到下载目录是
-      // 用户文件，不自动删。
-      final result = await PlatformBridge.instance.extractApk(
-        app.packageName,
-        extractApkBaseName(app),
-        temp: shareAfter,
-      );
-      if (!mounted) return;
-      if (result == null) {
-        showBanner(
-          context,
-          tr('提取失败，请重试', 'Extraction failed, please retry'),
-          error: true,
-        );
-        return;
-      }
-      if (shareAfter) {
-        final ok = await PlatformBridge.instance.shareExtracted(
-          result.uri,
-          result.name,
-        );
-        if (ok) {
-          // 分享面板已拉起：完成/取消无可靠回调区分，
-          // 宽限期后清临时包，不立即删防接收方没读完。
-          state.scheduleShareTempCleanup();
-        } else {
-          // 面板没拉起，没人读文件，临时包直接清。
-          if (state.settings.deletePackageAfterInstall) {
-            await PlatformBridge.instance.deleteShareTemp(result.name);
-          }
-          if (mounted) {
-            showBanner(context, tr('分享失败', 'Share failed'), error: true);
-          }
-        }
-        return;
-      }
-      final linked = state.linkedFullName(app);
-      final action = await showFloatingDialog<String>(
-        context: context,
-        child: AlertDialog(
-          title: tr('提取完成', 'Extraction complete'),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(context).pop('open'),
-              child: Text(tr('打开', 'Open')),
-            ),
-            TextButton(
-              onPressed: () => Navigator.of(context).pop('shareFile'),
-              child: Text(tr('分享文件', 'Share file')),
-            ),
-            if (linked != null)
-              TextButton(
-                onPressed: () => Navigator.of(context).pop('shareLink'),
-                child: Text(tr('分享链接', 'Share link')),
-              ),
-            TextButton(
-              onPressed: () => Navigator.of(context).pop(),
-              child: Text(tr('关闭', 'Close')),
-            ),
-          ],
-          child: Text(
-            '${result.name}\n'
-            '${formatBytes(result.size)} · ${result.location}'
-            '${result.isBundle ? tr('\n含 ${result.splitCount} 个分包，已打包为 .apks，完整安装需整包', '\nIncludes ${result.splitCount} splits packed as .apks; install the whole bundle') : ''}',
-          ),
-        ),
-      );
-      if (!mounted) return;
-      final ok = switch (action) {
-        'open' => await PlatformBridge.instance.openExtracted(
-          result.uri,
-          result.name,
-        ),
-        'shareFile' => await PlatformBridge.instance.shareExtracted(
-          result.uri,
-          result.name,
-        ),
-        'shareLink' => await PlatformBridge.instance.shareText(
-          installedShareText(app, linkedFullName: linked),
-          title: app.label,
-        ),
-        _ => true,
-      };
-      if (!ok && mounted) {
-        showBanner(
-          context,
-          tr('打开/分享失败，文件已在下载目录', 'Open/share failed; file is in Downloads'),
-          error: true,
-        );
-      }
-    } on PlatformException catch (e) {
-      if (mounted) {
-        showBanner(
-          context,
-          tr(
-            '提取失败：${extractFailureReason(e.message)}',
-            'Extraction failed: ${e.message ?? ''}',
-          ),
-          error: true,
-        );
-      }
-    } catch (_) {
-      if (mounted) {
-        showBanner(
-          context,
-          tr('提取失败，请重试', 'Extraction failed, please retry'),
-          error: true,
-        );
-      }
-    } finally {
-      PlatformBridge.instance.extractProgress.removeListener(onProgress);
-      if (mounted) {
-        setState(() => _extractingPackages.remove(app.packageName));
-      }
+    if (!ok && mounted) {
+      showBanner(context, tr('分享失败', 'Failed to share'), error: true);
     }
   }
 
@@ -2355,6 +2148,7 @@ class _InstalledPageState extends State<InstalledPage> {
 
 /// 识别候选列表：全量可滚 + 库内可见滚动条；右侧跳转按钮触控区 56、
 /// 图标放大并靠右，文字左移扩宽；行点确认与按钮防误触分离不变。
+
 class _CandidateList extends StatefulWidget {
   const _CandidateList({
     required this.app,
@@ -2374,6 +2168,7 @@ class _CandidateList extends StatefulWidget {
   @override
   State<_CandidateList> createState() => _CandidateListState();
 }
+
 
 class _CandidateListState extends State<_CandidateList> {
   final _controller = ScrollController();

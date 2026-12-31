@@ -2,7 +2,6 @@
 /// 设置页（功能→个性化→高级→其他）+ 关于页。全部做实、即时生效。
 library;
 
-import 'package:flutter/foundation.dart' show TargetPlatform, defaultTargetPlatform;
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:prism_ui/icons/icons.dart';
@@ -1941,45 +1940,6 @@ class _SettingsPageState extends State<SettingsPage> {
             }
           },
         ),
-        if (settings.backgroundAutoUpdate &&
-            defaultTargetPlatform != TargetPlatform.windows)
-          DecorationListItem(
-            leading: const GlyphIcon(AppGlyphs.info),
-            title: Text(
-              tr('电池优化豁免（保活）', 'Battery Optimization Waiver (Keep Alive)'),
-            ),
-            subtitle: Text(
-              tr(
-                '允许后台运行，避免系统杀掉定时任务',
-                'Allow background running to prevent the system from killing scheduled tasks',
-              ),
-            ),
-            trailing: const GlassChevron(),
-            onPressed: () async {
-              final exempt = await PlatformBridge.instance.isBatteryExempt();
-              if (exempt) {
-                if (mounted) {
-                  showBanner(
-                    context,
-                    tr('已豁免电池优化', 'Battery optimization exempted'),
-                  );
-                }
-              } else {
-                final opened = await PlatformBridge.instance
-                    .openBatterySettings();
-                if (!opened && mounted) {
-                  showBanner(
-                    context,
-                    tr(
-                      '打开电池优化设置失败',
-                      'Failed to open battery optimization settings',
-                    ),
-                    error: true,
-                  );
-                }
-              }
-            },
-          ),
         if (settings.backgroundAutoUpdate)
           DecorationListItem(
             leading: const GlyphIcon(AppGlyphs.info),
@@ -3196,58 +3156,6 @@ class _SettingsPageState extends State<SettingsPage> {
           ),
           value: settings.reduceMotion,
           onChanged: (v) => _update((s) => s.reduceMotion = v),
-        ),
-        if (defaultTargetPlatform != TargetPlatform.windows)
-          _switchRow(
-          glyph: AppGlyphs.info,
-          title: tr('振动反馈', 'Vibration feedback'),
-          subtitle: tr(
-            '点击/切换/下载完成/安装成功/失败分级振动；转子马达（无振幅控制）默认关闭，手动打开才振',
-            'Graded vibration for taps/switches/download done/install success/failure; rotor motors (no amplitude control) are off by default until you turn this on',
-          ),
-          value: settings.haptics,
-          onChanged: (v) {
-            _update((s) {
-              s.haptics = v;
-              s.hapticsExplicit = true;
-            });
-            hapticsEnabled = v;
-            if (v) tapHaptic();
-          },
-        ),
-        if (defaultTargetPlatform != TargetPlatform.windows)
-          DecorationListItem(
-          leading: const GlyphIcon(AppGlyphs.info),
-          title: Text(tr('振动强度', 'Vibration intensity')),
-          subtitle: Text(
-            [
-              tr('轻', 'Light'),
-              tr('中', 'Medium'),
-              tr('强', 'Strong'),
-            ][settings.hapticIntensity.clamp(1, 3) - 1],
-          ),
-          trailing: GlassChevron(
-            label: [
-              tr('轻', 'Light'),
-              tr('中', 'Medium'),
-              tr('强', 'Strong'),
-            ][settings.hapticIntensity.clamp(1, 3) - 1],
-          ),
-          onPressed: () async {
-            final i = await showChoiceSheet(
-              context,
-              title: tr('振动强度', 'Vibration intensity'),
-              labels: [tr('轻', 'Light'), tr('中', 'Medium'), tr('强', 'Strong')],
-              current: settings.hapticIntensity.clamp(1, 3) - 1,
-            );
-            if (i != null) {
-              _update((s) {
-                s.hapticIntensity = i + 1;
-                s.hapticsExplicit = true;
-              });
-              tapHaptic();
-            }
-          },
         ),
         DecorationListItem(
           leading: const GlyphIcon(AppGlyphs.info),

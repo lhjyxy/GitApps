@@ -495,6 +495,36 @@ void TrayAdd(HWND hwnd) {
   ::Shell_NotifyIconW(NIM_ADD, &nid);
 }
 
+bool RunHidden(const std::wstring& cmd) {
+  STARTUPINFOW si{}; si.cb = sizeof(si); si.dwFlags = STARTF_USESHOWWINDOW;
+  si.wShowWindow = SW_HIDE;
+  PROCESS_INFORMATION pi{};
+  std::wstring mutable_cmd = cmd;
+  if (!::CreateProcessW(nullptr, mutable_cmd.data(), nullptr, nullptr, FALSE,
+                        CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi))
+    return false;
+  ::WaitForSingleObject(pi.hProcess, 15000);
+  DWORD code = 1; ::GetExitCodeProcess(pi.hProcess, &code);
+  ::CloseHandle(pi.hThread); ::CloseHandle(pi.hProcess);
+  return code == 0;
+}
+bool SetBackgroundTask(bool enabled) {
+  if (!enabled)
+    return RunHidden(L"schtasks /Delete /TN GitAppsUpdateCheck /F") || true;
+  wchar_t exe[MAX_PATH]{}; ::GetModuleFileNameW(nullptr, exe, MAX_PATH);
+  std::wstring cmd = L"schtasks /Create /TN GitAppsUpdateCheck /SC DAILY /ST 09:00 /F /TR \"" ;
+  cmd += exe; cmd += L" --background-check\"";
+  return RunHidden(cmd);
+}
+bool ShowTrayNotification(HWND hwnd, const std::wstring& title,
+                          const std::wstring& body) {
+  if (!hwnd) return false;
+  NOTIFYICONDATAW nid{}; nid.cbSize = sizeof(nid); nid.hWnd = hwnd;
+  nid.uID = kTrayId; nid.uFlags = NIF_INFO; nid.dwInfoFlags = NIIF_INFO;
+  wcsncpy_s(nid.szInfoTitle, title.c_str(), _TRUNCATE);
+  wcsncpy_s(nid.szInfo, body.c_str(), _TRUNCATE);
+  return ::Shell_NotifyIconW(NIM_MODIFY, &nid) != 0;
+}
 void TrayRemove(HWND hwnd) {
   NOTIFYICONDATAW nid{};
   nid.cbSize = sizeof(nid);
@@ -850,7 +880,7 @@ PlatformBridge::PlatformBridge(flutter::BinaryMessenger* messenger, HWND window)
             taskbar->Release();
           }
           result->Success(EncodableValue(ok));
-        } else if (m == "vibratorInfo") {
+        } else if (m == "vibratorInfoRemoved") {
           result->Success(EncodableValue(EncodableMap{
               {EncodableValue("hasVibrator"), EncodableValue(false)},
               {EncodableValue("hasAmplitudeControl"), EncodableValue(false)}}));
@@ -922,10 +952,15 @@ PlatformBridge::PlatformBridge(flutter::BinaryMessenger* messenger, HWND window)
         } else if (m == "vibrate" ||
                    m == "openQqGroup" || m == "openBatterySettings" ||
                    m == "openDefaultLinkSettings" ||
-                   m == "preloadGithubWeb" ||
-                   m == "setBackgroundAutoUpdate") {
-          (void)ArgBool(args, "enabled");
+                   m == "preloadGithubWeb") {
           result->Success(EncodableValue(false));
+        } else if (m == "setBackgroundAutoUpdate") {
+          result->Success(
+              EncodableValue(SetBackgroundTask(ArgBool(args, "enabled"))));
+        } else if (m == "showNotification") {
+          result->Success(EncodableValue(ShowTrayNotification(
+              g_window, Utf8ToWide(ArgString(args, "title")),
+              Utf8ToWide(ArgString(args, "body")))));
         } else if (m == "networkMeteredOrWeak") {
           result->Success(EncodableValue(false));
         } else if (m == "setGithubWebPreloadPaused") {

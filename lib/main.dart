@@ -606,7 +606,7 @@ class _HomeState extends State<_Home> {
   /// 侧边栏展开态（Windows 恒定侧边栏，标签栏已删）（组件库 NavigationSidebar 现成形态：
   /// 展开 220 图标+文字整块贴边，收起 48 只图标；切换钮
   /// 原地变宽，与 prism demo 同接法）。默认收起（用户定版）。
-  bool _sidebarExpanded = false;
+  bool _sidebarExpanded = true; // Windows 桌面默认展开，窄窗自动折叠
   final _bodyKey = GlobalKey();
 
   /// 已访问页集合：6 页不全预建（启动不多路网络），
@@ -746,6 +746,38 @@ class _HomeState extends State<_Home> {
             () => SettingsPage(state: state, category: 'personalization'),
           ),
         ),
+      AppTonalButton(
+        layer: GlassLayer.floating,
+        size: TonalButtonSize.bar,
+        glyph: Glyphs.search,
+        label: tr('搜索 Ctrl+K', 'Search Ctrl+K'),
+        onPressed: () => onTabChanged(1),
+      ),
+      AppTonalButton(
+        layer: GlassLayer.floating,
+        size: TonalButtonSize.bar,
+        label: switch (settings.themeMode) {
+          'light' => tr('浅色', 'Light'),
+          'dark' => tr('深色', 'Dark'),
+          'pureBlack' => tr('纯黑', 'Pure black'),
+          _ => tr('跟随系统', 'System'),
+        },
+        onPressed: () => state.updateSettings((x) {
+          x.themeMode = switch (x.themeMode) {
+            'system' => 'light',
+            'light' => 'dark',
+            'dark' => 'pureBlack',
+            _ => 'system',
+          };
+        }),
+      ),
+      AppTonalButton(
+        layer: GlassLayer.floating,
+        size: TonalButtonSize.bar,
+        glyph: AppGlyphs.settings,
+        label: tr('设置', 'Settings'),
+        onPressed: () => onTabChanged(4),
+      ),
       // 主页更新提示已砍（用户定版）：更新只在应用库徽标/内显示。
     ];
     final scaffold = PrismScaffold(
@@ -757,13 +789,13 @@ class _HomeState extends State<_Home> {
         context,
         AppBar(
           // 横屏顶栏遮挡压缩到特别小：工具栏 40，不挤压内容。
-          toolbarHeight: landscape ? 32 : 40,
+          toolbarHeight: 48, // Fluent 命令栏恒定高度
           // 顶栏尽量小：单行标题，不叠副标题占高。
           title: Text(titles[effectiveTab]),
           actions: topActions,
         ),
-        // 横屏无顶栏：内容贴状态栏，空白砍掉。
-        hidden: landscape,
+        // Windows 桌面恒定标题/命令栏，不随宽高隐藏。
+        hidden: false,
       ),
       body: Stack(
         children: [
@@ -869,8 +901,8 @@ class _HomeState extends State<_Home> {
             ),
         ],
       ),
-      foot: const SizedBox.shrink(),
-      footInset: 0,
+      foot: _WindowsStatusBar(state: state, tabTitle: titles[effectiveTab]),
+      footInset: 28,
     );
     // 桌面快捷键：Ctrl+1..7 切页、Ctrl+K 搜索。
     return CallbackShortcuts(
@@ -883,6 +915,12 @@ class _HomeState extends State<_Home> {
               onTabChanged(i),
         const SingleActivator(LogicalKeyboardKey.keyK, control: true): () =>
             onTabChanged(1),
+        const SingleActivator(LogicalKeyboardKey.keyF, control: true): () =>
+            onTabChanged(1),
+        const SingleActivator(LogicalKeyboardKey.comma, control: true): () =>
+            onTabChanged(4),
+        const SingleActivator(LogicalKeyboardKey.keyL, control: true): () =>
+            onTabChanged(2),
       },
       child: Focus(autofocus: true, child: scaffold),
     );
@@ -981,6 +1019,64 @@ class _HomeState extends State<_Home> {
       expanded: sidebarExpanded,
       onSelected: (index) => onTabChanged(tabs[index]),
       onToggle: () => setState(() => _sidebarExpanded = !_sidebarExpanded),
+    );
+  }
+}
+
+/// Windows Fluent 状态栏：当前页、下载进度、更新数常驻底部，
+/// 三主题统一用 surfaceContainerLow 实色，不自绘控件。
+class _WindowsStatusBar extends StatelessWidget {
+  const _WindowsStatusBar({required this.state, required this.tabTitle});
+  final AppState state;
+  final String tabTitle;
+  @override
+  Widget build(BuildContext context) {
+    final scheme = context.colorScheme;
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: scheme.surfaceContainerLow,
+        border: Border(
+          top: BorderSide(color: scheme.outlineVariant, width: 0.5),
+        ),
+      ),
+      child: SizedBox(
+        height: 28,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12),
+          child: Row(
+            children: [
+              Text(tabTitle, style: AppTextStyle.footnote.of(context)),
+              const SizedBox(width: 16),
+              ValueListenableBuilder<DownloadState>(
+                valueListenable: state.download,
+                builder: (context, d, _) => Text(
+                  d.running && d.total > 0
+                      ? tr(
+                          '下载 ${(d.downloaded * 100 ~/ d.total)}%',
+                          'Downloading ${(d.downloaded * 100 ~/ d.total)}%',
+                        )
+                      : tr('就绪', 'Ready'),
+                  style: AppTextStyle.footnote.of(context),
+                ),
+              ),
+              const Spacer(),
+              if (state.apkUpdateBadgeCount > 0)
+                Text(
+                  tr(
+                    '${state.apkUpdateBadgeCount} 个更新',
+                    '${state.apkUpdateBadgeCount} updates',
+                  ),
+                  style: AppTextStyle.footnote.of(context),
+                ),
+              const SizedBox(width: 16),
+              Text(
+                'Ctrl+K / Ctrl+,',
+                style: AppTextStyle.footnote.of(context),
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 }

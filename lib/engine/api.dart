@@ -1109,7 +1109,7 @@ class Api {
       '/${Uri.encodeComponent(name)}?page=1&per_page=$releasesPerPage';
 
   /// HTTP 头只允许 ASCII，UA 含中文会 FormatException（预览版3 真机 bug）。
-  static const userAgent = 'GitApps/1.8.0.7 (Android)';
+  static const userAgent = 'GitApps/1.8.0.7 (Windows)';
 
   // 匿名 GitHub 搜索兜底缓存：key=归一查询，TTL 5 分钟，上限 20 条；
   // 只缓存非空结果，空结果/失败不缓存，避免串结果与空结果粘住。

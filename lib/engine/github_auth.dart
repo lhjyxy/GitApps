@@ -607,7 +607,7 @@ class GithubAuth {
 
   final HttpClient _client = HttpClient()
     ..connectionTimeout = const Duration(seconds: 15)
-    ..userAgent = 'GitApps (Android)';
+    ..userAgent = 'GitApps (Windows)';
 
   bool _polling = false;
   int _pollGeneration = 0;
@@ -635,7 +635,7 @@ class GithubAuth {
   HttpClient _loginClient({Set<HttpClient>? owner}) {
     final client = HttpClient()
       ..connectionTimeout = const Duration(seconds: 6)
-      ..userAgent = 'GitApps (Android)';
+      ..userAgent = 'GitApps (Windows)';
     _activeLoginClients.add(client);
     owner?.add(client);
     return client;
@@ -816,7 +816,7 @@ class GithubAuth {
   HttpClient _dohClient(List<String> ips, {int startIndex = 0}) {
     final client = HttpClient()
       ..connectionTimeout = const Duration(seconds: 8)
-      ..userAgent = 'GitApps (Android)';
+      ..userAgent = 'GitApps (Windows)';
     client.findProxy = (_) => 'DIRECT';
     var idx = startIndex;
     client.connectionFactory = (uri, proxyHost, proxyPort) async {
@@ -1604,7 +1604,7 @@ class GithubAuth {
       () async {
         final client = HttpClient()
           ..connectionTimeout = const Duration(seconds: 4)
-          ..userAgent = 'GitApps (Android)';
+          ..userAgent = 'GitApps (Windows)';
         try {
           // 发送前复核（审计 P0）：组装后配置已变则不发，
           // X-Accel-Key 不发给已停用线路。
@@ -1826,7 +1826,7 @@ class GithubAuth {
     if (mode != 'doh') {
       final client = HttpClient()
         ..connectionTimeout = const Duration(seconds: 6)
-        ..userAgent = 'GitApps (Android)';
+        ..userAgent = 'GitApps (Windows)';
       owner?.add(client);
       try {
         return await _apiOnce(token, method, path, client: client);

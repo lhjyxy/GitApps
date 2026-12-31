@@ -981,14 +981,6 @@ class _OnboardingPageState extends State<OnboardingPage> {
           ),
         ];
       case 4:
-        const methods = [
-          'auto',
-          'system',
-          'root',
-          'shizuku',
-          'dhizuku',
-          'thirdParty',
-        ];
         return [
           _accelSwitch(s),
           _switch(
@@ -1042,61 +1034,6 @@ class _OnboardingPageState extends State<OnboardingPage> {
                 suffixText: tr('线程', 'Thread'),
               );
               if (v != null) _update((x) => x.downloadThreads = v.round());
-            },
-          ),
-          _choice(
-            tr('安装方式', 'Installation method'),
-            s.installMethod == 'thirdParty' &&
-                    s.thirdPartyInstallerLabel.isNotEmpty
-                ? '${installMethodLabels[s.installMethod]}：${s.thirdPartyInstallerLabel}'
-                : installMethodLabels[s.installMethod] ?? _unknownValue,
-            [for (final m in methods) installMethodLabels[m]!],
-            methods.indexOf(s.installMethod),
-            (v) async {
-              if (methods[v] != 'thirdParty') {
-                _update((x) => x.installMethod = methods[v]);
-                return;
-              }
-              // 选第三方必须就地选安装器，未选不把方式改成第三方
-              // （旧逻辑选完每次安装都报还没选择安装器）。
-              final apps = await PlatformBridge.instance.installerApps();
-              if (!mounted) return;
-              if (apps == null || apps.isEmpty) {
-                showBanner(
-                  context,
-                  apps == null
-                      ? tr(
-                          '读取第三方安装器列表失败，请重试',
-                          'Failed to read third-party installers, please retry',
-                        )
-                      : tr(
-                          '没找到可用的第三方安装器应用',
-                          'No available third-party installer application found',
-                        ),
-                  error: true,
-                );
-                return;
-              }
-              final chosen = await showChoiceSheet(
-                context,
-                title: tr('选择第三方安装器', 'Choose a third-party installer'),
-                labels: [for (final a in apps) a.label],
-                subtitles: [for (final a in apps) a.packageName],
-                leadings: [
-                  for (final a in apps)
-                    AppIcon(packageName: a.packageName, size: 40),
-                ],
-                current: apps.indexWhere(
-                  (a) => a.packageName == s.thirdPartyInstallerPackage,
-                ),
-              );
-              if (chosen == null) return;
-              _update((x) {
-                x.installMethod = 'thirdParty';
-                x.thirdPartyInstallerPackage = apps[chosen].packageName;
-                x.thirdPartyInstallerLabel = apps[chosen].label;
-                x.thirdPartyInstallerActivity = apps[chosen].activityName;
-              });
             },
           ),
           _choice(

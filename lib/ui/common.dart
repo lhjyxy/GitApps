@@ -495,7 +495,7 @@ String autoRecognizeSubtitle({
 );
 
 /// 触感（设置开关真控制；关时不发任何触感）。
-bool hapticsEnabled = true;
+bool hapticsEnabled = false; // Windows 无振动
 
 /// 图标框设置（全局同步，设置页/main 写入）：0关闭 1默认 2极其明显；
 /// 颜色 0 跟随主题，其余 ARGB。真实生效于头像虚线框与应用图标实线框。
@@ -2235,7 +2235,7 @@ class RepoRow extends StatelessWidget {
               ],
             ),
     );
-    return Padding(
+    final padded = Padding(
       padding: compact
           ? EdgeInsets.zero
           : const EdgeInsets.fromLTRB(12, 4, 12, 4),
@@ -2246,6 +2246,48 @@ class RepoRow extends StatelessWidget {
               child: card,
             )
           : card,
+    );
+    // Windows 右键菜单（prism PopupMenu 现成件锚定指针）。
+    return GestureDetector(
+      behavior: HitTestBehavior.translucent,
+      onSecondaryTapDown: (d) => _showContextMenu(context, state, d.globalPosition),
+      child: padded,
+    );
+  }
+
+  void _showContextMenu(BuildContext context, AppState? state, Offset pos) {
+    final url = repo.htmlUrl.isNotEmpty
+        ? repo.htmlUrl
+        : 'https://github.com/${repo.fullName}';
+    Navigator.of(context).push<void>(
+      AnchoredPopupRoute<void>(
+        barrierLabel: repo.fullName,
+        placement: PopupPlacement.belowPoint,
+        anchorOf: () => pos & Size.zero,
+        builder: (ctx) => PopupMenu(
+          items: [
+            PopupMenuItem(
+              label: tr('打开详情', 'Open details'),
+              onPressed: onPressed,
+            ),
+            if (state != null)
+              PopupMenuItem(
+                label: state.isFavorite(repo.fullName)
+                    ? tr('取消收藏', 'Remove favorite')
+                    : tr('收藏', 'Favorite'),
+                onPressed: () => state.toggleFavorite(repo),
+              ),
+            PopupMenuItem(
+              label: tr('复制仓库链接', 'Copy repository link'),
+              onPressed: () => PlatformBridge.instance.shareText(url),
+            ),
+            PopupMenuItem(
+              label: tr('在浏览器打开', 'Open in browser'),
+              onPressed: () => PlatformBridge.instance.openUrl(url),
+            ),
+          ],
+        ),
+      ),
     );
   }
 

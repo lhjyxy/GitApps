@@ -1,12 +1,8 @@
 // GitApps · 作者 lhjyxy99（雪鉴憬潜）· github.com/lhjyxy
-/// 安卓平台通道：目录、已装应用、图标、安装/打开。
-/// Kotlin 侧在 android/app/src/main/kotlin/com/lhjyxy99/gitapps/。
+/// Windows 平台通道：目录、注册表应用库、图标、安装/打开。
 library;
 
-import 'apk_extract.dart';
-import 'l10n.dart';
 
-import 'package:flutter/foundation.dart' show ValueNotifier;
 import 'package:flutter/services.dart';
 
 import 'models.dart';
@@ -25,10 +21,6 @@ class PlatformBridge {
   /// Windows 拖拽到窗口的文件路径列表。
   void Function(List<String> paths)? onIncomingFiles;
 
-  /// 提取 APK 进度：包名 → (已复制, 总字节)，原生节流回调。
-  final ValueNotifier<Map<String, (int, int)>> extractProgress = ValueNotifier(
-    const {},
-  );
 
   static String _s(Object? v) => v is String ? v : '';
   static int _i(Object? v) => v is num ? v.toInt() : 0;
@@ -49,19 +41,6 @@ class PlatformBridge {
           final paths = raw.whereType<String>().toList();
           if (paths.isNotEmpty) onIncomingFiles?.call(paths);
         }
-      } else if (call.method == 'extractProgress') {
-        final args = call.arguments;
-        if (args is Map) {
-          final pkg = args['packageName'];
-          final copied = args['copied'];
-          final total = args['total'];
-          if (pkg is String && copied is num && total is num) {
-            extractProgress.value = {
-              ...extractProgress.value,
-              pkg: (copied.toInt(), total.toInt()),
-            };
-          }
-        }
       }
       return null;
     });
@@ -69,32 +48,6 @@ class PlatformBridge {
 
   Future<String?> supportDir() => _invokeString('supportDir');
 
-  /// 马达检测：(hasVibrator, hasAmplitudeControl)，读不到 (null,null)。
-  Future<(bool?, bool?)> vibratorInfo() async {
-    try {
-      final r = await _channel.invokeMethod<Map>('vibratorInfo');
-      if (r == null) return (null, null);
-      return (r['hasVibrator'] as bool?, r['hasAmplitudeControl'] as bool?);
-    } catch (_) {
-      return (null, null);
-    }
-  }
-
-  /// 分级振动：kind=tap/switchToggle/downloadDone/
-  /// installSuccess/failure，intensity 1轻/2中/3强。
-  Future<bool> vibrate(String kind, int intensity) async {
-    try {
-      return await _channel.invokeMethod<bool>('vibrate', {
-            'kind': kind,
-            'intensity': intensity,
-          }) ??
-          false;
-    } catch (_) {
-      return false;
-    }
-  }
-
-  /// 冷启动分享文件打开的待导入配置文本（取走即清）。
   Future<String?> takePendingImportText() =>
       _invokeString('takePendingImportText');
 
@@ -277,53 +230,6 @@ class PlatformBridge {
   /// [temp] 为真时提取到应用缓存临时目录供分享（到期自动
   /// 清，见 package_cleanup 宽限策略）；为假保存到
   /// Downloads/GitApps，是用户文件不自动删。
-  Future<ExtractApkResult?> extractApk(
-    String packageName,
-    String baseName, {
-    bool temp = false,
-  }) async {
-    final raw = await _channel.invokeMethod<dynamic>('extractApk', {
-      'packageName': packageName,
-      'baseName': baseName,
-      'temp': temp,
-    });
-    return ExtractApkResult.fromMap(raw);
-  }
-
-  /// 清理到期的分享临时包（只清缓存临时目录内超过
-  /// [minAgeMs] 的文件），返回清理个数。系统分享无可靠
-  /// 读完回调，调用方传宽限期，不立即删防分享失败。
-  Future<int> cleanupShareTemp(int minAgeMs) async {
-    try {
-      return await _channel.invokeMethod<int>('cleanupShareTemp', {
-            'minAgeMs': minAgeMs,
-          }) ??
-          0;
-    } on PlatformException {
-      return 0;
-    } on MissingPluginException {
-      return 0;
-    }
-  }
-
-  /// 删除单个分享临时包（分享面板没拉起/明确失败时用，
-  /// 原生只认临时目录内文件名，保存到下载的文件删不掉）。
-  Future<bool> deleteShareTemp(String name) =>
-      _invokeBool('deleteShareTemp', {'name': name});
-
-  Future<bool> shareExtracted(String uri, String name) =>
-      _invokeBool('shareExtracted', {'uri': uri, 'name': name});
-
-  Future<bool> openExtracted(String uri, String name) =>
-      _invokeBool('openExtracted', {'uri': uri, 'name': name});
-
-  Future<bool> installApk(String path) =>
-      _invokeBool('installApk', {'path': path});
-
-  // ---- Windows 安装链（原生 platform_bridge.cpp）----
-
-  /// Authenticode 状态：(status, signer)，status 为
-  /// signed/unsigned/invalid/unknown，明示不冒充。
   Future<(String, String)> authenticodeInfo(String path) async {
     try {
       final raw = await _channel.invokeMapMethod<dynamic, dynamic>(
@@ -379,6 +285,9 @@ class PlatformBridge {
     }
   }
 
+  Future<int> cleanupShareTemp(int minAgeMs) async => 0;
+  Future<bool> showNotification(String title, String body) =>
+      _invokeBool('showNotification', {'title': title, 'body': body});
   Future<bool> registerProtocol() => _invokeBool('registerProtocol', const {});
 
   /// 任务栏下载进度：value 0..1，负数清除。
@@ -386,10 +295,6 @@ class PlatformBridge {
       _invokeBool('taskbarProgress', {'value': value});
 
   /// 用其他应用打开 APK（系统选择器），自定义安装方式之一。
-  Future<bool> openApkWith(String path) =>
-      _invokeBool('openApkWith', {'path': path});
-
-  /// 只放行 http/https，拒绝 file/content/intent/javascript/data/blob 等。
   static bool isSafeWebUrl(String url) {
     final uri = Uri.tryParse(url.trim());
     return uri != null &&
@@ -621,178 +526,6 @@ class PlatformBridge {
     }
   }
 
-  /// 安装方式可用性真检测：Root/Shizuku 是否就绪。
-  Future<
-    ({
-      bool root,
-      bool rootPermission,
-      bool shizukuInstalled,
-      bool shizukuRunning,
-      bool shizukuPermission,
-      bool dhizukuInstalled,
-      bool dhizukuActive,
-      bool dhizukuPermission,
-      bool statusError,
-    })
-  >
-  installMethodStatus() async {
-    try {
-      final raw = await _channel.invokeMapMethod<dynamic, dynamic>(
-        'installMethodStatus',
-      );
-      return (
-        root: raw?['root'] == true,
-        rootPermission: raw?['rootPermission'] == true,
-        shizukuInstalled: raw?['shizukuInstalled'] == true,
-        shizukuRunning: raw?['shizukuRunning'] == true,
-        shizukuPermission: raw?['shizukuPermission'] == true,
-        dhizukuInstalled: raw?['dhizukuInstalled'] == true,
-        dhizukuActive: raw?['dhizukuActive'] == true,
-        dhizukuPermission: raw?['dhizukuPermission'] == true,
-        statusError: raw == null,
-      );
-    } on PlatformException {
-      return (
-        root: false,
-        rootPermission: false,
-        shizukuInstalled: false,
-        shizukuRunning: false,
-        shizukuPermission: false,
-        dhizukuInstalled: false,
-        dhizukuActive: false,
-        dhizukuPermission: false,
-        statusError: true,
-      );
-    } on MissingPluginException {
-      return (
-        root: false,
-        rootPermission: false,
-        shizukuInstalled: false,
-        shizukuRunning: false,
-        shizukuPermission: false,
-        dhizukuInstalled: false,
-        dhizukuActive: false,
-        dhizukuPermission: false,
-        statusError: true,
-      );
-    } on TypeError {
-      return (
-        root: false,
-        rootPermission: false,
-        shizukuInstalled: false,
-        shizukuRunning: false,
-        shizukuPermission: false,
-        dhizukuInstalled: false,
-        dhizukuActive: false,
-        dhizukuPermission: false,
-        statusError: true,
-      );
-    }
-  }
-
-  /// 自动申请安装权限并等待用户决定：root/shizuku/dhizuku/system。
-  /// 返回 (是否已授权, 说明)。已授权立即返回，不重复弹窗。
-  Future<(bool, String)> requestInstallPermission(String method) =>
-      _invokeInstall('requestInstallPermission', {'method': method});
-
-  /// 超级权限静默安装：返回 (成功, 错误说明)。未就绪明确报错不假装。
-  /// [signatureRiskConfirmed] 仅当用户已在风险弹窗点
-  /// 「无视风险继续安装」时为真，原生静默校验凭此放行
-  /// 签名类问题（包名/降级仍拦）；未确认绝不静默绕过。
-  Future<(bool, String)> rootInstall(
-    String path, {
-    bool signatureRiskConfirmed = false,
-  }) => _invokeInstall('rootInstall', {
-    'path': path,
-    'signatureRiskConfirmed': signatureRiskConfirmed,
-  });
-
-  /// Shizuku 静默安装：返回 (成功, 错误说明)。
-  Future<(bool, String)> shizukuInstall(
-    String path, {
-    bool signatureRiskConfirmed = false,
-  }) => _invokeInstall('shizukuInstall', {
-    'path': path,
-    'signatureRiskConfirmed': signatureRiskConfirmed,
-  });
-
-  /// Dhizuku 静默安装：返回 (成功, 错误说明)。
-  Future<(bool, String)> dhizukuInstall(
-    String path, {
-    bool signatureRiskConfirmed = false,
-  }) => _invokeInstall('dhizukuInstall', {
-    'path': path,
-    'signatureRiskConfirmed': signatureRiskConfirmed,
-  });
-
-  Future<(bool, String)> _invokeInstall(
-    String method,
-    Map<String, Object?> args,
-  ) async {
-    try {
-      final raw = await _channel.invokeMapMethod<dynamic, dynamic>(
-        method,
-        args,
-      );
-      return (raw?['ok'] == true, _s(raw?['error']));
-    } on PlatformException catch (e) {
-      return (false, e.message ?? tr('安装失败', 'Installation failed'));
-    } on MissingPluginException {
-      return (
-        false,
-        tr(
-          '当前平台不支持此安装方式',
-          'The current platform does not support this installation method',
-        ),
-      );
-    } on TypeError {
-      return (false, tr('安装通道返回异常', 'Installation channel returns exception'));
-    }
-  }
-
-  /// 已装的第三方安装器应用（能处理 APK 安装的应用）。
-  /// 返回 null 表示通道异常（与真没有第三方安装器区分）。
-  Future<List<({String label, String packageName, String activityName})>?>
-  installerApps() async {
-    try {
-      final raw = await _channel.invokeListMethod<dynamic>('installerApps');
-      if (raw == null) return null;
-      return raw
-          .whereType<Map>()
-          .map((m) {
-            final j = m.cast<dynamic, dynamic>();
-            return (
-              label: _s(j['label']),
-              packageName: _s(j['packageName']),
-              activityName: _s(j['activityName']),
-            );
-          })
-          .where((a) => a.packageName.isNotEmpty)
-          .toList();
-    } on PlatformException {
-      return null;
-    } on MissingPluginException {
-      return null;
-    } on TypeError {
-      return null;
-    }
-  }
-
-  /// 用指定第三方安装器打开 APK（activityName 非空时锁定组件）。
-  Future<bool> installWithPackage(
-    String path,
-    String packageName, {
-    String activityName = '',
-  }) => _invokeBool('installWithPackage', {
-    'path': path,
-    'packageName': packageName,
-    'activityName': activityName,
-  });
-
-  /// 后台自动下载安装开关同步（开=登记定时闹钟，关=完全取消）。
-  /// [immediateCheck] 只许用户手动开开关时传 true：立即启动
-  /// 前台服务检查一次。启动/引导页/导入恢复等同步一律 false，
-  /// 打开软件不启动前台服务、不建通知渠道，避免华为等 ROM
   /// 在引导页弹「是否允许发送通知」（通知权限已删除）。
   Future<bool> setBackgroundAutoUpdate(
     bool enabled, {
@@ -816,10 +549,6 @@ class PlatformBridge {
       return const {};
     }
   }
-
-  /// 电池优化豁免状态与系统设置真入口（后台保活引导）。
-  Future<bool> isBatteryExempt() => _invokeBool('isBatteryExempt', {});
-  Future<bool> openBatterySettings() => _invokeBool('openBatterySettings', {});
 
   /// 系统文件选择器保存备份文件；用户取消返回 false。
   Future<bool> exportBackupFile(String fileName, String content) =>
