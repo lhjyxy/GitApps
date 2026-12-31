@@ -13,6 +13,11 @@
 // lib/engine/platform.dart. Android-only concepts (Root/Shizuku/
 // Dhizuku/APK extraction/vibration) return explicit false/empty
 // results instead of pretending to succeed.
+// Window-message hook (tray, drag-drop, protocol forwarding)
+// called from Win32Window::MessageHandler.
+bool PlatformBridgeHandleMessage(HWND hwnd, UINT message, WPARAM wparam,
+                                 LPARAM lparam, LRESULT* result);
+
 class PlatformBridge {
  public:
   PlatformBridge(flutter::BinaryMessenger* messenger, HWND window);

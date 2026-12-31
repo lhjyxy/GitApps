@@ -11,6 +11,7 @@
 #include <wincrypt.h>
 #include <wintrust.h>
 #include <cwctype>
+#include "resource.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -445,13 +446,208 @@ bool RegisterProtocol() {
 }
 
 
+
+// ---- Tray / drag-drop / protocol forwarding / registry icon ----
+flutter::MethodChannel<EncodableValue>* g_channel = nullptr;
+HWND g_window = nullptr;
+constexpr UINT kTrayMessage = WM_APP + 1;
+constexpr UINT kTrayId = 1;
+
+std::string NormalizeIncomingUrl(std::string url) {
+  const std::string prefix = "gitapps://";
+  if (url.rfind(prefix, 0) == 0) {
+    std::string rest = url.substr(prefix.size());
+    if (rest.rfind("github.com/", 0) == 0) return "https://" + rest;
+    if (rest.find('/') != std::string::npos) return "https://github.com/" + rest;
+    return url;
+  }
+  return url;
+}
+
+std::string InitialUrlFromCommandLine() {
+  int argc = 0;
+  LPWSTR* argv = ::CommandLineToArgvW(::GetCommandLineW(), &argc);
+  std::string found;
+  if (argv) {
+    for (int i = 1; i < argc; i++) {
+      std::string arg = WideToUtf8(argv[i]);
+      if (arg.rfind("gitapps://", 0) == 0 ||
+          arg.rfind("https://github.com/", 0) == 0) {
+        found = NormalizeIncomingUrl(arg);
+        break;
+      }
+    }
+    ::LocalFree(argv);
+  }
+  return found;
+}
+
+void TrayAdd(HWND hwnd) {
+  NOTIFYICONDATAW nid{};
+  nid.cbSize = sizeof(nid);
+  nid.hWnd = hwnd;
+  nid.uID = kTrayId;
+  nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
+  nid.uCallbackMessage = kTrayMessage;
+  nid.hIcon = ::LoadIconW(::GetModuleHandleW(nullptr),
+                          MAKEINTRESOURCEW(IDI_APP_ICON));
+  wcsncpy_s(nid.szTip, L"GitApps", _TRUNCATE);
+  ::Shell_NotifyIconW(NIM_ADD, &nid);
+}
+
+void TrayRemove(HWND hwnd) {
+  NOTIFYICONDATAW nid{};
+  nid.cbSize = sizeof(nid);
+  nid.hWnd = hwnd;
+  nid.uID = kTrayId;
+  ::Shell_NotifyIconW(NIM_DELETE, &nid);
+}
+
+void RestoreWindow(HWND hwnd) {
+  ::ShowWindow(hwnd, SW_RESTORE);
+  ::SetForegroundWindow(hwnd);
+}
+
+// Open a registry Uninstall subkey from "hive|subkey" packageName.
+HKEY OpenUninstallKey(const std::string& package_name) {
+  size_t bar = package_name.find('|');
+  if (bar == std::string::npos) return nullptr;
+  std::string tag = package_name.substr(0, bar);
+  std::wstring sub = Utf8ToWide(package_name.substr(bar + 1));
+  HKEY root = HKEY_CURRENT_USER;
+  REGSAM access = KEY_READ;
+  std::wstring path =
+      L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\" + sub;
+  if (tag == "hklm64") {
+    root = HKEY_LOCAL_MACHINE;
+    access |= KEY_WOW64_64KEY;
+  } else if (tag == "hklm32") {
+    root = HKEY_LOCAL_MACHINE;
+    access |= KEY_WOW64_32KEY;
+    path = L"SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\"
+           L"Uninstall\\" + sub;
+  } else if (tag != "hkcu") {
+    return nullptr;
+  }
+  HKEY key = nullptr;
+  if (::RegOpenKeyExW(root, path.c_str(), 0, access, &key) != ERROR_SUCCESS) {
+    return nullptr;
+  }
+  return key;
+}
+
+// Registry DisplayIcon -> 32bpp BMP bytes (Flutter Image.memory
+// decodes BMP). Empty on any failure, never a fake icon.
+EncodableValue RegistryAppIcon(const std::string& package_name) {
+  HKEY key = OpenUninstallKey(package_name);
+  if (!key) return EncodableValue();
+  std::wstring display_icon = RegString(key, L"DisplayIcon");
+  ::RegCloseKey(key);
+  if (display_icon.empty()) return EncodableValue();
+  int icon_index = 0;
+  size_t comma = display_icon.find_last_of(L',');
+  if (comma != std::wstring::npos) {
+    std::wstring tail = display_icon.substr(comma + 1);
+    wchar_t* end = nullptr;
+    long parsed = ::wcstol(tail.c_str(), &end, 10);
+    if (end != tail.c_str()) {
+      icon_index = static_cast<int>(parsed);
+      display_icon = display_icon.substr(0, comma);
+    }
+  }
+  if (display_icon.size() >= 2 && display_icon.front() == L'"' &&
+      display_icon.back() == L'"') {
+    display_icon = display_icon.substr(1, display_icon.size() - 2);
+  }
+  HICON icon = nullptr;
+  if (::ExtractIconExW(display_icon.c_str(), icon_index, &icon, nullptr, 1) !=
+          1 ||
+      !icon) {
+    return EncodableValue();
+  }
+  ICONINFO info{};
+  EncodableValue result;
+  if (::GetIconInfo(icon, &info) && info.hbmColor) {
+    BITMAP bm{};
+    if (::GetObjectW(info.hbmColor, sizeof(bm), &bm) && bm.bmWidth > 0 &&
+        bm.bmHeight > 0) {
+      int w = bm.bmWidth;
+      int h = bm.bmHeight;
+      BITMAPINFOHEADER header{};
+      header.biSize = sizeof(header);
+      header.biWidth = w;
+      header.biHeight = -h;
+      header.biPlanes = 1;
+      header.biBitCount = 32;
+      header.biCompression = BI_RGB;
+      std::vector<uint8_t> pixels(static_cast<size_t>(w) * h * 4);
+      HDC dc = ::GetDC(nullptr);
+      int lines = ::GetDIBits(dc, info.hbmColor, 0, h, pixels.data(),
+                              reinterpret_cast<BITMAPINFO*>(&header),
+                              DIB_RGB_COLORS);
+      ::ReleaseDC(nullptr, dc);
+      if (lines == h) {
+        std::vector<uint8_t> bmp;
+        uint32_t file_size = 14 + sizeof(header) +
+                             static_cast<uint32_t>(pixels.size());
+        auto push16 = [&](uint16_t v) {
+          bmp.push_back(static_cast<uint8_t>(v & 0xff));
+          bmp.push_back(static_cast<uint8_t>(v >> 8));
+        };
+        auto push32 = [&](uint32_t v) {
+          for (int i = 0; i < 4; i++) {
+            bmp.push_back(static_cast<uint8_t>((v >> (8 * i)) & 0xff));
+          }
+        };
+        bmp.push_back('B');
+        bmp.push_back('M');
+        push32(file_size);
+        push16(0);
+        push16(0);
+        push32(14 + sizeof(header));
+        const uint8_t* hb = reinterpret_cast<const uint8_t*>(&header);
+        bmp.insert(bmp.end(), hb, hb + sizeof(header));
+        bmp.insert(bmp.end(), pixels.begin(), pixels.end());
+        result = EncodableValue(bmp);
+      }
+    }
+  }
+  if (info.hbmColor) ::DeleteObject(info.hbmColor);
+  if (info.hbmMask) ::DeleteObject(info.hbmMask);
+  ::DestroyIcon(icon);
+  return result;
+}
+
+bool CopyTextToClipboard(const std::wstring& text) {
+  if (!::OpenClipboard(nullptr)) return false;
+  ::EmptyClipboard();
+  size_t bytes = (text.size() + 1) * sizeof(wchar_t);
+  HGLOBAL mem = ::GlobalAlloc(GMEM_MOVEABLE, bytes);
+  bool ok = false;
+  if (mem) {
+    void* dst = ::GlobalLock(mem);
+    if (dst) {
+      memcpy(dst, text.c_str(), bytes);
+      ::GlobalUnlock(mem);
+      ok = ::SetClipboardData(CF_UNICODETEXT, mem) != nullptr;
+    }
+    if (!ok) ::GlobalFree(mem);
+  }
+  ::CloseClipboard();
+  return ok;
+}
+
 }  // namespace
 
 PlatformBridge::PlatformBridge(flutter::BinaryMessenger* messenger, HWND window)
     : window_(window) {
+  g_window = window;
+  TrayAdd(window);
+  ::DragAcceptFiles(window, TRUE);
   channel_ = std::make_unique<flutter::MethodChannel<EncodableValue>>(
       messenger, "com.lhjyxy99.gitapps/platform",
       &flutter::StandardMethodCodec::GetInstance());
+  g_channel = channel_.get();
   channel_->SetMethodCallHandler(
       [this](const flutter::MethodCall<EncodableValue>& call,
          std::unique_ptr<flutter::MethodResult<EncodableValue>> result) {
@@ -483,10 +679,13 @@ PlatformBridge::PlatformBridge(flutter::BinaryMessenger* messenger, HWND window)
         } else if (m == "openExtracted" || m == "shareExtracted") {
           result->Success(
               EncodableValue(ShellOpen(Utf8ToWide(ArgString(args, "uri")))));
-        } else if (m == "shareText" || m == "shareFile") {
-          // No system share sheet contract on desktop Win32; report
-          // false so Dart falls back to copy-path/copy-link UI.
-          result->Success(EncodableValue(false));
+        } else if (m == "shareText") {
+          // Desktop equivalent: copy to clipboard, Dart shows copied UI.
+          result->Success(EncodableValue(
+              CopyTextToClipboard(Utf8ToWide(ArgString(args, "text")))));
+        } else if (m == "shareFile") {
+          result->Success(EncodableValue(
+              CopyTextToClipboard(Utf8ToWide(ArgString(args, "path")))));
         } else if (m == "secureStore") {
           result->Success(EncodableValue(
               SecureStore(ArgString(args, "key"), ArgString(args, "value"))));
@@ -689,11 +888,38 @@ PlatformBridge::PlatformBridge(flutter::BinaryMessenger* messenger, HWND window)
           result->Success(m == "cleanupShareTemp"
                               ? EncodableValue(0)
                               : EncodableValue(false));
-        } else if (m == "initialUrl" || m == "takePendingImportText" ||
-                   m == "apkPackageInfo" || m == "appIcon" ||
-                   m == "extractApk") {
+        } else if (m == "initialUrl") {
+          std::string url = InitialUrlFromCommandLine();
+          result->Success(url.empty() ? EncodableValue()
+                                      : EncodableValue(url));
+        } else if (m == "appIcon") {
+          result->Success(
+              RegistryAppIcon(ArgString(args, "packageName")));
+        } else if (m == "takePendingImportText" ||
+                   m == "apkPackageInfo" || m == "extractApk") {
           result->Success(EncodableValue());
-        } else if (m == "vibrate" || m == "openApp" || m == "uninstallApp" ||
+        } else if (m == "openApp" || m == "uninstallApp") {
+          HKEY key = OpenUninstallKey(ArgString(args, "packageName"));
+          bool ok = false;
+          if (key) {
+            if (m == "uninstallApp") {
+              std::wstring cmd = RegString(key, L"UninstallString");
+              ok = !cmd.empty() &&
+                   LaunchElevated(L"cmd.exe", L"/c " + cmd);
+            } else {
+              std::wstring icon = RegString(key, L"DisplayIcon");
+              size_t comma = icon.find_last_of(L',');
+              if (comma != std::wstring::npos) icon = icon.substr(0, comma);
+              if (icon.size() >= 2 && icon.front() == L'"' &&
+                  icon.back() == L'"') {
+                icon = icon.substr(1, icon.size() - 2);
+              }
+              ok = ShellOpen(icon);
+            }
+            ::RegCloseKey(key);
+          }
+          result->Success(EncodableValue(ok));
+        } else if (m == "vibrate" ||
                    m == "openQqGroup" || m == "openBatterySettings" ||
                    m == "openDefaultLinkSettings" ||
                    m == "preloadGithubWeb" ||
@@ -710,4 +936,70 @@ PlatformBridge::PlatformBridge(flutter::BinaryMessenger* messenger, HWND window)
       });
 }
 
-PlatformBridge::~PlatformBridge() = default;
+PlatformBridge::~PlatformBridge() {
+  if (g_window) TrayRemove(g_window);
+  g_channel = nullptr;
+  g_window = nullptr;
+}
+
+bool PlatformBridgeHandleMessage(HWND hwnd, UINT message, WPARAM wparam,
+                                 LPARAM lparam, LRESULT* result) {
+  if (message == kTrayMessage) {
+    UINT event = static_cast<UINT>(lparam);
+    if (event == WM_LBUTTONDBLCLK) {
+      RestoreWindow(hwnd);
+    } else if (event == WM_RBUTTONUP) {
+      POINT pt{};
+      ::GetCursorPos(&pt);
+      HMENU menu = ::CreatePopupMenu();
+      ::AppendMenuW(menu, MF_STRING, 1, L"Open GitApps");
+      ::AppendMenuW(menu, MF_STRING, 2, L"Exit");
+      ::SetForegroundWindow(hwnd);
+      int cmd = ::TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY, pt.x,
+                                 pt.y, 0, hwnd, nullptr);
+      ::DestroyMenu(menu);
+      if (cmd == 1) {
+        RestoreWindow(hwnd);
+      } else if (cmd == 2) {
+        ::PostMessageW(hwnd, WM_CLOSE, 0, 0);
+      }
+    }
+    *result = 0;
+    return true;
+  }
+  if (message == WM_DROPFILES) {
+    HDROP drop = reinterpret_cast<HDROP>(wparam);
+    UINT count = ::DragQueryFileW(drop, 0xFFFFFFFF, nullptr, 0);
+    EncodableList files;
+    for (UINT i = 0; i < count; i++) {
+      wchar_t path[MAX_PATH] = {};
+      if (::DragQueryFileW(drop, i, path, MAX_PATH) > 0) {
+        files.push_back(EncodableValue(WideToUtf8(path)));
+      }
+    }
+    ::DragFinish(drop);
+    if (g_channel && !files.empty()) {
+      g_channel->InvokeMethod("incomingFiles",
+                              std::make_unique<EncodableValue>(files));
+    }
+    RestoreWindow(hwnd);
+    *result = 0;
+    return true;
+  }
+  if (message == WM_COPYDATA) {
+    auto* data = reinterpret_cast<COPYDATASTRUCT*>(lparam);
+    if (data && data->dwData == 1 && data->lpData && data->cbData > 0 &&
+        g_channel) {
+      std::string url(static_cast<const char*>(data->lpData),
+                      data->cbData);
+      while (!url.empty() && url.back() == '\0') url.pop_back();
+      g_channel->InvokeMethod(
+          "incomingUrl",
+          std::make_unique<EncodableValue>(NormalizeIncomingUrl(url)));
+    }
+    RestoreWindow(hwnd);
+    *result = TRUE;
+    return true;
+  }
+  return false;
+}

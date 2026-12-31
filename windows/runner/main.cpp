@@ -1,6 +1,7 @@
 #include <flutter/dart_project.h>
 #include <flutter/flutter_view_controller.h>
 #include <windows.h>
+#include <string>
 
 #include "flutter_window.h"
 #include "utils.h"
@@ -20,6 +21,26 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   if (mutex && ::GetLastError() == ERROR_ALREADY_EXISTS) {
     HWND existing = ::FindWindowW(L"FLUTTER_RUNNER_WIN32_WINDOW", L"GitApps");
     if (existing) {
+      // Forward protocol/deep-link argument to the running instance.
+      if (command_line && command_line[0] != L'\0') {
+        std::wstring arg = command_line;
+        if (arg.size() >= 2 && arg.front() == L'"' && arg.back() == L'"') {
+          arg = arg.substr(1, arg.size() - 2);
+        }
+        int n = ::WideCharToMultiByte(CP_UTF8, 0, arg.data(),
+                                      static_cast<int>(arg.size()), nullptr,
+                                      0, nullptr, nullptr);
+        std::string utf8(static_cast<size_t>(n), '\0');
+        ::WideCharToMultiByte(CP_UTF8, 0, arg.data(),
+                              static_cast<int>(arg.size()), utf8.data(), n,
+                              nullptr, nullptr);
+        COPYDATASTRUCT data{};
+        data.dwData = 1;
+        data.cbData = static_cast<DWORD>(utf8.size());
+        data.lpData = utf8.data();
+        ::SendMessageW(existing, WM_COPYDATA, 0,
+                       reinterpret_cast<LPARAM>(&data));
+      }
       ::ShowWindow(existing, SW_RESTORE);
       ::SetForegroundWindow(existing);
     }

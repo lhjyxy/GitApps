@@ -2,6 +2,7 @@
 /// 设置页（功能→个性化→高级→其他）+ 关于页。全部做实、即时生效。
 library;
 
+import 'package:flutter/foundation.dart' show TargetPlatform, defaultTargetPlatform;
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:prism_ui/icons/icons.dart';
@@ -1940,7 +1941,8 @@ class _SettingsPageState extends State<SettingsPage> {
             }
           },
         ),
-        if (settings.backgroundAutoUpdate)
+        if (settings.backgroundAutoUpdate &&
+            defaultTargetPlatform != TargetPlatform.windows)
           DecorationListItem(
             leading: const GlyphIcon(AppGlyphs.info),
             title: Text(
@@ -3195,7 +3197,8 @@ class _SettingsPageState extends State<SettingsPage> {
           value: settings.reduceMotion,
           onChanged: (v) => _update((s) => s.reduceMotion = v),
         ),
-        _switchRow(
+        if (defaultTargetPlatform != TargetPlatform.windows)
+          _switchRow(
           glyph: AppGlyphs.info,
           title: tr('振动反馈', 'Vibration feedback'),
           subtitle: tr(
@@ -3212,7 +3215,8 @@ class _SettingsPageState extends State<SettingsPage> {
             if (v) tapHaptic();
           },
         ),
-        DecorationListItem(
+        if (defaultTargetPlatform != TargetPlatform.windows)
+          DecorationListItem(
           leading: const GlyphIcon(AppGlyphs.info),
           title: Text(tr('振动强度', 'Vibration intensity')),
           subtitle: Text(
@@ -4226,8 +4230,8 @@ class _SettingsPageState extends State<SettingsPage> {
                   context,
                   tr('清空下载缓存？', 'Clear download cache?'),
                   tr(
-                    '下载目录里的 APK 文件会被删除，已安装的应用不受影响。',
-                    'The APK files in the download directory will be deleted, and installed applications will not be affected.',
+                    '下载目录里的安装包文件会被删除，已安装的应用不受影响。',
+                    'Installer files in the download directory will be deleted, and installed applications will not be affected.',
                   ),
                 );
                 if (ok == true) {

@@ -3,6 +3,7 @@
 /// Flutter + prism_ui（GPL-3.0），功能对照 komi-store / 预览版2。
 library;
 
+import 'dart:io' show File;
 import 'dart:ui' show PlatformDispatcher;
 
 import 'package:flutter/foundation.dart' show defaultTargetPlatform;
@@ -25,6 +26,7 @@ import 'engine/settings.dart';
 import 'engine/state.dart';
 import 'engine/translate.dart';
 import 'engine/update_logic.dart' show SignatureRiskChoice;
+import 'engine/windows_install.dart' show isWindowsInstallable;
 import 'ui/bar.dart';
 import 'ui/browser.dart';
 import 'ui/common.dart';
@@ -161,6 +163,28 @@ class _GitAppsAppState extends State<GitAppsApp> with WidgetsBindingObserver {
     showRouteConfigImportPreview(context, state, text);
   }
 
+  /// Windows 拖拽：配置文件进导入预览，Windows 安装包进
+  /// 安装链（Authenticode 明示在 installWindowsLocal 内），
+  /// 其余文件如实提示不假装处理。
+  void _handleIncomingFiles(List<String> paths) {
+    for (final path in paths) {
+      final lower = path.toLowerCase();
+      if (lower.endsWith('.json') || lower.endsWith('.gitapps')) {
+        try {
+          final text = File(path).readAsStringSync();
+          _handleIncomingImportText(text);
+        } catch (_) {}
+      } else if (isWindowsInstallable(path)) {
+        final state = _state;
+        if (state != null) {
+          state.installWindowsLocal(path);
+        } else {
+          _pendingImportText = null;
+        }
+      }
+    }
+  }
+
   final _navigatorKey = GlobalKey<NavigatorState>();
 
   @override
@@ -227,6 +251,7 @@ class _GitAppsAppState extends State<GitAppsApp> with WidgetsBindingObserver {
     await _refreshSystemLocales();
     PlatformBridge.instance.onIncomingUrl = _handleIncomingUrl;
     PlatformBridge.instance.onIncomingImportText = _handleIncomingImportText;
+    PlatformBridge.instance.onIncomingFiles = _handleIncomingFiles;
     try {
       final supportDir = await PlatformBridge.instance.supportDir();
       final downloadDir = await PlatformBridge.instance.downloadDir();

@@ -808,7 +808,7 @@ class _DetailPageState extends State<DetailPage> {
           state: widget.state,
           fileName: asset.name,
           path: savedPath,
-          canInstall: asset.isApk,
+          canInstall: asset.isApk || isWindowsInstallable(asset.name),
         );
         return;
       }
@@ -1701,7 +1701,7 @@ class _DetailPageState extends State<DetailPage> {
             chosen != null
                 ? '${formatBytes(chosen.size)} · '
                       '${_selectedAssetName == chosen.name ? tr('手动选择', 'Manual selection') : pick.reason}'
-                      '${chosen.isApk ? '' : tr(' · 非安卓包仅下载保存，不在本机安装', ' · Non-Android package: download only, not installed here')}'
+                      '${chosen.isApk || isWindowsInstallable(chosen.name) ? '' : tr(' · 此包仅下载保存，不在本机安装', ' · Download only, not installed here')}'
                 : pick.reason,
             style: AppTextStyle.footnote
                 .of(context)
@@ -3414,7 +3414,7 @@ class _DetailPageState extends State<DetailPage> {
             '${formatBytes(asset.size)} · ${asset.isApk
                 ? tr('APK，可下载安装', 'APK, downloadable and installable')
                 : assetMatchesPlatform(asset, _platform)
-                ? tr('${_platform.shortLabel} 包，仅下载', '${_platform.shortLabel} package, download only')
+                ? tr('${_platform.shortLabel} 包，可下载安装', '${_platform.shortLabel} package, downloadable and installable')
                 : tr('文件，仅下载', 'File, download only')}'
             '${widget.state.isDownloaded(asset, repo: repo.fullName, tag: release.tag) ? tr(' · 已下载', '· Downloaded') : ''}',
             style: TextStyle(color: scheme.onSurfaceVariant),
@@ -3447,7 +3447,7 @@ class _DetailPageState extends State<DetailPage> {
                 valueListenable: widget.state.download,
                 builder: (context, download, _) => IconButton(
                   // 下载忙时排队，不再禁用。
-                  onPressed: () => asset.isApk
+                  onPressed: () => asset.isApk || isWindowsInstallable(asset.name)
                       ? _download(asset, release)
                       : _downloadFile(asset, release),
                   icon: GlyphIcon(
@@ -3455,7 +3455,7 @@ class _DetailPageState extends State<DetailPage> {
                     size: AppIconSize.md,
                     color: scheme.primary,
                   ),
-                  tooltip: asset.isApk
+                  tooltip: asset.isApk || isWindowsInstallable(asset.name)
                       ? tr('下载并安装', 'Download and install')
                       : tr('下载文件', 'Download file'),
                 ),

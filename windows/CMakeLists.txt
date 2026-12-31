@@ -81,6 +81,26 @@ install(FILES "${FLUTTER_ICU_DATA_FILE}" DESTINATION "${INSTALL_BUNDLE_DATA_DIR}
 install(FILES "${FLUTTER_LIBRARY}" DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
   COMPONENT Runtime)
 
+# Zero-dependency startup on clean Windows: ship the MSVC runtime
+# app-local next to the exe (Microsoft-supported deployment), so
+# machines without VC++ Redistributable do not fail with
+# "MSVCP140.dll was not found". Fail the install step loudly if
+# the runtime libraries cannot be located on the build machine.
+set(CMAKE_INSTALL_SYSTEM_RUNTIME_LIBS_SKIP TRUE)
+include(InstallRequiredSystemLibraries)
+if(CMAKE_INSTALL_SYSTEM_RUNTIME_LIBS)
+  install(FILES ${CMAKE_INSTALL_SYSTEM_RUNTIME_LIBS}
+    DESTINATION "${INSTALL_BUNDLE_LIB_DIR}" COMPONENT Runtime)
+endif()
+install(CODE "
+  foreach(_dll msvcp140.dll vcruntime140.dll vcruntime140_1.dll)
+    if(NOT EXISTS \"\${CMAKE_INSTALL_PREFIX}/\${_dll}\")
+      message(FATAL_ERROR \"Missing app-local runtime DLL: \${_dll} (clean-system startup would fail)\")
+    endif()
+  endforeach()
+  message(STATUS \"App-local MSVC runtime DLLs verified\")
+  " COMPONENT Runtime)
+
 if(PLUGIN_BUNDLED_LIBRARIES)
   install(FILES "${PLUGIN_BUNDLED_LIBRARIES}"
     DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"

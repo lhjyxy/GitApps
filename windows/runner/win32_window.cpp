@@ -4,6 +4,7 @@
 #include <flutter_windows.h>
 
 #include "resource.h"
+#include "platform_bridge.h"
 
 namespace {
 
@@ -134,11 +135,47 @@ bool Win32Window::Create(const std::wstring& title,
   UINT dpi = FlutterDesktopGetDpiForMonitor(monitor);
   double scale_factor = dpi / 96.0;
 
+  // Window placement memory (HKCU\Software\GitApps\Window):
+  // restore last position/size/maximized when still on a monitor.
+  int wx = Scale(origin.x, scale_factor);
+  int wy = Scale(origin.y, scale_factor);
+  int ww = Scale(size.width, scale_factor);
+  int wh = Scale(size.height, scale_factor);
+  bool start_maximized = false;
+  {
+    HKEY key = nullptr;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\GitApps\\Window", 0,
+                      KEY_READ, &key) == ERROR_SUCCESS) {
+      auto read_dword = [&](const wchar_t* name, int* out) {
+        DWORD v = 0; DWORD sz = sizeof(v); DWORD type = 0;
+        if (RegQueryValueExW(key, name, nullptr, &type,
+                             reinterpret_cast<BYTE*>(&v), &sz) == ERROR_SUCCESS &&
+            type == REG_DWORD) {
+          *out = static_cast<int>(v);
+          return true;
+        }
+        return false;
+      };
+      int sx = 0, sy = 0, sw = 0, sh = 0, smax = 0;
+      if (read_dword(L"x", &sx) && read_dword(L"y", &sy) &&
+          read_dword(L"w", &sw) && read_dword(L"h", &sh) && sw >= 640 &&
+          sh >= 480) {
+        RECT r{sx, sy, sx + sw, sy + sh};
+        if (MonitorFromRect(&r, MONITOR_DEFAULTTONULL) != nullptr) {
+          wx = sx; wy = sy; ww = sw; wh = sh;
+          read_dword(L"maximized", &smax);
+          start_maximized = smax != 0;
+        }
+      }
+      RegCloseKey(key);
+    }
+  }
   HWND window = CreateWindow(
-      window_class, title.c_str(), WS_OVERLAPPEDWINDOW,
-      Scale(origin.x, scale_factor), Scale(origin.y, scale_factor),
-      Scale(size.width, scale_factor), Scale(size.height, scale_factor),
+      window_class, title.c_str(), WS_OVERLAPPEDWINDOW, wx, wy, ww, wh,
       nullptr, nullptr, GetModuleHandle(nullptr), this);
+  if (window && start_maximized) {
+    ShowWindow(window, SW_SHOWMAXIMIZED);
+  }
 
   if (!window) {
     return false;
@@ -178,7 +215,50 @@ Win32Window::MessageHandler(HWND hwnd,
                             UINT const message,
                             WPARAM const wparam,
                             LPARAM const lparam) noexcept {
+  {
+    LRESULT bridge_result = 0;
+    if (PlatformBridgeHandleMessage(hwnd, message, wparam, lparam,
+                                    &bridge_result)) {
+      return bridge_result;
+    }
+  }
   switch (message) {
+    case WM_GETMINMAXINFO: {
+      // Minimum window 900x600 logical (sidebar 220 + content),
+      // scaled by the window DPI so text never crushes.
+      auto* info = reinterpret_cast<MINMAXINFO*>(lparam);
+      UINT dpi = FlutterDesktopGetDpiForMonitor(
+          MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST));
+      double scale = dpi / 96.0;
+      info->ptMinTrackSize.x = static_cast<LONG>(900 * scale);
+      info->ptMinTrackSize.y = static_cast<LONG>(600 * scale);
+      return 0;
+    }
+    case WM_CLOSE: {
+      WINDOWPLACEMENT placement{};
+      placement.length = sizeof(placement);
+      if (GetWindowPlacement(hwnd, &placement)) {
+        HKEY key = nullptr;
+        if (RegCreateKeyExW(HKEY_CURRENT_USER, L"Software\\GitApps\\Window",
+                            0, nullptr, 0, KEY_WRITE, nullptr, &key,
+                            nullptr) == ERROR_SUCCESS) {
+          RECT r = placement.rcNormalPosition;
+          auto write_dword = [&](const wchar_t* name, int v) {
+            DWORD dv = static_cast<DWORD>(v);
+            RegSetValueExW(key, name, 0, REG_DWORD,
+                           reinterpret_cast<const BYTE*>(&dv), sizeof(dv));
+          };
+          write_dword(L"x", r.left);
+          write_dword(L"y", r.top);
+          write_dword(L"w", r.right - r.left);
+          write_dword(L"h", r.bottom - r.top);
+          write_dword(L"maximized",
+                      placement.showCmd == SW_SHOWMAXIMIZED ? 1 : 0);
+          RegCloseKey(key);
+        }
+      }
+      break;
+    }
     case WM_DESTROY:
       window_handle_ = nullptr;
       Destroy();

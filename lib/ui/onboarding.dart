@@ -32,15 +32,15 @@ import 'profile.dart';
 
 /// 帮忙宣传文案（lhj 2026-12-25 定稿原文）：引导页最后一页
 /// 二级菜单里可直接复制，首次版与更新版都有。
-const promoCopyText = '''给大家推荐一个我自己在用的软件 GitApps，安卓端的 GitHub 开源软件商店。
+const promoCopyText = '''给大家推荐一个我自己在用的软件 GitApps，GitHub 开源软件商店。
 
 GitHub 是全球最大的开源软件宝库，软件多、质量高、免费无广告，但普通人用起来太难：国内直连经常打不开、全是英文看不懂、下载入口藏在 Release 里一层层翻、装完还不知道哪个更新了。
 
-GitApps 把这些都解决了：不用开 VPN、不用魔法，打开就能直连 GitHub；自带翻译，项目介绍、更新日志一键变中文；中文搜英文项目、一键下载安装、自动识别已装软件提醒更新，还有五种安装方式。界面是液态玻璃风格，颜值在线，深色浅色纯黑都能换。
+GitApps 把这些都解决了：不用开 VPN、不用魔法，打开就能直连 GitHub；自带翻译，项目介绍、更新日志一键变中文；中文搜英文项目、一键下载安装、自动识别已装软件提醒更新，还有多种安装方式。界面是液态玻璃风格，颜值在线，深色浅色纯黑都能换。
 
-免费开源、无广告、无内购，支持 Android 9 及以上。
+免费开源、无广告、无内购，支持 Windows 10/11 与 Android 9 及以上。
 
-下载方法：打开 GitHub，搜索 GitApps，找到作者 lhjyxy 的仓库，点进 Releases，下载最新版的 APK 安装包，装上就能用。
+下载方法：打开 GitHub，搜索 GitApps，找到作者 lhjyxy 的仓库，点进 Releases，下载最新版安装包，装上就能用。
 
 欢迎下载体验，觉得不错点个关注、给仓库点个星标。帮忙宣传的朋友评论区留个名字，下个版本软件引导页的宣传贡献里会把大家展示出来，感谢支持！''';
 
@@ -903,7 +903,7 @@ class _OnboardingPageState extends State<OnboardingPage> {
             (v) => _update((x) => x.defaultCategory = v),
           ),
           _switch(
-            tr('搜索显示在标签栏', 'Searches appear in the tab bar'),
+            tr('搜索显示在侧边栏', 'Search appears in the sidebar'),
             tr(
               '关掉后从设置进入搜索',
               'After turning it off, enter the search from settings',
@@ -918,7 +918,7 @@ class _OnboardingPageState extends State<OnboardingPage> {
           ),
           _switch(
             tr('独立搜索按钮', 'Standalone search button'),
-            tr('标签栏旁单独圆形按钮', 'Separate round button next to tab bar'),
+            tr('侧边栏旁单独圆形按钮', 'Separate round button next to sidebar'),
             s.separateSearchButton,
             (v) {
               _update((x) {
@@ -1130,8 +1130,8 @@ class _OnboardingPageState extends State<OnboardingPage> {
               'Automatically download and install updates in the background',
             ),
             tr(
-              '默认关；静默需超级权限/Shizuku/Dhizuku 授权',
-              'Off by default; silent requires Root/Shizuku/Dhizuku authorization',
+              '默认关；Windows 安装走系统安装器，系统可能弹 UAC 确认',
+              'Off by default; Windows installs use the system installer with a possible UAC prompt',
             ),
             s.backgroundAutoUpdate,
             (v) => _update((x) => x.backgroundAutoUpdate = v),
@@ -1205,7 +1205,7 @@ class _OnboardingPageState extends State<OnboardingPage> {
                 : null,
           ),
           _switch(
-            tr('应用库显示在标签栏', 'The library is displayed in the tab bar'),
+            tr('应用库显示在侧边栏', 'The library is displayed in the sidebar'),
             tr('关掉后从设置进入', 'After turning it off, go to settings.'),
             s.showLibraryTab,
             (v) => _update((x) => x.showLibraryTab = v),
@@ -1223,7 +1223,7 @@ class _OnboardingPageState extends State<OnboardingPage> {
             (v) => _update((x) => x.showFavoritesTab = v),
           ),
           _switch(
-            tr('关于显示在标签栏', 'About displaying in tab bar'),
+            tr('关于显示在侧边栏', 'About displaying in sidebar'),
             tr(
               '关掉后新版红点落到设置',
               'After turning it off, the red dot of the new version falls into the settings',

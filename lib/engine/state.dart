@@ -8485,6 +8485,17 @@ class AppState extends ChangeNotifier {
     'checkedAt': selfUpdateCheckedAt,
   });
 
+  /// 自更新挑包按本机平台：Windows 挑 Windows 包，绝不下 APK
+  /// 冒充更新（鸿蒙自更新认错平台教训）。
+  PickResult _pickSelfAsset(List<ReleaseAsset> assets) => Platform.isWindows
+      ? pickPlatformAsset(
+          assets,
+          DownloadPlatform.windows,
+          settings.targetArch,
+          order: settings.pickOrder,
+        )
+      : pickAsset(assets, settings.targetArch, order: settings.pickOrder);
+
   /// 拉自身 Release 并更新新版提示状态；失败返回 null 不动旧提示。
   Future<(Release?, String?)> _fetchLatestSelfRelease() async {
     List<Release> releases;
@@ -8570,11 +8581,7 @@ class AppState extends ChangeNotifier {
     var newerRecheckNeeded = false;
     var newerSameTagHotfix = false;
     for (final r in candidates) {
-      final candidatePick = pickAsset(
-        r.assets,
-        settings.targetArch,
-        order: settings.pickOrder,
-      );
+      final candidatePick = _pickSelfAsset(r.assets);
       final knownVc = candidatePick.asset == null
           ? 0
           : knownAssetVersionCode(
@@ -8640,11 +8647,7 @@ class AppState extends ChangeNotifier {
     // 同样显示可更新并可一键更新（走中央守卫的系统安装器），
     // 不再只有关于页红点、库里看不到更新。
     if (newerRelease != null) {
-      final pick = pickAsset(
-        newerRelease.assets,
-        settings.targetArch,
-        order: settings.pickOrder,
-      );
+      final pick = _pickSelfAsset(newerRelease.assets);
       updateCache[selfPackage] = UpdateInfo(
         packageName: selfPackage,
         fullName: selfRepo,
@@ -8667,11 +8670,7 @@ class AppState extends ChangeNotifier {
     } else {
       // 已最新条目保留已知资产 versionCode，下次检查仍
       // 能否决同一 tag 的误报，不靠红点残留。
-      final latestPick = pickAsset(
-        latest.assets,
-        settings.targetArch,
-        order: settings.pickOrder,
-      );
+      final latestPick = _pickSelfAsset(latest.assets);
       final latestKnownVc = latestPick.asset == null
           ? 0
           : knownAssetVersionCode(

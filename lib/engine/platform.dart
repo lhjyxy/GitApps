@@ -22,6 +22,9 @@ class PlatformBridge {
   /// 分享/打开配置文件到 GitApps 时的导入文本回调。
   void Function(String text)? onIncomingImportText;
 
+  /// Windows 拖拽到窗口的文件路径列表。
+  void Function(List<String> paths)? onIncomingFiles;
+
   /// 提取 APK 进度：包名 → (已复制, 总字节)，原生节流回调。
   final ValueNotifier<Map<String, (int, int)>> extractProgress = ValueNotifier(
     const {},
@@ -39,6 +42,12 @@ class PlatformBridge {
         final text = call.arguments;
         if (text is String && text.trim().isNotEmpty) {
           onIncomingImportText?.call(text);
+        }
+      } else if (call.method == 'incomingFiles') {
+        final raw = call.arguments;
+        if (raw is List) {
+          final paths = raw.whereType<String>().toList();
+          if (paths.isNotEmpty) onIncomingFiles?.call(paths);
         }
       } else if (call.method == 'extractProgress') {
         final args = call.arguments;
