@@ -86,18 +86,16 @@ install(FILES "${FLUTTER_LIBRARY}" DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
 # machines without VC++ Redistributable do not fail with
 # "MSVCP140.dll was not found". Fail the install step loudly if
 # the runtime libraries cannot be located on the build machine.
-set(CMAKE_INSTALL_SYSTEM_RUNTIME_LIBS_SKIP TRUE)
-include(InstallRequiredSystemLibraries)
-if(CMAKE_INSTALL_SYSTEM_RUNTIME_LIBS)
-  install(FILES ${CMAKE_INSTALL_SYSTEM_RUNTIME_LIBS}
-    DESTINATION "${INSTALL_BUNDLE_LIB_DIR}" COMPONENT Runtime)
-endif()
-# InstallRequiredSystemLibraries alone is not enough: on the CI image
-# (VS 18) it installed vcruntime140/vcruntime140_1/concrt140 but NOT
-# msvcp140.dll, so the check below correctly failed the build. Locate
-# the three runtime DLLs explicitly in the MSVC redist directory and
-# install them ourselves; the workflow stage step copies them again
-# as a second line of defense.
+# Do NOT use InstallRequiredSystemLibraries: on the CI image it
+# produced a self-referential install rule for msvcp140.dll (source
+# resolved to runner/Release/msvcp140.dll, which does not exist yet)
+# and omitted msvcp140 from the bundle. The exe's import table needs
+# exactly the three DLLs below; locate them explicitly in the MSVC
+# redist directory and copy them with install(CODE) using absolute
+# source paths and the install-time CMAKE_INSTALL_PREFIX (which
+# flutter sets to runner/Release), avoiding DESTINATION generator
+# expression / duplicate-rule path resolution entirely. The workflow
+# stage step copies them again as a second line of defense.
 set(_crt_dirs "")
 if(DEFINED ENV{VCToolsRedistDir})
   file(GLOB _glob "$ENV{VCToolsRedistDir}/x64/Microsoft.VC*.CRT")
@@ -130,9 +128,12 @@ foreach(_dll msvcp140.dll vcruntime140.dll vcruntime140_1.dll)
     endif()
   endforeach()
   if(_found)
+    get_filename_component(_found "${_found}" REALPATH)
     message(STATUS "App-local runtime ${_dll} <- ${_found}")
-    install(FILES "${_found}" DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
-      COMPONENT Runtime)
+    install(CODE "
+      file(COPY \"${_found}\" DESTINATION \"\${CMAKE_INSTALL_PREFIX}\")
+      message(STATUS \"Installing: \${CMAKE_INSTALL_PREFIX}/${_dll}\")
+      " COMPONENT Runtime)
   else()
     message(WARNING
       "MSVC runtime ${_dll} not found in redist dirs; "
