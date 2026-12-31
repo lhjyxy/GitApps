@@ -92,10 +92,32 @@ install(FILES "${FLUTTER_LIBRARY}" DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
 # and omitted msvcp140 from the bundle. The exe's import table needs
 # exactly the three DLLs below; locate them explicitly in the MSVC
 # redist directory and copy them with install(CODE) using absolute
-# source paths and the install-time CMAKE_INSTALL_PREFIX (which
-# flutter sets to runner/Release), avoiding DESTINATION generator
-# expression / duplicate-rule path resolution entirely. The workflow
-# stage step copies them again as a second line of defense.
+# source paths, avoiding DESTINATION duplicate-rule path resolution.
+# install(CODE) does NOT expand generator expressions: the default
+# CMAKE_INSTALL_PREFIX here is literally "$<TARGET_FILE_DIR:gitapps>"
+# (see BUILD_BUNDLE_DIR above), so copying to
+# "${CMAKE_INSTALL_PREFIX}" fails with Invalid argument (CI #10).
+# The CODE blocks below therefore compute the real destination at
+# install time: use CMAKE_INSTALL_PREFIX as-is when it is a real
+# path (e.g. flutter's --prefix .../runner/Release), and when it
+# still contains a generator expression fall back to the bundle dir
+# it denotes, "<binary dir>/runner/<config>", baked in at configure
+# time plus CMAKE_INSTALL_CONFIG_NAME at install time. $ENV{DESTDIR}
+# is prepended like regular install rules do. The workflow stage
+# step copies them again as a second line of defense.
+set(_gitapps_dest_code "
+  set(_gitapps_dest \"\${CMAKE_INSTALL_PREFIX}\")
+  string(FIND \"\${_gitapps_dest}\" \"\$<\" _gitapps_genex_pos)
+  if(NOT _gitapps_genex_pos EQUAL -1)
+    set(_gitapps_dest \"${CMAKE_BINARY_DIR}/runner\")
+    if(CMAKE_INSTALL_CONFIG_NAME)
+      string(APPEND _gitapps_dest \"/\${CMAKE_INSTALL_CONFIG_NAME}\")
+    endif()
+  endif()
+  if(DEFINED ENV{DESTDIR} AND NOT \"\$ENV{DESTDIR}\" STREQUAL \"\")
+    set(_gitapps_dest \"\$ENV{DESTDIR}\${_gitapps_dest}\")
+  endif()
+  ")
 set(_crt_dirs "")
 if(DEFINED ENV{VCToolsRedistDir})
   file(GLOB _glob "$ENV{VCToolsRedistDir}/x64/Microsoft.VC*.CRT")
@@ -130,9 +152,9 @@ foreach(_dll msvcp140.dll vcruntime140.dll vcruntime140_1.dll)
   if(_found)
     get_filename_component(_found "${_found}" REALPATH)
     message(STATUS "App-local runtime ${_dll} <- ${_found}")
-    install(CODE "
-      file(COPY \"${_found}\" DESTINATION \"\${CMAKE_INSTALL_PREFIX}\")
-      message(STATUS \"Installing: \${CMAKE_INSTALL_PREFIX}/${_dll}\")
+    install(CODE "${_gitapps_dest_code}
+      file(COPY \"${_found}\" DESTINATION \"\${_gitapps_dest}\")
+      message(STATUS \"Installing: \${_gitapps_dest}/${_dll}\")
       " COMPONENT Runtime)
   else()
     message(WARNING
@@ -140,10 +162,10 @@ foreach(_dll msvcp140.dll vcruntime140.dll vcruntime140_1.dll)
       "install step will fail for non-Debug configurations")
   endif()
 endforeach()
-install(CODE "
+install(CODE "${_gitapps_dest_code}
   if(NOT \"\${CMAKE_INSTALL_CONFIG_NAME}\" STREQUAL \"Debug\")
     foreach(_dll msvcp140.dll vcruntime140.dll vcruntime140_1.dll)
-      if(NOT EXISTS \"\${CMAKE_INSTALL_PREFIX}/\${_dll}\")
+      if(NOT EXISTS \"\${_gitapps_dest}/\${_dll}\")
         message(FATAL_ERROR \"Missing app-local runtime DLL: \${_dll} (clean-system startup would fail)\")
       endif()
     endforeach()
