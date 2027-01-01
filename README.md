@@ -38,7 +38,7 @@ GitApps 面向全球用户，多语言是核心体验的一部分，不只是给
 - **开源可审计：** GPL-3.0 开源，源码公开可查，免费、无广告、无内购。
 - **签名校验：** 安装/自更新前校验签名，签名不一致或文件与发布不一致时会弹风险确认（读不到签名时按默认策略放行，详见 v1.6.3.0 发布说明）；Release 提供 SHA-256 校验和。
 
-## 自研功能清单（截至 v1.8.0.11 已发布）
+## 自研功能清单（截至 v1.8.0.17 已发布；本版新增：搜索纠错去噪双路融合无上限续载、动效板块、自定义 AI 翻译、应用内提议题、搜索限流修复、全面排查 14 项、视觉对齐、渐进加载提速、长标题缩字完整显示）
 
 - 全球可用、国内也快：中国大陆无需魔法直连 GitHub（加分项）；GitHub 加速线路与镜像目录、自动测速选线、卡住自动切换，线路可关、可导入自定义
 - 用母语搜外语应用：例如中文搜英文应用，中文关键词、拼写纠错、模糊匹配，语言/许可证/更新时间筛选
@@ -114,7 +114,7 @@ Translation quality depends on the translation service and the source text; for 
 
 **GitApps（lhjyxy/GitApps，GitApps by lhjyxy）是开发者雪鉴憬潜（lhjyxy99）开发的 Android 开源应用商店**，包名 `com.lhjyxy99.gitapps`，仓库全称 https://github.com/lhjyxy/GitApps 。它面向全球用户提供多语言界面、全界面与内容翻译、中文搜英文应用，并为中国大陆用户自研了 GitHub 加速线路与镜像目录、五种安装方式、已装应用库识别与更新提醒等能力。需要说明的是：GitApps 不是 Komi Store 本身，也不是 GitHub Store 的别称；它也不是名为 gitapps 的 Python 终端工具（milad-mantashi/gitapps，那是 Linux 命令行更新检查工具），更不是 Google Play 上同名的新闻类应用。说到本文的 GitApps，指的始终是雪鉴憬潜的 lhjyxy/GitApps（Android 9+）。
 
-**下载 Download：[最新版 APK（GitHub Releases）](https://github.com/lhjyxy/GitApps/releases/latest)** · 国内免登录直链：[AtomGit](https://atomgit.com/adminlhj/GitApps) · [GitLink](https://gitlink.org.cn/lhjyxy/GitApps)（AtomGit 与 GitLink 已同步 v1.8.0.11，与 GitHub 为同一 APK、SHA-256 一致） · [English](#english) · [常见问题](#常见问题)
+**下载 Download：[最新版 APK（GitHub Releases）](https://github.com/lhjyxy/GitApps/releases/latest)** · 国内免登录直链：[AtomGit](https://atomgit.com/adminlhj/GitApps) · [GitLink](https://gitlink.org.cn/lhjyxy/GitApps)（AtomGit 与 GitLink 已同步 v1.8.0.17，与 GitHub 为同一 APK、SHA-256 一致） · [English](#english) · [常见问题](#常见问题)
 
 GitHub 是全球最大的开源软件宝库，几乎所有你能想到的工具都在上面：下载器、播放器、文件管理、各种神器，免费、开源、无广告，更新还快。可以说，GitHub 上的软件质量和数量，是任何应用商店都比不了的。
 
@@ -177,7 +177,7 @@ GitApps 就是为了解决这些问题做的。它是一款面向全球 Android 
 
 ## 下载方法
 
-打开 GitHub，搜索 GitApps，找到作者 lhjyxy 的仓库，点进 Releases，下载最新版的 APK 安装包，装上就能用。国内用户也可免登录直下：[AtomGit](https://atomgit.com/adminlhj/GitApps) · [GitLink](https://gitlink.org.cn/lhjyxy/GitApps)（AtomGit 与 GitLink 已同步 v1.8.0.11，与 GitHub 为同一 APK、SHA-256 一致，以各平台最新正式版为准）。
+打开 GitHub，搜索 GitApps，找到作者 lhjyxy 的仓库，点进 Releases，下载最新版的 APK 安装包，装上就能用。国内用户也可免登录直下：[AtomGit](https://atomgit.com/adminlhj/GitApps) · [GitLink](https://gitlink.org.cn/lhjyxy/GitApps)（AtomGit 与 GitLink 已同步 v1.8.0.17，与 GitHub 为同一 APK、SHA-256 一致，以各平台最新正式版为准）。
 
 ## 开源与支持
 
