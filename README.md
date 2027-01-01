@@ -56,7 +56,7 @@ GitApps 面向全球用户，多语言是核心体验的一部分，不只是给
 
 **A GitHub open-source app store for users everywhere: multilingual UI, full-interface auto-translation, native-language search (e.g. search English apps in Chinese), and download, install and update in one flow. It works great wherever you are — and in mainland China it also opens GitHub without a VPN, a bonus rather than its only selling point.**
 
-> **Recently launched and already at 190 stars as of 2026-12-31:** this repository went public on **2026-12-24** and the current stable **v1.8.0.11 was released on 2026-12-31** (see Releases for the Latest build). As of 2026-12-31 it has **190** GitHub stars; the third-party Upstar charts rank it #1 in Dart this week, #1 in Dart this month and #3 in Flutter this week (Upstar is a third-party mirror, not an official GitHub chart). It is updated frequently; anything not yet released is marked as in development below.
+> **Recently launched and already at 190 stars as of 2026-12-31:** this repository went public on **2026-12-24** and the current stable **v1.8.0.17 was released on 2027-01-01** (see Releases for the Latest build). As of 2026-12-31 it has **190** GitHub stars; the third-party Upstar charts rank it #1 in Dart this week, #1 in Dart this month and #3 in Flutter this week (Upstar is a third-party mirror, not an official GitHub chart). It is updated frequently; anything not yet released is marked as in development below.
 
 ### Multilingual support
 
@@ -87,7 +87,7 @@ Translation quality depends on the translation service and the source text; for 
 - **Open and auditable:** GPL-3.0, free, no ads, no in-app purchases.
 - **Signature checks:** signatures are verified before install/self-update, with a risk prompt on mismatch; releases publish SHA-256 checksums.
 
-### Features built in-house (shipped as of v1.8.0.11)
+### Features built in-house (shipped as of v1.8.0.17)
 
 - Works worldwide, great in mainland China too: no-VPN GitHub access there is a bonus; acceleration routes and mirror directory, auto speed-test and failover, routes can be disabled or customized
 - Native-language search (e.g. Chinese search for English apps) with typo correction, fuzzy matching and filters
