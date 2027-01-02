@@ -2,6 +2,16 @@
 
 **面向全球用户的 GitHub 开源应用商店：多语言界面、全界面自动翻译、用母语搜外语应用（例如中文搜英文应用）、下载安装更新一条龙。无论你在哪里都好用；在中国大陆也同样出色——不用魔法、不用 VPN 也能直连 GitHub，这是加分项，而不是它唯一的卖点。**
 
+**⬇️ 下载 Download：[最新版 APK（GitHub Releases）](https://github.com/lhjyxy/GitApps/releases/latest) · 国内免登录直链：[AtomGit](https://atomgit.com/adminlhj/GitApps) · [GitLink](https://gitlink.org.cn/lhjyxy/GitApps)**
+
+- 🔍 **用母语搜外语应用**（如中文搜英文应用），拼写纠错、模糊匹配
+- 🌍 **全界面自动翻译**：介绍、更新日志、文档、内置浏览器整页翻译；多语言界面跟随系统
+- 📥 **下载、安装、更新一条龙**：多线程下载、自动选安装包、已装识别与一键更新
+- 🇨🇳 **中国大陆无需魔法**直连 GitHub，加速线路自动测速、卡住自动切换
+- 🚧 **后续适配：Windows、鸿蒙、Linux 版开发中**
+
+> **EN:** Search foreign-language apps in your native language, read everything with full-interface auto-translation, and download, install and update in one flow — works in mainland China without a VPN. **Windows, HarmonyOS and Linux versions are in development.**
+
 > 本仓库于 **2026-12-24** 公开，当前正式版 **v1.8.0.17 于 2027-01-01 发布**（Latest 以 Releases 页为准）。第三方榜单 Upstar 显示 Dart 本周第 1、本月第 1，Flutter 本周第 3、Android 本周第 18（Upstar 为第三方镜像，非 GitHub 官方榜单，排名为第三方来源）。项目近期更新频率高，功能以已发布版本为准，未发布功能会在下文明确标注「开发中」。
 
 ## 多语言支持
@@ -50,7 +60,15 @@ GitApps 面向全球用户，多语言是核心体验的一部分，不只是给
 ## 路线图
 
 - ✅ **个性化推荐：已发布**（v1.8.0.11 起默认开启，可在设置中关闭；行为数据只存本机、不上传）。
-- 💡 **电脑版、鸿蒙版：后续考虑**，未承诺发布时间。
+- 🚧 **Windows、鸿蒙、Linux 版：开发中**，未承诺发布时间。
+
+**⬇️ Download: [Latest APK (GitHub Releases)](https://github.com/lhjyxy/GitApps/releases/latest) · Mirrors (no login): [AtomGit](https://atomgit.com/adminlhj/GitApps) · [GitLink](https://gitlink.org.cn/lhjyxy/GitApps)**
+
+- 🔍 **Search foreign-language apps in your native language**, with typo correction and fuzzy matching
+- 🌍 **Full-interface auto-translation** of descriptions, changelogs, docs and web pages; multilingual UI follows your system
+- 📥 **Download, install and update in one flow**: multi-threaded downloads, automatic package selection, installed-app detection and one-tap updates
+- 🇨🇳 **Works in mainland China without a VPN**, with auto-tested acceleration routes and automatic failover
+- 🚧 **Coming next: Windows, HarmonyOS and Linux versions are in development**
 
 **A GitHub open-source app store for users everywhere: multilingual UI, full-interface auto-translation, native-language search (e.g. search English apps in Chinese), and download, install and update in one flow. It works great wherever you are — and in mainland China it also opens GitHub without a VPN, a bonus rather than its only selling point.**
 
@@ -99,7 +117,7 @@ Translation quality depends on the translation service and the source text; for 
 ### Roadmap
 
 - ✅ **Personalized recommendations: released** (on by default since v1.8.0.11, can be turned off in settings; behavior data stays on-device and is not uploaded).
-- 💡 **Desktop and HarmonyOS versions: under consideration** for later, no release date promised.
+- 🚧 **Windows, HarmonyOS and Linux versions: in development**, no release date promised.
 
 
 **GitApps 是一款面向全球用户的 Android 开源应用商店（GitHub 手机客户端）：多语言界面、全界面自动翻译、中文搜英文应用，一键下载安装与更新开源软件；在中国大陆不用魔法也能上 GitHub。支持 Android 9 及以上。**
