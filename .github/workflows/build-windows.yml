@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
   push:
     branches: ['windows-flutter-ci']
-    paths: ['lib/**', 'windows/**', 'pubspec.yaml', 'third_party/**', 'installer/**', '.github/workflows/build-windows.yml']
+    paths: ['rewrite/**', 'lib/**', 'windows/**', 'pubspec.yaml', 'third_party/**', 'installer/**', '.github/workflows/build-windows.yml']
 permissions:
   contents: read
 jobs:
@@ -14,7 +14,7 @@ jobs:
       - name: Restore app_icon.ico from base64
         shell: pwsh
         run: |
-          python -c "import base64; open('windows/runner/resources/app_icon.ico','wb').write(base64.b64decode(open('windows/runner/resources/app_icon.ico.b64').read())); print('ico restored')"
+          python -c "import base64; open('rewrite/windows/runner/resources/app_icon.ico','wb').write(base64.b64decode(open('rewrite/windows/runner/resources/app_icon.ico.b64').read())); print('ico restored')"
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: '3.50.4'
@@ -22,13 +22,18 @@ jobs:
           cache: true
       - run: flutter config --enable-windows-desktop
       - run: flutter pub get
+        working-directory: rewrite
       - run: flutter analyze lib
+        working-directory: rewrite
+      - run: flutter test
+        working-directory: rewrite
       - run: flutter build windows --release -v
+        working-directory: rewrite
       - name: Stage release
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $release = 'build/windows/x64/runner/Release'
+          $release = 'rewrite/build/windows/x64/runner/Release'
           $dlls = @('MSVCP140.dll', 'VCRUNTIME140.dll', 'VCRUNTIME140_1.dll')
           foreach ($dll in $dlls) {
             $candidates = @()
