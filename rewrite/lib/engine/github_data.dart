@@ -135,6 +135,20 @@ class GithubData {
     return out.values.toList();
   }
 
+  Future<bool> setStarred(String fullName, bool starred) async {
+    final token = await tokenProvider?.call();
+    if (token == null || token.isEmpty) return false;
+    final req = await _client.openUrl(
+        starred ? 'PUT' : 'DELETE',
+        Uri.parse('https://api.github.com/user/starred/$fullName'));
+    req.headers.set('User-Agent', 'GitApps-Windows');
+    req.headers.set('Authorization', 'Bearer $token');
+    req.headers.set('Content-Length', '0');
+    final resp = await req.close();
+    await resp.drain<void>();
+    return resp.statusCode == 204;
+  }
+
   /// 自更新判定：只认带版本号的 Windows Setup 包并与
   /// 当前版比较；无包/同版不报新版，绝不拿安卓包冒充。
   Future<SelfUpdateResult> checkSelfUpdate() async {
@@ -153,17 +167,25 @@ class GithubData {
     Object? lastError;
     for (final url in urls.take(12)) {
       try {
+        final partFile = File('${dir.path}\\${asset.name}.part');
+        final existing =
+            await partFile.exists() ? await partFile.length() : 0;
         final req = await _client.getUrl(Uri.parse(url));
         req.headers.set('User-Agent', 'GitApps-Windows');
+        if (existing > 0 && asset.size > existing) {
+          req.headers.set('Range', 'bytes=$existing-');
+        }
         final resp = await req.close();
-        if (resp.statusCode != 200) {
+        if (resp.statusCode != 200 && resp.statusCode != 206) {
           await resp.drain<void>();
           continue;
         }
         final file = File('${dir.path}\\${asset.name}');
-        final part = File('${file.path}.part');
-        final sink = part.openWrite();
-        var got = 0;
+        final part = partFile;
+        final resumed = resp.statusCode == 206 ? existing : 0;
+        final sink = part.openWrite(
+            mode: resumed > 0 ? FileMode.append : FileMode.write);
+        var got = resumed;
         await for (final chunk in resp) {
           sink.add(chunk);
           got += chunk.length;

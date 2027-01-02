@@ -203,10 +203,12 @@ class _DesktopShellState extends State<DesktopShell> {
   List<RepoItem> _repos = const [];
   String _status = '加载中…';
   final _searchCtl = TextEditingController();
+  final _patternCtl = TextEditingController();
 
   @override
   void initState() {
     super.initState();
+    _patternCtl.text = appSettings.value.assetPattern;
     _loadDiscover();
     PlatformBridge.instance.registerProtocol();
     PlatformBridge.instance.updateJumpList(_sections);
@@ -272,6 +274,9 @@ class _DesktopShellState extends State<DesktopShell> {
     bool newTab = false,
     bool background = false,
   }) {
+    appSettings.value.ledger.recordRecent(name);
+    appSettings.value.ledger.record(name, RecoSignal.detailOpen);
+    saveSettings();
     final r = DesktopRoute(RouteKind.detail, name, id: name);
     setState(() {
       if (newTab) {
@@ -614,11 +619,24 @@ class _DesktopShellState extends State<DesktopShell> {
 
   Widget _favoritesPage() {
     final favs = appSettings.value.ledger.favorites.toList()..sort();
-    if (favs.isEmpty) {
-      return const Center(child: Text('暂无收藏，详情页点收藏后在此显示'));
-    }
+    final recent = appSettings.value.ledger.recent;
     return ListView(
       children: [
+        if (recent.isNotEmpty) ...[
+          const Padding(padding: EdgeInsets.all(12), child: Text('最近查看', style: TextStyle(fontSize: 16))),
+          for (final name in recent.take(10))
+            GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: () => _openDetail(name),
+              child: ListRow(
+                leading: RepoAvatar(owner: name.split('/').first),
+                title: Text(name),
+              ),
+            ),
+          const Padding(padding: EdgeInsets.all(12), child: Text('收藏', style: TextStyle(fontSize: 16))),
+        ],
+        if (favs.isEmpty)
+          const Padding(padding: EdgeInsets.all(12), child: Text('暂无收藏，详情页点收藏后在此显示')),
         for (final name in favs)
           GestureDetector(
             behavior: HitTestBehavior.opaque,
@@ -681,6 +699,20 @@ class _DesktopShellState extends State<DesktopShell> {
               ),
             ),
             TextButton(
+              onPressed: () async {
+                final ok = await _data.setStarred(name, true);
+                if (mounted) {
+                  setState(() => _status =
+                      ok ? '已星标 $name' : '星标失败（需先登录）');
+                }
+                if (ok) {
+                  appSettings.value.ledger.record(name, RecoSignal.star);
+                  saveSettings();
+                }
+              },
+              child: const Text('星标'),
+            ),
+            TextButton(
               onPressed: () => Clipboard.setData(
                 ClipboardData(text: 'https://github.com/$name'),
               ),
@@ -724,7 +756,7 @@ class _DesktopShellState extends State<DesktopShell> {
             return Column(children: [
               for (final rel in releases.take(5)) ...[
                 ListRow(title: Text(rel.tag)),
-                for (final a in rel.assets)
+                for (final a in filterAssetsByPattern(rel.assets, appSettings.value.assetPattern, (a) => a.name))
                   ListRow(
                     title: Text(a.name),
                     subtitle:
@@ -1025,6 +1057,20 @@ class _DesktopShellState extends State<DesktopShell> {
         const Text('账号（多账号）', style: TextStyle(fontSize: 18)),
         ..._accountRows(),
         const SizedBox(height: 16),
+        const Text('资产变体过滤', style: TextStyle(fontSize: 18)),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12),
+          child: SearchField(
+            controller: _patternCtl,
+            hintText: '正则，如 x64|stable（空=不过滤）',
+            onSubmitted: () {
+              settings.assetPattern = _patternCtl.text.trim();
+              saveSettings();
+              setState(() => _status = '变体过滤已保存');
+            },
+          ),
+        ),
+        const SizedBox(height: 16),
         const Text('备份', style: TextStyle(fontSize: 18)),
         Row(children: [
           TextButton(onPressed: _exportBackup, child: const Text('导出备份')),
@@ -1071,6 +1117,7 @@ class _DesktopShellState extends State<DesktopShell> {
           ]),
         ),
       TextButton(onPressed: _loginDeviceFlow, child: const Text('添加账号（设备码登录）')),
+      TextButton(onPressed: _loginPat, child: const Text('添加账号（令牌粘贴）')),
     ];
   }
 
@@ -1104,6 +1151,26 @@ class _DesktopShellState extends State<DesktopShell> {
       if (mounted) setState(() => _status = '授权码已过期，请重新登录');
     } catch (e) {
       if (mounted) setState(() => _status = '登录失败：$e');
+    }
+  }
+
+  Future<void> _loginPat() async {
+    final data = await Clipboard.getData(Clipboard.kTextPlain);
+    final token = sanitizePatToken(data?.text ?? '');
+    if (token == null) {
+      setState(() => _status = '剪贴板里没有有效令牌（先复制令牌再点）');
+      return;
+    }
+    try {
+      final user = await _auth.fetchUser(token);
+      await _auth.storeCredential(
+          user.login, GithubCredential(accessToken: token));
+      final index = _auth.loadIndex();
+      _auth.saveIndex(user.login,
+          upsertGithubAccount(index.accounts, GithubAccountRef(user.login)));
+      if (mounted) setState(() => _status = '已登录 ${user.login}');
+    } catch (e) {
+      if (mounted) setState(() => _status = '令牌登录失败：$e');
     }
   }
 

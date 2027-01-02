@@ -42,13 +42,15 @@ bool isRtlLanguage(String code) => const {'ar', 'fa', 'ur'}.contains(code);
 /// 画像台账：每仓库累计信号分 + 收藏集，本地持久化不外发。
 /// 下载后星标最强（6.5），停留弱探针——权重全走 signalBaseScore。
 class ProfileLedger {
-  ProfileLedger({Map<String, double>? scores, Set<String>? favorites, Set<String>? seen})
+  ProfileLedger({Map<String, double>? scores, Set<String>? favorites, Set<String>? seen, List<String>? recent})
     : scores = scores ?? {},
       favorites = favorites ?? {},
-      seen = seen ?? {};
+      seen = seen ?? {},
+      recent = recent ?? [];
   final Map<String, double> scores;
   final Set<String> favorites;
   final Set<String> seen;
+  final List<String> recent;
 
   void record(String repo, RecoSignal signal) {
     scores[repo] = (scores[repo] ?? 0) + signalBaseScore(signal);
@@ -62,6 +64,12 @@ class ProfileLedger {
     return now;
   }
 
+  void recordRecent(String repo) {
+    recent.remove(repo);
+    recent.insert(0, repo);
+    if (recent.length > 50) recent.removeRange(50, recent.length);
+  }
+
   /// 推荐加权：台账分封顶 ±8 防单仓霸榜。
   double boostFor(String repo) => (scores[repo] ?? 0).clamp(-8, 8).toDouble();
 
@@ -69,6 +77,7 @@ class ProfileLedger {
     'scores': scores,
     'favorites': favorites.toList()..sort(),
     'seen': seen.toList()..sort(),
+    'recent': recent.take(50).toList(),
   };
 
   static ProfileLedger fromJson(Object? j) {
@@ -89,6 +98,10 @@ class ProfileLedger {
         if (j['seen'] is List)
           for (final e in j['seen'] as List) '$e',
       },
+      recent: [
+        if (j['recent'] is List)
+          for (final e in (j['recent'] as List).take(50)) '$e',
+      ],
     );
   }
 }
@@ -98,6 +111,7 @@ class AppSettings {
     this.theme = ThemeChoice.system,
     this.language = 'system',
     this.reduceMotion = false,
+    this.assetPattern = '',
     ProfileLedger? ledger,
   }) : ledger = ledger ?? ProfileLedger();
   ThemeChoice theme;
@@ -105,12 +119,14 @@ class AppSettings {
   /// 'system' 或 uiLanguages24 之一。
   String language;
   bool reduceMotion;
+  String assetPattern;
   final ProfileLedger ledger;
 
   String encode() => jsonEncode({
     'theme': theme.name,
     'language': language,
     'reduceMotion': reduceMotion,
+    'assetPattern': assetPattern,
     'ledger': ledger.toJson(),
   });
 
@@ -129,6 +145,7 @@ class AppSettings {
             ? lang
             : 'system',
         reduceMotion: j['reduceMotion'] == true,
+        assetPattern: '${j['assetPattern'] ?? ''}',
         ledger: ProfileLedger.fromJson(j['ledger']),
       );
     } catch (_) {
