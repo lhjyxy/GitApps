@@ -43,6 +43,9 @@ String? parseTranslateResponse(String engine, String body) {
             ? '${(j['responseData'] as Map?)?['translatedText'] ?? ''}'
             : null,
       'lingva' => j is Map ? '${j['translation'] ?? ''}' : null,
+      'volcano' => j is Map
+          ? '${j['translation'] ?? (j['data'] is Map ? (j['data'] as Map)['translation'] ?? '' : '')}'
+          : null,
       _ => null,
     };
   } catch (_) {
@@ -66,14 +69,15 @@ Uri? translateEngineUri(String engine, String text, String target) {
 }
 
 class TranslateEngineChain {
-  TranslateEngineChain({TranslateFetcher? fetcher, TranslateCache? cache})
+  TranslateEngineChain({TranslateFetcher? fetcher, TranslateCache? cache, this.enableVolcano = true})
     : _fetch = fetcher ?? _httpGet,
       cache = cache ?? TranslateCache();
+  final bool enableVolcano;
   final TranslateFetcher _fetch;
   final TranslateCache cache;
 
   /// 已实现引擎（其余链上 id 未实现跳过，不假装）。
-  static const implemented = ['google', 'mymemory', 'lingva'];
+  static const implemented = ['google', 'volcano', 'mymemory', 'lingva'];
 
   Future<TranslateResult> translate(String text, String target) async {
     final trimmed = text.trim();
@@ -87,6 +91,21 @@ class TranslateEngineChain {
     if (hit != null) return hit;
     Object? lastError;
     for (final engine in implemented) {
+      if (engine == 'volcano') {
+        if (!enableVolcano) continue;
+        try {
+          final body = await _volcanoPost(trimmed, target);
+          final out = parseTranslateResponse(engine, body)?.trim() ?? '';
+          if (out.isNotEmpty && out != trimmed) {
+            final result = TranslateResult(out, engine);
+            cache.put(target, trimmed, result);
+            return result;
+          }
+        } catch (e) {
+          lastError = e;
+        }
+        continue;
+      }
       final uri = translateEngineUri(engine, trimmed, target);
       if (uri == null) continue;
       try {
@@ -102,5 +121,31 @@ class TranslateEngineChain {
       }
     }
     throw TranslateException('翻译引擎全失败：$lastError');
+  }
+}
+
+/// 火山翻译：端点必须带尾斜杠，缺斜杠 307 跳转丢 POST 体
+/// （Linux 串联实测教训）。观察引擎，失败换线不阻塞。
+const volcanoTranslateUrl = 'https://translate.volcengine.com/crx/translate/v1/';
+
+Future<String> _volcanoPost(String text, String target) async {
+  final client = HttpClient()..connectionTimeout = const Duration(seconds: 8);
+  try {
+    final req = await client.postUrl(Uri.parse(volcanoTranslateUrl));
+    req.headers.set('User-Agent', 'GitApps-Windows');
+    req.headers.contentType = ContentType.json;
+    req.write(jsonEncode({
+      'source_language': 'auto',
+      'target_language': target.split('-').first,
+      'text': text,
+    }));
+    final resp = await req.close().timeout(const Duration(seconds: 12));
+    final body = await resp.transform(utf8.decoder).join();
+    if (resp.statusCode != 200) {
+      throw TranslateException('volcano HTTP ${resp.statusCode}');
+    }
+    return body;
+  } finally {
+    client.close(force: true);
   }
 }

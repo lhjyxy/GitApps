@@ -73,7 +73,7 @@ void main() {
             'mymemory', '{"responseData":{"translatedText":"你好"}}'),
         '你好');
     var calls = 0;
-    final chain = TranslateEngineChain(fetcher: (uri) async {
+    final chain = TranslateEngineChain(enableVolcano: false, fetcher: (uri) async {
       calls++;
       if (calls == 1) throw Exception('HTTP 500');
       return '{"responseData":{"translatedText":"你好世界"}}';
@@ -88,12 +88,12 @@ void main() {
     );
   });
 
-  test('版本三处一致 0.2.8', () {
-    expect(File('pubspec.yaml').readAsStringSync(), contains('0.2.8'));
+  test('版本三处一致 0.2.9', () {
+    expect(File('pubspec.yaml').readAsStringSync(), contains('0.2.9'));
     expect(File('lib/engine/self_update.dart').readAsStringSync(),
-        contains("'0.2.8'"));
+        contains("'0.2.9'"));
     expect(File('../installer/gitapps.iss').readAsStringSync(),
-        contains('"0.2.8"'));
+        contains('"0.2.9"'));
   });
 
   test('UI 完整性守卫：纯黑/24语言/收藏/浏览器工具栏/Hero', () {

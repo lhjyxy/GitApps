@@ -5,6 +5,7 @@ import 'package:gitapps_windows/engine/backup_codec.dart';
 import 'package:gitapps_windows/engine/feed_logic.dart';
 import 'package:gitapps_windows/engine/github_data.dart';
 import 'package:gitapps_windows/ui/browser_embed.dart';
+import 'package:gitapps_windows/engine/translate_recommend_auth/translate_engines.dart';
 
 void main() {
   test('头像地址优先 API，缺失走官方 png，非 identicon', () {
@@ -62,6 +63,12 @@ void main() {
     expect(filterAssetsByPattern(['a-arm64.exe', 'a-x64.exe'], 'x64', (e) => e),
         ['a-x64.exe']);
     expect(filterAssetsByPattern(['a.exe'], '[', (e) => e), ['a.exe']);
+  });
+
+  test('串联自查：火山尾斜杠/隐藏不查更新', () {
+    expect(volcanoTranslateUrl.endsWith('/v1/'), isTrue);
+    expect(updateCandidates(['a', 'b'], {'b'}), ['a']);
+    expect(parseTranslateResponse('volcano', '{"translation":"你好"}'), '你好');
   });
 
   test('RepoItem 解析 owner 头像话题', () {

@@ -204,6 +204,16 @@ class GithubData {
           await resp.drain<void>();
           continue;
         }
+        // 镜像截断校验：声明长度与期望不符直接换线，不下半截。
+        final declared = resp.contentLength;
+        if (asset.size > 0 &&
+            declared > 0 &&
+            resp.statusCode == 200 &&
+            declared != asset.size) {
+          await resp.drain<void>();
+          lastError = 'mirror truncated declared=$declared want=${asset.size}';
+          continue;
+        }
         final file = File('${dir.path}\\${asset.name}');
         final part = partFile;
         final resumed = resp.statusCode == 206 ? existing : 0;

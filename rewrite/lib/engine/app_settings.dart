@@ -42,17 +42,19 @@ bool isRtlLanguage(String code) => const {'ar', 'fa', 'ur'}.contains(code);
 /// 画像台账：每仓库累计信号分 + 收藏集，本地持久化不外发。
 /// 下载后星标最强（6.5），停留弱探针——权重全走 signalBaseScore。
 class ProfileLedger {
-  ProfileLedger({Map<String, double>? scores, Set<String>? favorites, Set<String>? seen, List<String>? recent, Map<String, String>? updateRules})
+  ProfileLedger({Map<String, double>? scores, Set<String>? favorites, Set<String>? seen, List<String>? recent, Map<String, String>? updateRules, Set<String>? hidden})
     : scores = scores ?? {},
       favorites = favorites ?? {},
       seen = seen ?? {},
       recent = recent ?? [],
-      updateRules = updateRules ?? {};
+      updateRules = updateRules ?? {},
+      hidden = hidden ?? {};
   final Map<String, double> scores;
   final Set<String> favorites;
   final Set<String> seen;
   final List<String> recent;
   final Map<String, String> updateRules;
+  final Set<String> hidden;
 
   void record(String repo, RecoSignal signal) {
     scores[repo] = (scores[repo] ?? 0) + signalBaseScore(signal);
@@ -81,6 +83,7 @@ class ProfileLedger {
     'seen': seen.toList()..sort(),
     'recent': recent.take(50).toList(),
     'updateRules': updateRules,
+    'hidden': hidden.toList()..sort(),
   };
 
   static ProfileLedger fromJson(Object? j) {
@@ -109,6 +112,10 @@ class ProfileLedger {
         if (j['updateRules'] is Map)
           for (final e in (j['updateRules'] as Map).entries)
             '${e.key}': '${e.value}',
+      },
+      hidden: {
+        if (j['hidden'] is List)
+          for (final e in j['hidden'] as List) '$e',
       },
     );
   }

@@ -72,3 +72,7 @@ List<T> filterAssetsByPattern<T>(
     return assets;
   }
 }
+
+/// 隐藏应用不检测更新（Linux 串联口径）：更新候选先剔隐藏。
+List<String> updateCandidates(List<String> apps, Set<String> hidden) =>
+    apps.where((a) => !hidden.contains(a)).toList();

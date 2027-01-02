@@ -1010,17 +1010,33 @@ class _DesktopShellState extends State<DesktopShell> {
       if (apps.isEmpty) {
         return const Center(child: Text('未读到已装软件（注册表/快捷方式枚举为空或平台通道不可用）'));
       }
+      final hidden = appSettings.value.ledger.hidden;
       return ListView(
         children: [
           for (final a in apps)
             ListRow(
               title: Text(a.label),
-              subtitle: Text('${a.versionName} · ${a.installerKind}'),
-              trailing: TextButton(
-                onPressed: () =>
-                    PlatformBridge.instance.uninstallWindowsApp(a.packageName),
-                child: const Text('卸载'),
-              ),
+              subtitle: Text(
+                  '${a.versionName} · ${a.installerKind}${hidden.contains(a.label) ? ' · 已隐藏（不检测更新）' : ''}'),
+              trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+                TextButton(
+                  onPressed: () {
+                    if (hidden.contains(a.label)) {
+                      hidden.remove(a.label);
+                    } else {
+                      hidden.add(a.label);
+                    }
+                    saveSettings();
+                    setState(() {});
+                  },
+                  child: Text(hidden.contains(a.label) ? '取消隐藏' : '隐藏'),
+                ),
+                TextButton(
+                  onPressed: () => PlatformBridge.instance
+                      .uninstallWindowsApp(a.packageName),
+                  child: const Text('卸载'),
+                ),
+              ]),
             ),
         ],
       );
