@@ -5,6 +5,7 @@ import 'dart:io';
 
 import 'download/mirror_catalog.dart';
 import 'download/windows_asset.dart';
+import 'self_update.dart';
 
 class RepoItem {
   const RepoItem(this.fullName, this.description, this.stars, this.language);
@@ -62,11 +63,11 @@ class GithubData {
     ].where((a) => classifyWindowsPackage(a.name) != WindowsPackageKind.rejected).toList();
   }
 
-  /// 自更新：只认 lhjyxy/GitApps 的 Windows 包；无则 null
-  /// 明示无 Windows 更新，绝不拿安卓包冒充。
-  Future<WindowsAsset?> selfUpdateAsset() async {
+  /// 自更新判定：只认带版本号的 Windows Setup 包并与
+  /// 当前版比较；无包/同版不报新版，绝不拿安卓包冒充。
+  Future<SelfUpdateResult> checkSelfUpdate() async {
     final assets = await releaseAssets('lhjyxy/GitApps');
-    return pickBestWindowsAsset(assets);
+    return evaluateSelfUpdate(assets);
   }
 
   /// 下载：直连失败逐条换活镜像；进度回调 0..1。
@@ -88,7 +89,8 @@ class GithubData {
           continue;
         }
         final file = File('${dir.path}\\${asset.name}');
-        final sink = file.openWrite();
+        final part = File('${file.path}.part');
+        final sink = part.openWrite();
         var got = 0;
         await for (final chunk in resp) {
           sink.add(chunk);
@@ -96,7 +98,10 @@ class GithubData {
           if (asset.size > 0) onProgress?.call(got / asset.size);
         }
         await sink.close();
-        if (asset.size == 0 || got == asset.size) return file;
+        if (asset.size == 0 || got == asset.size) {
+          if (await file.exists()) await file.delete();
+          return await part.rename(file.path);
+        }
         lastError = 'size mismatch $got/${asset.size}';
       } catch (e) {
         lastError = e;

@@ -10,6 +10,7 @@ import 'package:flutter/services.dart';
 import 'dart:io';
 
 import 'engine/github_data.dart';
+import 'engine/self_update.dart';
 import 'engine/motion.dart';
 import 'engine/platform_bridge.dart';
 import 'engine/open_interface_logic.dart';
@@ -438,16 +439,20 @@ class _DesktopShellState extends State<DesktopShell> {
         const Text('发现、更新 GitHub 开源应用'),
         const SizedBox(height: 12),
         FutureBuilder(
-          future: _data.selfUpdateAsset(),
+          future: _data.checkSelfUpdate(),
           builder: (ctx, snap) {
             if (snap.connectionState != ConnectionState.done) {
               return const Text('检查更新中…');
             }
             if (snap.hasError) return Text('检查更新失败：${snap.error}');
-            final a = snap.data;
-            if (a == null) return const Text('没有 Windows 更新包（不会下载安卓包冒充）');
-            return ListTile(title: Text('有 Windows 更新：${a.name}'),
-              trailing: FilledButton(onPressed: () => _downloadAsset(a),
+            final r = snap.data!;
+            if (!r.hasUpdate) {
+              return Text(r.status == SelfUpdateStatus.noWindowsPackage
+                  ? '没有 Windows 更新包（不会下载安卓包冒充）'
+                  : '已是最新版 v$appVersion');
+            }
+            return ListTile(title: Text('有新版 v${r.version}：${r.asset!.name}'),
+              trailing: FilledButton(onPressed: () => _downloadAsset(r.asset!),
                   child: const Text('下载更新')));
           },
         ),
