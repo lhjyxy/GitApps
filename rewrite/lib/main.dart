@@ -7,6 +7,7 @@ import 'dart:io';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:prism_ui/icons/icons.dart';
 import 'package:prism_ui/prism_ui.dart';
 
@@ -20,6 +21,7 @@ import 'engine/open_interface_logic.dart';
 import 'engine/platform_bridge.dart';
 import 'engine/self_update.dart';
 import 'ui/glyphs.dart';
+import 'ui/ui_localizations.dart';
 
 void _logCrash(Object error, StackTrace? stack) {
   try {
@@ -118,6 +120,12 @@ class GitAppsWindowsApp extends StatelessWidget {
                     ? settings.language.split('-').last
                     : null,
               ),
+        // 缺此 delegate 时 prism 组件 UiLocalizations.of 对 null
+        // 用 ! 崩溃（0.2.3 左侧栏整块黑根因），不得删。
+        localizationsDelegates: const [
+          GitAppsUiLocalizations.delegate,
+          GlobalWidgetsLocalizations.delegate,
+        ],
         supportedLocales: [
           for (final l in uiLanguages24)
             Locale(
@@ -142,7 +150,10 @@ class GitAppsWindowsApp extends StatelessWidget {
           return ViewScope(
             size: size,
             isMobile: size.width < 600,
-            child: SelectionArea(child: child ?? const SizedBox.shrink()),
+            // SelectionArea 须有 Overlay 祖先，否则抛 No Overlay
+            child: Overlay.wrap(
+              child: SelectionArea(child: child ?? const SizedBox.shrink()),
+            ),
           );
         },
         home: const DesktopShell(),
@@ -933,8 +944,13 @@ class _DesktopShellState extends State<DesktopShell> {
         padding: const EdgeInsets.symmetric(horizontal: 12),
         child: Row(
           children: [
-            Text('GitApps Windows · $_status'),
-            const Spacer(),
+            Expanded(
+              child: Text(
+                'GitApps Windows · $_status',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
             // 配额只在状态栏小字，不占列表顶部（截图修复）
             if (quota != null) Text('API 配额剩余 $quota'),
           ],

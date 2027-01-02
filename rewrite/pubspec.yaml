@@ -1,7 +1,7 @@
 name: gitapps_windows
 description: GitApps Windows clean rewrite (desktop-first)
 publish_to: 'none'
-version: 0.2.3+5
+version: 0.2.4+6
 environment:
   sdk: ^3.14.4
   flutter: '>=3.47.0'
@@ -9,6 +9,8 @@ dependencies:
   prism_ui:
     path: ../third_party/prism_ui
   flutter:
+    sdk: flutter
+  flutter_localizations:
     sdk: flutter
 dev_dependencies:
   flutter_test:
