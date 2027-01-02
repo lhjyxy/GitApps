@@ -4,6 +4,8 @@
 
 **⬇️ 下载 Download：[最新版 APK（GitHub Releases）](https://github.com/lhjyxy/GitApps/releases/latest) · 国内免登录直链：[AtomGit](https://atomgit.com/adminlhj/GitApps) · [GitLink](https://gitlink.org.cn/lhjyxy/GitApps)**
 
+**Obtainium订阅：**已安装 Obtainium 的用户可通过 `obtainium://add/https://github.com/lhjyxy/GitApps` 一键添加本仓库并接收更新。 Obtainium users can add this repository via `obtainium://add/https://github.com/lhjyxy/GitApps` to receive updates.
+
 - 🔍 **用母语搜外语应用**（如中文搜英文应用），拼写纠错、模糊匹配
 - 🌍 **全界面自动翻译**：介绍、更新日志、文档、内置浏览器整页翻译；多语言界面跟随系统
 - 📥 **下载、安装、更新一条龙**：多线程下载、自动选安装包、已装识别与一键更新
