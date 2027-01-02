@@ -309,6 +309,14 @@ class _DesktopShellState extends State<DesktopShell> {
     );
   }
 
+  /// 列表键盘导航（手势等价）：↑↓ 移预览，Enter 打开。
+  void _movePreview(int delta) {
+    if (_repos.isEmpty) return;
+    final i = _repos.indexWhere((r) => r.fullName == _preview);
+    final next = (i + delta).clamp(0, _repos.length - 1);
+    setState(() => _preview = _repos[next].fullName);
+  }
+
   Future<void> _keyboardMenu() async {
     final name = _route.kind == RouteKind.detail
         ? _route.title
@@ -379,6 +387,13 @@ class _DesktopShellState extends State<DesktopShell> {
         const SingleActivator(LogicalKeyboardKey.f10, shift: true):
             _keyboardMenu,
         const SingleActivator(LogicalKeyboardKey.contextMenu): _keyboardMenu,
+        const SingleActivator(LogicalKeyboardKey.arrowDown): () =>
+            _movePreview(1),
+        const SingleActivator(LogicalKeyboardKey.arrowUp): () =>
+            _movePreview(-1),
+        const SingleActivator(LogicalKeyboardKey.enter): () {
+          if (_preview != null) _openDetail(_preview!);
+        },
         const SingleActivator(LogicalKeyboardKey.escape): _esc,
       },
       child: Focus(
@@ -483,6 +498,11 @@ class _DesktopShellState extends State<DesktopShell> {
               child: Text(crumbs[i].title),
             ),
           ],
+          IconButton(
+            icon: const GlyphIcon(AppGlyphs.refresh),
+            tooltip: '刷新 (Ctrl+R)',
+            onPressed: _loadDiscover,
+          ),
           const Spacer(),
           ContextMenuRegion(
             menuItems: [
