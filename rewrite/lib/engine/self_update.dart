@@ -6,7 +6,7 @@
 import 'download/windows_asset.dart';
 
 /// 当前版本（与 pubspec.yaml version 的 + 前部分一致）。
-const appVersion = '0.2.6';
+const appVersion = '0.2.7';
 
 enum SelfUpdateStatus { updateAvailable, upToDate, noWindowsPackage }
 

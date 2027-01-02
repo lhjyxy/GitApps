@@ -515,6 +515,32 @@ class _DesktopShellState extends State<DesktopShell> {
     if (_section == 6) return _settingsPage();
     if (_section == 2) return _libraryPage();
     if (_section == 7) return _aboutPage();
+    if (appSettings.value.gridView && _section == 0 && _repos.isNotEmpty) {
+      return GridView.builder(
+        padding: const EdgeInsets.all(12),
+        gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
+            maxCrossAxisExtent: 260, mainAxisExtent: 150),
+        itemCount: _repos.length,
+        itemBuilder: (ctx, i) {
+          final repo = _repos[i];
+          return GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: () => _openDetail(repo.fullName),
+            child: Padding(
+              padding: const EdgeInsets.all(8),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  RepoAvatar(owner: repo.owner, avatarUrl: repo.avatarUrl, size: 48),
+                  Text(repo.fullName, maxLines: 1, overflow: TextOverflow.ellipsis),
+                  Text('★${repo.stars} ${repo.language}'),
+                ],
+              ),
+            ),
+          );
+        },
+      );
+    }
     final list = ListView(
       children: [
         if (_section == 1)
@@ -779,6 +805,23 @@ class _DesktopShellState extends State<DesktopShell> {
           child: const Text('在内置浏览器打开'),
         ),
         const SizedBox(height: 16),
+        const Text('问题（Issues）', style: TextStyle(fontSize: 16)),
+        FutureBuilder(
+          future: _data.issues(name),
+          builder: (ctx, snap) {
+            if (snap.connectionState != ConnectionState.done) {
+              return const LoadingBar(active: true);
+            }
+            if (snap.hasError) return Text('获取问题失败：${snap.error}');
+            final list = snap.data ?? const [];
+            if (list.isEmpty) return const Text('暂无开放问题');
+            return Column(children: [
+              for (final i in list)
+                ListRow(title: Text('#${i.number} ${i.title}')),
+            ]);
+          },
+        ),
+        const SizedBox(height: 16),
         const Text('相关推荐', style: TextStyle(fontSize: 16)),
         FutureBuilder(
           future: _data.relatedCandidates(repo),
@@ -997,6 +1040,18 @@ class _DesktopShellState extends State<DesktopShell> {
             ),
           ),
         ListRow(
+          title: const Text('网格视图'),
+          subtitle: const Text('发现/搜索列表与网格切换'),
+          trailing: Switch(
+            value: settings.gridView,
+            onChanged: (v) {
+              settings.gridView = v;
+              saveSettings();
+              setState(() {});
+            },
+          ),
+        ),
+        ListRow(
           title: const Text('减少动效'),
           subtitle: const Text('系统动画关闭时自动生效'),
           trailing: Switch(
@@ -1118,6 +1173,22 @@ class _DesktopShellState extends State<DesktopShell> {
         ),
       TextButton(onPressed: _loginDeviceFlow, child: const Text('添加账号（设备码登录）')),
       TextButton(onPressed: _loginPat, child: const Text('添加账号（令牌粘贴）')),
+      if (index.active.isNotEmpty)
+        TextButton(
+          onPressed: () async {
+            try {
+              final starred = await _data.starredOf(index.active);
+              for (final r in starred) {
+                appSettings.value.ledger.favorites.add(r.fullName);
+              }
+              saveSettings();
+              setState(() => _status = '已导入 ${starred.length} 个星标到收藏');
+            } catch (e) {
+              setState(() => _status = '导入星标失败：$e');
+            }
+          },
+          child: const Text('导入我的星标到收藏'),
+        ),
     ];
   }
 

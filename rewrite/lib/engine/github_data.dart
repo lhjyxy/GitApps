@@ -135,6 +135,30 @@ class GithubData {
     return out.values.toList();
   }
 
+  Future<List<({int number, String title, String state})>> issues(
+      String fullName) async {
+    final j = await _get(
+        'https://api.github.com/repos/$fullName/issues?state=open&per_page=20');
+    return [
+      for (final e in (j as List? ?? const []))
+        if (e is Map && e['pull_request'] == null)
+          (
+            number: (e['number'] as num?)?.toInt() ?? 0,
+            title: '${e['title'] ?? ''}',
+            state: '${e['state'] ?? ''}',
+          ),
+    ];
+  }
+
+  Future<List<RepoItem>> starredOf(String login) async {
+    final j = await _get(
+        'https://api.github.com/users/$login/starred?per_page=50');
+    return [
+      for (final e in (j as List? ?? const []))
+        if (e is Map) repoFromJson(e),
+    ];
+  }
+
   Future<bool> setStarred(String fullName, bool starred) async {
     final token = await tokenProvider?.call();
     if (token == null || token.isEmpty) return false;

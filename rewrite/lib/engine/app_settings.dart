@@ -112,6 +112,7 @@ class AppSettings {
     this.language = 'system',
     this.reduceMotion = false,
     this.assetPattern = '',
+    this.gridView = false,
     ProfileLedger? ledger,
   }) : ledger = ledger ?? ProfileLedger();
   ThemeChoice theme;
@@ -120,6 +121,7 @@ class AppSettings {
   String language;
   bool reduceMotion;
   String assetPattern;
+  bool gridView;
   final ProfileLedger ledger;
 
   String encode() => jsonEncode({
@@ -127,6 +129,7 @@ class AppSettings {
     'language': language,
     'reduceMotion': reduceMotion,
     'assetPattern': assetPattern,
+    'gridView': gridView,
     'ledger': ledger.toJson(),
   });
 
@@ -146,6 +149,7 @@ class AppSettings {
             : 'system',
         reduceMotion: j['reduceMotion'] == true,
         assetPattern: '${j['assetPattern'] ?? ''}',
+        gridView: j['gridView'] == true,
         ledger: ProfileLedger.fromJson(j['ledger']),
       );
     } catch (_) {
