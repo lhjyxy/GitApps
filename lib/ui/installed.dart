@@ -31,6 +31,48 @@ typedef _GroupSpec = (
   Widget Function(BuildContext, InstalledApp),
 );
 
+/// 一键更新总大小汇总（纯逻辑可单测）：只累加已知
+/// （>0）资产大小，未知单独计数，不拿 0 冒充总量。
+@visibleForTesting
+({int knownBytes, int unknownCount}) updateAllSizeSummary(
+  Iterable<int> assetSizes,
+) {
+  var knownBytes = 0;
+  var unknownCount = 0;
+  for (final size in assetSizes) {
+    if (size > 0) {
+      knownBytes += size;
+    } else {
+      unknownCount++;
+    }
+  }
+  return (knownBytes: knownBytes, unknownCount: unknownCount);
+}
+
+/// 一键更新按钮文案（纯逻辑可单测）：全已知写「共 X」；
+/// 有未知且有已知写「至少 X」；全未知明说大小未知。
+@visibleForTesting
+String updateAllButtonLabel({
+  required int count,
+  required int knownBytes,
+  required int unknownCount,
+}) {
+  if (unknownCount > 0) {
+    return knownBytes > 0
+        ? tr(
+            '一键更新全部（$count 个，至少 ${formatBytes(knownBytes)}）',
+            'Update all ($count, at least ${formatBytes(knownBytes)})',
+          )
+        : tr('一键更新全部（$count 个，大小未知）', 'Update all ($count, size unknown)');
+  }
+  return knownBytes > 0
+      ? tr(
+          '一键更新全部（$count 个，共 ${formatBytes(knownBytes)}）',
+          'Update all ($count, ${formatBytes(knownBytes)} total)',
+        )
+      : tr('一键更新全部（$count 个）', 'Update all ($count)');
+}
+
 class InstalledPage extends StatefulWidget {
   const InstalledPage({super.key, required this.state});
 
@@ -213,31 +255,39 @@ class _InstalledPageState extends State<InstalledPage> {
     }
   }
 
-  /// 一键更新全部：串行逐个走单项更新（下载单任务不并发
-  /// 抢带宽），失败项由单项横幅提示后继续下一个。
-  Future<void> _updateAll() async {
-    if (_updatingAll) return;
+  /// 一键更新目标筛选（按钮计数/总大小与实际执行共用
+  /// 同一份，防按钮写 N 个实际更新 M 个）：跳系统应用
+  /// （按设置）、同包去重、隐藏不计、已关联且有 APK
+  /// 更新才入选。
+  List<(InstalledApp, UpdateInfo)> _updateAllTargets() {
     final targets = <(InstalledApp, UpdateInfo)>[];
     final seen = <String>{};
     for (final app in state.installedApps) {
       if (state.settings.skipSystemApps && app.isSystemApp) continue;
       if (!seen.add(app.packageName)) continue;
+      final linked = state.linkedFullName(app) != null;
       if (isHiddenFromLibrary(
         app.packageName,
         manualHidden: state.settings.hiddenPackages,
         builtinEnabled: state.settings.hideBuiltinCommonApps,
         openHit: state.hasOpenRecognitionHit(app.packageName),
-        linked: state.linkedFullName(app) != null,
+        linked: linked,
       )) {
         continue;
       }
       final info = state.updateCache[app.packageName];
-      if (state.linkedFullName(app) != null &&
-          info != null &&
-          info.hasApkUpdate) {
+      if (linked && info != null && info.hasApkUpdate) {
         targets.add((app, info));
       }
     }
+    return targets;
+  }
+
+  /// 一键更新全部：串行逐个走单项更新（下载单任务不并发
+  /// 抢带宽），失败项由单项横幅提示后继续下一个。
+  Future<void> _updateAll() async {
+    if (_updatingAll) return;
+    final targets = _updateAllTargets();
     if (targets.isEmpty) return;
     setState(() {
       _updatingAll = true;
@@ -254,7 +304,7 @@ class _InstalledPageState extends State<InstalledPage> {
     }
   }
 
-  /// 名称显示：空名称兜底包名，长名称单行省略不溢出。
+  /// 名称显示：空名称兜底包名，长名称缩字/换行完整显示不省略。
   String _displayName(InstalledApp app) =>
       app.label.trim().isEmpty ? app.packageName : app.label;
 
@@ -336,7 +386,7 @@ class _InstalledPageState extends State<InstalledPage> {
                 packageName: app.packageName,
                 size: AppListMetrics.leadingSlot,
               ),
-              title: Text(app.label, maxLines: 3),
+              title: ShrinkingTitle(app.label),
               subtitle: Text(_pendingSubtitle(app)),
               trailing: const GlyphIcon(
                 Glyphs.chevronForward,
@@ -496,7 +546,12 @@ class _InstalledPageState extends State<InstalledPage> {
     final chosen = await showFloatingDialog<MatchCandidate>(
       context: context,
       child: AlertDialog(
-        padding: const EdgeInsets.fromLTRB(12, 6, 12, 12),
+        padding: const EdgeInsets.fromLTRB(
+          AppPageMetrics.horizontal,
+          6,
+          AppPageMetrics.horizontal,
+          12,
+        ),
         title: tr(
           '${app.label} 是哪个仓库？',
           '${app.label} Which repository is it?',
@@ -880,13 +935,19 @@ class _InstalledPageState extends State<InstalledPage> {
           'Matching installed apps by package name on-device; your list is not sent. Tap to consent to backend recognition for more matches; tap the close icon to stop showing this.',
         ),
       ),
+      // 关闭图标视觉 22，热区补 48×48（批D），语义带 onTap。
       trailing: Semantics(
         button: true,
         label: tr('不再提示', 'Do not show again'),
+        onTap: () =>
+            state.updateSettings((s) => s.localDbBannerDismissed = true),
         child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
           onTap: () =>
               state.updateSettings((s) => s.localDbBannerDismissed = true),
-          child: const GlyphIcon(Glyphs.close, size: AppIconSize.md),
+          child: const MinTouchTarget(
+            child: GlyphIcon(Glyphs.close, size: AppIconSize.md),
+          ),
         ),
       ),
       onPressed: () async {
@@ -910,6 +971,127 @@ class _InstalledPageState extends State<InstalledPage> {
   /// 可更新下方、默认收缩，没有这类应用时整栏不显示；其余
   /// 分组默认展开。initiallyExpanded 是整组开关，故按段拆
   /// 三个 SliverCollapsibleGroups（段 key 稳定，展开状态不串）。
+  /// 应用库列表行卡（唯一实现）：玻璃卡+右键菜单+高亮，
+  /// 主列表与检查失败展开共用同一套排版/操作，不另做一套
+  /// （用户定版）。[horizontalPadding] 主列表贴页面边距，
+  /// 展开区已在顶栏 padding 内传 0 防双倍边距。
+  Widget _libraryRowCard(
+    BuildContext context,
+    InstalledApp app,
+    Widget row, {
+    double horizontalPadding = AppPageMetrics.horizontal,
+  }) {
+    return Padding(
+      padding: EdgeInsets.fromLTRB(horizontalPadding, 4, horizontalPadding, 4),
+      child: SwipeRevealActions(
+        // 右键菜单按包名绑定，列表增删/重排不串到别的行。
+        key: ValueKey('installed-swipe-${app.packageName}'),
+        actions: [
+          // 忽略此版本进右键菜单（行面不再放链接），
+          // 点选先二次弹窗确认再忽略。
+          if (state.updateCache[app.packageName] case final info?
+              when info.latestTag.isNotEmpty)
+            SwipeRevealAction(
+              label: tr('忽略此版本', 'Ignore version'),
+              glyph: Glyphs.eyeOff,
+              onPressed: () => _confirmIgnoreVersion(app, info),
+            ),
+          SwipeRevealAction(
+            label: tr('更新规则', 'Update rule'),
+            glyph: AppGlyphs.update,
+            onPressed: () => _editUpdateRule(app),
+          ),
+          SwipeRevealAction(
+            label: tr('分享', 'Share'),
+            glyph: AppGlyphs.share,
+            onPressed: () => _shareSheet(app),
+          ),
+          SwipeRevealAction(
+            label: tr('隐藏', 'Hide'),
+            glyph: Glyphs.eyeOff,
+            danger: true,
+            onPressed: () => _hideApp(app),
+          ),
+        ],
+        // 每行独立卡：外层与内层 DecorationListItem 同
+        // listGroup 圆角，位置按 startAndEnd 四角全圆。
+        child: GlassSurface(
+          radius: AppCorner.listGroup,
+          color: app.packageName == _highlightPackage
+              ? context.colorScheme.primaryContainer
+              : context.colorScheme.surfaceContainer,
+          child: ItemPositionProvider(
+            position: ItemPosition.startAndEnd,
+            child: row,
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// 检查失败展开行：与应用库主列表同一行组件/排版/操作
+  /// （有更新走可更新行、其余走已识别行，右键/点按/尾按钮
+  /// 全同），卡内下方补失败原因一行。应用已卸载找不到时
+  /// 退化为同款 DecorationListItem 显示名称+原因，不编造。
+  Widget _failureRow(
+    BuildContext context,
+    ({String packageName, String label, String reason}) failure,
+  ) {
+    InstalledApp? app;
+    for (final a in state.installedApps) {
+      if (a.packageName == failure.packageName) app = a;
+    }
+    final scheme = context.colorScheme;
+    final reasonLine = Padding(
+      padding: const EdgeInsets.fromLTRB(
+        AppPageMetrics.horizontal,
+        0,
+        AppPageMetrics.horizontal,
+        12,
+      ),
+      child: Text(
+        tr('检查失败：${failure.reason}', 'Check failed: ${failure.reason}'),
+        style: AppTextStyle.footnote.of(context).copyWith(color: scheme.error),
+      ),
+    );
+    if (app == null) {
+      return Padding(
+        padding: const EdgeInsets.symmetric(vertical: 4),
+        child: GlassSurface(
+          radius: AppCorner.listGroup,
+          color: scheme.surfaceContainer,
+          child: ItemPositionProvider(
+            position: ItemPosition.startAndEnd,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                DecorationListItem(
+                  leading: const GlyphIcon(AppGlyphs.info),
+                  title: ShrinkingTitle(failure.label, maxWrapLines: 2),
+                  subtitle: Text(failure.packageName),
+                ),
+                reasonLine,
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+    final info = state.updateCache[app.packageName];
+    final row = info != null && info.verdict == VersionVerdict.newer
+        ? _updatableRow(context, app)
+        : _recognizedRow(context, app);
+    return _libraryRowCard(
+      context,
+      app,
+      Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [row, reasonLine],
+      ),
+      horizontalPadding: 0,
+    );
+  }
+
   Widget _lazySliver(
     BuildContext context,
     List<InstalledApp> updatable,
@@ -941,47 +1123,10 @@ class _InstalledPageState extends State<InstalledPage> {
           // 每行一张 prism 玻璃卡，间距统一。
           return KeyedSubtree(
             key: _rowKeys.putIfAbsent(app.packageName, GlobalKey.new),
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(12, 4, 16, 4),
-              child: SwipeRevealActions(
-                // 左滑展开状态按包名绑定，列表增删/重排不串到别的行。
-                key: ValueKey('installed-swipe-${app.packageName}'),
-                actions: [
-                  // 忽略此版本进左滑菜单（行面不再放链接），
-                  // 点选先二次弹窗确认再忽略。
-                  if (state.updateCache[app.packageName] case final info?
-                      when info.latestTag.isNotEmpty)
-                    SwipeRevealAction(
-                      label: tr('忽略此版本', 'Ignore version'),
-                      glyph: Glyphs.eyeOff,
-                      onPressed: () => _confirmIgnoreVersion(app, info),
-                    ),
-                  SwipeRevealAction(
-                    label: tr('分享', 'Share'),
-                    glyph: AppGlyphs.share,
-                    onPressed: () => _shareSheet(app),
-                  ),
-                  SwipeRevealAction(
-                    label: tr('隐藏', 'Hide'),
-                    glyph: Glyphs.eyeOff,
-                    danger: true,
-                    onPressed: () => _hideApp(app),
-                  ),
-                ],
-                // 每行独立卡：外层与内层 DecorationListItem 同
-                // listGroup 圆角，位置按 startAndEnd 四角全圆，
-                // 上下左右统一，不再首行圆、中间行上方角。
-                child: GlassSurface(
-                  radius: AppCorner.listGroup,
-                  color: app.packageName == _highlightPackage
-                      ? context.colorScheme.primaryContainer
-                      : context.colorScheme.surfaceContainer,
-                  child: ItemPositionProvider(
-                    position: ItemPosition.startAndEnd,
-                    child: groups[group].$3(context, app),
-                  ),
-                ),
-              ),
+            child: _libraryRowCard(
+              context,
+              app,
+              groups[group].$3(context, app),
             ),
           );
         },
@@ -1051,8 +1196,18 @@ class _InstalledPageState extends State<InstalledPage> {
     int linkedCount,
   ) {
     final scheme = context.colorScheme;
+    // 一键更新按钮与实际执行共用筛选，一次算清个数/大小。
+    final updateTargets = _updateAllTargets();
+    final updateSize = updateAllSizeSummary(
+      updateTargets.map((t) => t.$2.assetSize),
+    );
     return Padding(
-      padding: const EdgeInsets.fromLTRB(12, 0, 16, 12),
+      padding: const EdgeInsets.fromLTRB(
+        AppPageMetrics.horizontal,
+        0,
+        AppPageMetrics.horizontal,
+        12,
+      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -1277,12 +1432,16 @@ class _InstalledPageState extends State<InstalledPage> {
               ],
             ),
           ),
-          if (updateCount > 0 || _updatingAll) ...[
+          if (updateTargets.isNotEmpty || _updatingAll) ...[
             const SizedBox(height: AppSpace.md),
             AppTonalButton(
               label: _updatingAll
                   ? tr('一键取消', 'Cancel all')
-                  : tr('一键更新全部（$updateCount 个）', 'Update all ($updateCount)'),
+                  : updateAllButtonLabel(
+                      count: updateTargets.length,
+                      knownBytes: updateSize.knownBytes,
+                      unknownCount: updateSize.unknownCount,
+                    ),
               glyph: AppGlyphs.update,
               onPressed: _updatingAll
                   ? () {
@@ -1320,7 +1479,7 @@ class _InstalledPageState extends State<InstalledPage> {
             // 待确认安装包逐条列在下面：仓库/安装包名/版本一目了然，
             // 点按进仓库详情，右侧「安装」用本地包按设置方式直接安装；
             // 装好确认后记录自动删除（_confirmPendingInstalls），
-            // 取消安装的左滑删除手动移除记录（不卸载应用、不删已下载包）。
+            // 取消安装的右键删除手动移除记录（不卸载应用、不删已下载包）。
             generateSection(
               items: [
                 for (final pending in _sortedPendingInstalls())
@@ -1400,46 +1559,15 @@ class _InstalledPageState extends State<InstalledPage> {
             if (_failuresExpanded) ...[
               Text(
                 tr(
-                  '解决办法：点应用定位后重试；网络问题换镜像线路；关联错仓库解除关联重新关联。',
-                  'Fix: tap an app to locate and retry; switch mirror route for network issues; unlink and re-link if matched to the wrong repo.',
+                  '解决办法：点应用进详情或只重试失败项；网络问题换镜像线路；关联错仓库解除关联重新关联。',
+                  'Fix: tap an app for details or retry failed only; switch mirror route for network issues; unlink and re-link if matched to the wrong repo.',
                 ),
               ),
               const SizedBox(height: AppSpace.xs),
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: [
-                  for (final f in state.updateCheckFailures)
-                    AppGlassChip(
-                      label: '${f.label}（${f.reason}）',
-                      onPressed: () {
-                        // 定位滚动高亮，不筛选列表只剩一个。
-                        setState(() {
-                          _query = '';
-                          _highlightPackage = f.packageName;
-                        });
-                        // 高亮只作定位提示，延时自动清除不常驻；
-                        // 连点不同应用时以最后一次为准重新计时。
-                        _highlightTimer?.cancel();
-                        _highlightTimer = Timer(const Duration(seconds: 3), () {
-                          if (mounted && _highlightPackage == f.packageName) {
-                            setState(() => _highlightPackage = null);
-                          }
-                        });
-                        WidgetsBinding.instance.addPostFrameCallback((_) {
-                          final ctx = _rowKeys[f.packageName]?.currentContext;
-                          if (ctx != null) {
-                            Scrollable.ensureVisible(
-                              ctx,
-                              alignment: 0.3,
-                              duration: const Duration(milliseconds: 350),
-                            );
-                          }
-                        });
-                      },
-                    ),
-                ],
-              ),
+              // 展开列表与应用库主列表同一行组件/排版/操作
+              // （用户定版），不再 chip 另做一套。
+              for (final f in state.updateCheckFailures)
+                _failureRow(context, f),
               Row(
                 children: [
                   TextButton(
@@ -1529,10 +1657,10 @@ class _InstalledPageState extends State<InstalledPage> {
     final title = pending.assetName.isNotEmpty
         ? pending.assetName
         : pending.fullName;
-    // 行面只保留「安装」，删除进左滑菜单（用户定版）：
+    // 行面只保留「安装」，删除进右键菜单（Windows 定版）：
     // 文字区不再被垃圾桶挤窄，占满剩余宽。
     return SwipeRevealActions(
-      // 左滑展开状态按包名绑定，记录增删不串到别的行。
+      // 右键菜单按包名绑定，记录增删不串到别的行。
       key: ValueKey('pending-swipe-${pending.packageName}'),
       actions: [
         SwipeRevealAction(
@@ -1611,7 +1739,12 @@ class _InstalledPageState extends State<InstalledPage> {
   Widget _recognitionFooter(BuildContext context) {
     final scheme = context.colorScheme;
     return Padding(
-      padding: const EdgeInsets.fromLTRB(12, 24, 16, 0),
+      padding: const EdgeInsets.fromLTRB(
+        AppPageMetrics.horizontal,
+        24,
+        AppPageMetrics.horizontal,
+        0,
+      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -1690,10 +1823,17 @@ class _InstalledPageState extends State<InstalledPage> {
                       );
                     }
                   },
-            child: Text(
-              state.recognizing
-                  ? tr('识别中…', 'Recognizing…')
-                  : tr('重新识别', 'Re-identify'),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (state.recognizing)
+                  ActivityIndicator(color: context.colorScheme.primary),
+                Text(
+                  state.recognizing
+                      ? tr('识别中…', 'Recognizing…')
+                      : tr('重新识别', 'Re-identify'),
+                ),
+              ],
             ),
           ),
         ],
@@ -1777,7 +1917,7 @@ class _InstalledPageState extends State<InstalledPage> {
     if (mounted) setState(() {});
   }
 
-  /// 左滑「忽略此版本」二次弹窗确认，确认才忽略。
+  /// 右键菜单「忽略此版本」二次弹窗确认，确认才忽略。
   Future<void> _confirmIgnoreVersion(InstalledApp app, UpdateInfo info) async {
     final ok = await showConfirmDialog(
       context,
@@ -1791,6 +1931,88 @@ class _InstalledPageState extends State<InstalledPage> {
     if (ok == true && mounted) _ignoreVersion(app, info);
   }
 
+  /// 每应用更新规则：正则指定发布分支 + 强制预览版。
+  Future<void> _editUpdateRule(InstalledApp app) async {
+    var pattern = state.settings.repoTagRegex[app.packageName] ?? '';
+    final controller = TextEditingController(text: pattern);
+    var force = state.settings.repoForcePrerelease[app.packageName] == true;
+    final saved = await showFloatingDialog<bool>(
+      context: context,
+      child: StatefulBuilder(
+        builder: (context, setLocal) => AlertDialog(
+          title: tr('${app.label} 更新规则', '${app.label} update rule'),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(false),
+              child: Text(tr('取消', 'Cancel')),
+            ),
+            TextButton(
+              onPressed: () {
+                if (!isValidTagRegex(pattern)) {
+                  showBanner(
+                    context,
+                    tr('正则格式不对', 'Invalid regular expression'),
+                    error: true,
+                  );
+                  return;
+                }
+                Navigator.of(context).pop(true);
+              },
+              child: Text(tr('保存', 'Save')),
+            ),
+          ],
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                tr(
+                  '正则指定分支：只认 tag/发布名匹配的版本，如 ^v.*-nightly\$ 只跟夜版，留空不限。',
+                  'Branch regex: only releases whose tag/name matches, e.g. ^v.*-nightly\$ for nightly only; empty means no limit.',
+                ),
+              ),
+              const SizedBox(height: AppSpace.sm),
+              SearchField(
+                controller: controller,
+                hintText: r'^v.*-nightly$',
+                autocorrect: false,
+                onChanged: (v) => pattern = v.trim(),
+              ),
+              const SizedBox(height: AppSpace.sm),
+              DecorationListItem(
+                leading: const GlyphIcon(AppGlyphs.update),
+                title: Text(tr('强制预览版', 'Force pre-release')),
+                subtitle: Text(
+                  tr(
+                    '只推送预发布版，正式版不抢',
+                    'Only pre-releases are offered; stable will not take over',
+                  ),
+                ),
+                trailing: Switch(
+                  value: force,
+                  onChanged: (v) => setLocal(() => force = v),
+                ),
+                onPressed: () => setLocal(() => force = !force),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    controller.dispose();
+    if (saved != true || !mounted) return;
+    state.setRepoUpdateRule(
+      app.packageName,
+      tagRegex: pattern,
+      forcePrerelease: force,
+    );
+    showBanner(context, tr('更新规则已保存', 'Update rule saved'));
+    try {
+      await state.checkUpdate(app);
+    } catch (_) {}
+    if (mounted) setState(() {});
+  }
+
   /// 已忽略版本列表（56）：页尾列出全部忽略记录，
   /// 逐条可取消忽略并立即重查恢复提示。
   Widget _ignoredVersionsSection(BuildContext context) {
@@ -1802,7 +2024,12 @@ class _InstalledPageState extends State<InstalledPage> {
     final entries = ignored.entries.toList()
       ..sort((a, b) => a.key.compareTo(b.key));
     return Padding(
-      padding: const EdgeInsets.fromLTRB(12, 24, 16, 0),
+      padding: const EdgeInsets.fromLTRB(
+        AppPageMetrics.horizontal,
+        24,
+        AppPageMetrics.horizontal,
+        0,
+      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -1851,7 +2078,7 @@ class _InstalledPageState extends State<InstalledPage> {
             packageName: app.packageName,
             size: AppListMetrics.leadingSlot,
           ),
-          title: Text(_displayName(app), maxLines: 2, softWrap: true),
+          title: ShrinkingTitle(_displayName(app), maxWrapLines: 2),
           subtitle: Text(
             '${displayVersion(app.versionName)} → ${displayVersion(info.latestTag)}\n'
             '${info.assetName.isEmpty ? info.pickReason : '${shortAssetName(info.assetName)} · ${formatBytes(info.assetSize)}'}',
@@ -1882,7 +2109,12 @@ class _InstalledPageState extends State<InstalledPage> {
           state: state,
           fileName: info.assetName,
           repoFullName: info.fullName,
-          padding: const EdgeInsets.fromLTRB(12, 4, 16, 12),
+          padding: const EdgeInsets.fromLTRB(
+            AppPageMetrics.horizontal,
+            4,
+            AppPageMetrics.horizontal,
+            12,
+          ),
         ),
       ],
     );
@@ -1906,7 +2138,7 @@ class _InstalledPageState extends State<InstalledPage> {
             packageName: app.packageName,
             size: AppListMetrics.leadingSlot,
           ),
-          title: Text(_displayName(app), maxLines: 2, softWrap: true),
+          title: ShrinkingTitle(_displayName(app), maxWrapLines: 2),
           subtitle: Text(
             '${displayVersion(app.versionName)} → ${displayVersion(info.latestTag)}\n$assetLine',
             maxLines: 4,
@@ -1936,7 +2168,12 @@ class _InstalledPageState extends State<InstalledPage> {
           state: state,
           fileName: info.altAssetName,
           repoFullName: info.fullName,
-          padding: const EdgeInsets.fromLTRB(12, 4, 16, 12),
+          padding: const EdgeInsets.fromLTRB(
+            AppPageMetrics.horizontal,
+            4,
+            AppPageMetrics.horizontal,
+            12,
+          ),
         ),
       ],
     );
@@ -1949,7 +2186,7 @@ class _InstalledPageState extends State<InstalledPage> {
         packageName: app.packageName,
         size: AppListMetrics.leadingSlot,
       ),
-      title: Text(_displayName(app), maxLines: 2, softWrap: true),
+      title: ShrinkingTitle(_displayName(app), maxWrapLines: 2),
       subtitle: Text(
         _pendingSubtitle(app),
         maxLines: 4,
@@ -1997,7 +2234,7 @@ class _InstalledPageState extends State<InstalledPage> {
         packageName: app.packageName,
         size: AppListMetrics.leadingSlot,
       ),
-      title: Text(_displayName(app), maxLines: 2, softWrap: true),
+      title: ShrinkingTitle(_displayName(app), maxWrapLines: 2),
       subtitle: Text(
         '$fullName\n$status',
         maxLines: 4,
@@ -2025,7 +2262,7 @@ class _InstalledPageState extends State<InstalledPage> {
         packageName: app.packageName,
         size: AppListMetrics.leadingSlot,
       ),
-      title: Text(_displayName(app), maxLines: 2, softWrap: true),
+      title: ShrinkingTitle(_displayName(app), maxWrapLines: 2),
       subtitle: Text(
         '${app.packageName}\n${displayVersion(app.versionName)}',
         maxLines: 4,
@@ -2044,7 +2281,12 @@ class _InstalledPageState extends State<InstalledPage> {
     final action = await showFloatingDialog<String>(
       context: context,
       child: AlertDialog(
-        padding: const EdgeInsets.fromLTRB(12, 6, 12, 12),
+        padding: const EdgeInsets.fromLTRB(
+          AppPageMetrics.horizontal,
+          6,
+          AppPageMetrics.horizontal,
+          12,
+        ),
         title: app.label,
         actions: [
           TextButton(
@@ -2148,7 +2390,6 @@ class _InstalledPageState extends State<InstalledPage> {
 
 /// 识别候选列表：全量可滚 + 库内可见滚动条；右侧跳转按钮触控区 56、
 /// 图标放大并靠右，文字左移扩宽；行点确认与按钮防误触分离不变。
-
 class _CandidateList extends StatefulWidget {
   const _CandidateList({
     required this.app,
@@ -2168,7 +2409,6 @@ class _CandidateList extends StatefulWidget {
   @override
   State<_CandidateList> createState() => _CandidateListState();
 }
-
 
 class _CandidateListState extends State<_CandidateList> {
   final _controller = ScrollController();
@@ -2302,7 +2542,10 @@ String shortAssetName(String name) {
   final ext = dot > 0 ? base.substring(dot) : '';
   if (dot > 0) base = base.substring(0, dot);
   base = base
-      .replaceAll(RegExp(r'[-_]v?\d+(\.\d+){1,}[\w.+-]*'), '')
+      // 只吞版本号本身，不吞其后变体后缀：旧正则把
+      // -4.0.18-Old-32bit 整段吞掉，卡片显示 PlainApp.apk
+      // 与实际下载文件不一致，用户看不出选错旧包。
+      .replaceAll(RegExp(r'[-_]v?\d+(\.\d+){1,}'), '')
       .replaceAll(
         RegExp(
           r'[-_](arm64-v8a|armeabi-v7a|x86_64|x86|universal|release|debug|signed|unsigned)',

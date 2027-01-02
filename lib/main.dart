@@ -440,6 +440,7 @@ class _GitAppsAppState extends State<GitAppsApp> with WidgetsBindingObserver {
     final settings = _state?.settings ?? AppSettings();
     L10n.setting = settings.language;
     pageTransitionMode = settings.pageTransition;
+    syncMotionConfig(settings);
     return PrismApp(
       navigatorKey: _navigatorKey,
       title: 'GitApps',

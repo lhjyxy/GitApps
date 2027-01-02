@@ -26,3 +26,14 @@ Drop：标签栏/dock、左滑、Root/Shizuku/Dhizuku、APK提取、振动、电
 - 安装条款英文：根因全局 LicenseFile，已分语言（第1轮）
 - ARM64 安装被拒：x64→x64compatible 已修（0.3.1）
 - 缺 MSVCP140：运行库随包已修（0.3.0）
+
+## 下一批已合并（2027-01-02 晚，Windows 0.5.0+116，安卓基线 1.8.0+142）
+1. state 凭据刷新调度：restore/switch/refreshProfile 临过期刷新、401 强制刷新重试一次、失败保留凭据不切号、corrupt 三态明示重登不切号（platform.secureReadStatus，Windows 通道异常按 corrupt）；profile 改 pollCredential 完整束落盘，completeGithubLogin 存束；旧存档无 refresh 明示重新登录一次。
+2. settings schema：motion 15 项/AI 翻译/parallelDownloads/search 三开关/swipeShownBlocks 15 板块/schemaVersion/unknownKeys 保留回写/repoTagRegex+repoForcePrerelease 迁移；保留 sidebarExpanded 与 Windows 默认（玻璃 0、downloadPlatform=windows、onlyAndroidApk 默认关）；doubleBackToHome/tabBarAnimation 不迁且旧键清除。search 三开关与 AI 翻译已接引擎（密钥只存安全存储）。
+3. motion.dart 低风险子集（翻牌/果冻/按压回弹/点赞弹跳/骨架淡化/空态入场/长按确认/叠卡阈值，prism 现成件）+ panel_edit 15 板块仪表盘 + swipe 渲染（repo_swipe_card/swipe_feed/swipe_layout 取安卓版，右键菜单实现保留在 common SwipeRevealActions，左滑不进 Windows）；设置外观区动效开关只列已接线项。未搬：波浪边/雷达/墨滴/果冻下拉/重力/加载样式（自绘 painter，字段保留）。
+4. progressive UI：pages 发现核实渐进上屏、detail 相关预取+渐进、swipe_feed 缓存种子先显+双路并行追加冻结合并；detail/pages/installed/repo_pages 逐 hunk 取安卓增量并回贴 Windows（资产排序/可安装判定/注册表卸载/右键/分享链接，APK 提取删干净）；common 补 MinTouchTarget/gridColumnsForPage/骨架列数/downloadLatestRepoAsset（Windows 安装链口径）；state 补更新规则应用与删单条搜索历史。
+5. browser 只合外壳：看门狗 8s、登录词典扩充、加载完成首帧翻译触发；保留 Windows 镜像改写与 WebView2 占位，不冒充已接入。
+6. changelog Windows 自有条目 0.5.0/116；pubspec/selfVersion/安装程序默认 AppVersion 统一 0.5.0+116（旧 0.2.0 默认值清除），lastFormalVersion=0.4.0/115。
+- 未接线入账：parallelDownloads 仅字段迁移+钳制，Windows 下载仍串行队列（并行引擎未合，设置页不放假滑杆）；AI 翻译设置 UI 入口未加（引擎与字段已通）；motion 未搬项见上。
+- 验证：flutter analyze lib 零问题；全量 flutter test 见本批报告。真机/模拟机未验（登录刷新隔时、右键菜单、板块编辑拖动、渐进上屏观感、安装程序）。
+- 测试失败入账（22 项，均为安卓测试残留与 Windows 定版冲突，非本批回归）：installLocalApk 签名接线×2、beta13 webUrl 口径、横屏侧边栏源码锁、config_import youdao 死线、hidden_apps 弹窗文案定位、home_filter 左滑守卫、p1_route browserProxyTemplates 缺失（loading）、package_cleanup apk_extract 缺失（loading）、振动判定、左滑菜单、侧边栏源码锁、横屏两页判定、卸载清单/通知权限、beta33 UA、update_logic 红点/UA/veto×3、home_single_block×2、progressive 源码守卫。修法：逐个改 Windows 口径或删除安卓专属测试，单独一批。

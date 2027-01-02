@@ -1,10 +1,10 @@
 ; GitApps Windows 安装程序（Inno Setup 6.5+）
-; 构建：ISCC.exe /DAppVersion=0.2.0 installer\gitapps.iss
+; 构建：ISCC.exe /DAppVersion=0.5.0 installer\gitapps.iss
 ; 前置：先 flutter build windows --release，产物在 build\windows\x64\runner\Release
 ; 不签名（用户定版）：首次运行 SmartScreen 点「仍要运行」。
 
 #ifndef AppVersion
-  #define AppVersion "0.2.0"
+  #define AppVersion "0.5.0"
 #endif
 #ifndef SourceDir
   #define SourceDir "..\build\windows\x64\runner\Release"

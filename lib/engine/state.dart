@@ -624,6 +624,11 @@ class AppState extends ChangeNotifier {
   GithubUser? githubUser;
   String? _githubToken;
 
+  /// 当前账号完整凭据束（含 refresh_token 与过期时刻）：
+  /// 临过期/401 后自动刷新轮换落盘；旧存档无 refresh
+  /// 时为空束，401 明示重新登录一次后才自动刷新。
+  GithubCredential? _githubCredential;
+
   /// 多账号（lhj 2026-12-25）：账号索引只存公开资料
   /// （github_accounts.json），Token 按 login 分键进
   /// Keystore 安全存储，当前账号指针在索引里。添加账号
@@ -1413,7 +1418,9 @@ class AppState extends ChangeNotifier {
       );
     }
     syncCustomMirrors(settings.customMirrors);
+    _syncSearchFlags();
     _applyTranslateConfig();
+    unawaited(loadAiTranslateKey());
     _applyMirrorConfig();
     _applyAccelConfig();
     _configureHaptics();
@@ -1808,13 +1815,50 @@ class AppState extends ChangeNotifier {
   /// 旧单账号版的 github_token 自动迁移到分键（迁移成功
   /// 才删旧键）。Token 真失效只移除该账号并切下一个
   /// 已保存账号；断网保留登录待重试，绝不误清。
-  Future<String?> _secureReadRetry(String key) async {
+  Future<({SecureReadStatus status, String? value})> _secureReadRetryStatus(
+    String key,
+  ) async {
+    var last = (status: SecureReadStatus.missing, value: null as String?);
     for (var i = 0; i < 3; i++) {
-      final v = await PlatformBridge.instance.secureRead(key);
-      if (v != null && v.isNotEmpty) return v;
+      last = await PlatformBridge.instance.secureReadStatus(key);
+      if (last.status == SecureReadStatus.ok &&
+          (last.value?.isNotEmpty ?? false)) {
+        return last;
+      }
       if (i < 2) await Future<void>.delayed(const Duration(milliseconds: 300));
     }
-    return null;
+    return last;
+  }
+
+  /// 凭据过期前/401 后自动刷新（refresh_token 轮换后
+  /// 立即落盘新束）；刷新失败保留原凭据不删不切号，
+  /// 调用方按原 access 继续，401 再明示重新登录。
+  Future<GithubCredential> _freshCredential(
+    String login,
+    GithubCredential credential, {
+    bool force = false,
+  }) async {
+    if (!shouldRefreshCredential(
+      credential,
+      nowMs: DateTime.now().millisecondsSinceEpoch,
+      force: force,
+    )) {
+      return credential;
+    }
+    try {
+      final next = await GithubAuth.instance.refreshCredential(credential);
+      if (login.isNotEmpty) {
+        await _serializedAuthStore(
+          () => PlatformBridge.instance.secureStore(
+            githubTokenStorageKey(login),
+            next.encode(),
+          ),
+        );
+      }
+      return next;
+    } catch (_) {
+      return credential;
+    }
   }
 
   Future<void> restoreGithubLogin() async {
@@ -1825,15 +1869,30 @@ class AppState extends ChangeNotifier {
       var login = activeGithubLogin;
       String? token;
       var legacy = false;
+      var credentialCorrupt = false;
       if (login.isNotEmpty) {
-        token = await _secureReadRetry(githubTokenStorageKey(login));
+        final read = await _secureReadRetryStatus(githubTokenStorageKey(login));
+        token = read.value;
+        credentialCorrupt = read.status == SecureReadStatus.corrupt;
       }
-      if (token == null || token.isEmpty) {
-        token = await _secureReadRetry('github_token');
+      if ((token == null || token.isEmpty) && !credentialCorrupt) {
+        final read = await _secureReadRetryStatus('github_token');
+        token = read.value;
+        credentialCorrupt = read.status == SecureReadStatus.corrupt;
         legacy = token != null && token.isNotEmpty;
       }
       if (generation != _authGeneration) return;
       if (token == null || token.isEmpty) {
+        if (credentialCorrupt) {
+          // 凭据在但解不开：不切号、不动当前指针，明示
+          // 重新登录；索引与密文都保留。
+          authError = tr(
+            '已保存账号的登录凭据损坏或无法解密（系统密钥失效），已保留账号不自动切换，请重新登录该账号',
+            'Saved credential is corrupt or cannot be decrypted (system key invalid); account kept without switching, please sign in again',
+          );
+          notifyListeners();
+          return;
+        }
         // 当前账号无 Token：索引里还有其它账号时切过去恢复。
         final others = githubAccounts
             .where((u) => u.login.toLowerCase() != login.toLowerCase())
@@ -1856,6 +1915,11 @@ class AppState extends ChangeNotifier {
         }
         return;
       }
+      var credential = GithubCredential.decode(token)!;
+      credential = await _freshCredential(login, credential);
+      if (generation != _authGeneration) return;
+      token = credential.accessToken;
+      _githubCredential = credential;
       final cached = _cachedProfile;
       if (cached != null &&
           (login.isEmpty ||
@@ -1865,7 +1929,16 @@ class AppState extends ChangeNotifier {
         notifyListeners();
       }
       try {
-        final user = await GithubAuth.instance.fetchUser(token);
+        GithubUser user;
+        try {
+          user = await GithubAuth.instance.fetchUser(token);
+        } on GithubAuthException catch (e) {
+          if (e.statusCode != 401 || !credential.hasRefresh) rethrow;
+          credential = await _freshCredential(login, credential, force: true);
+          token = credential.accessToken;
+          _githubCredential = credential;
+          user = await GithubAuth.instance.fetchUser(token);
+        }
         if (generation != _authGeneration) return;
         _githubToken = token;
         _activateAccount(user);
@@ -1875,7 +1948,7 @@ class AppState extends ChangeNotifier {
             if (generation != _authGeneration) return false;
             final ok = await PlatformBridge.instance.secureStore(
               githubTokenStorageKey(user.login),
-              token!,
+              credential.encode(),
             );
             if (ok) {
               await PlatformBridge.instance.secureDelete('github_token');
@@ -1945,6 +2018,7 @@ class AppState extends ChangeNotifier {
 
   Future<({bool alreadyExisted, String login})> completeGithubLogin(
     String token, {
+    GithubCredential? credential,
     // PAT 导入传 true：校验 /user 与随后的星标同步只走
     // 直连（系统解析+DoH），不经加速线路。
     bool directOnly = false,
@@ -1963,7 +2037,7 @@ class AppState extends ChangeNotifier {
       if (generation != _authGeneration) return null;
       final ok = await PlatformBridge.instance.secureStore(
         githubTokenStorageKey(user.login),
-        token,
+        (credential ?? GithubCredential(accessToken: token)).encode(),
       );
       if (ok) {
         // 分键已落盘，旧单键清掉防恢复时串号。
@@ -1992,7 +2066,7 @@ class AppState extends ChangeNotifier {
         if (githubAccountAlreadyExists(githubAccounts, user.login)) return;
         final key = githubTokenStorageKey(user.login);
         final current = await PlatformBridge.instance.secureRead(key);
-        if (current == token) {
+        if (GithubCredential.decode(current)?.accessToken == token) {
           await PlatformBridge.instance.secureDelete(key);
         }
       });
@@ -2005,6 +2079,7 @@ class AppState extends ChangeNotifier {
       user.login,
     );
     _githubToken = token;
+    _githubCredential = credential ?? GithubCredential(accessToken: token);
     _activateAccount(user);
     authError = null;
     if (expiredGithubLogin.toLowerCase() == user.login.toLowerCase()) {
@@ -2036,27 +2111,52 @@ class AppState extends ChangeNotifier {
     // 读期间代次已变（退出/移除/新登录）则本次切换作废。
     final generationAtStart = _authGeneration;
     final targetLogin = target.login;
-    final token = await _serializedAuthStore(
-      () => PlatformBridge.instance.secureRead(
+    final read = await _serializedAuthStore(
+      () => PlatformBridge.instance.secureReadStatus(
         githubTokenStorageKey(targetLogin),
       ),
     );
     if (generationAtStart != _authGeneration) return null;
+    final token = read.value;
     if (token == null || token.isEmpty) {
-      return tr(
-        '@${target.login} 的登录凭据不存在，请重新添加该账号',
-        'No saved credential for @${target.login}; add the account again',
-      );
+      return read.status == SecureReadStatus.corrupt
+          ? tr(
+              '@${target.login} 的登录凭据损坏或无法解密，已保留账号不切换，请重新登录该账号',
+              'Credential for @${target.login} is corrupt or cannot be decrypted; account kept, sign in again',
+            )
+          : tr(
+              '@${target.login} 的登录凭据不存在，请重新添加该账号',
+              'No saved credential for @${target.login}; add the account again',
+            );
     }
     final generation = ++_authGeneration;
     GithubAuth.instance.cancelPolling();
-    _githubToken = token;
+    var credential = GithubCredential.decode(token)!;
+    credential = await _freshCredential(targetLogin, credential);
+    if (generation != _authGeneration) return null;
+    final accessToken = credential.accessToken;
+    _githubToken = accessToken;
+    _githubCredential = credential;
     _activateAccount(target);
     authError = null;
     notifyListeners();
     try {
-      final user = await GithubAuth.instance.fetchUser(token);
-      if (generation != _authGeneration || _githubToken != token) {
+      GithubUser user;
+      try {
+        user = await GithubAuth.instance.fetchUser(accessToken);
+      } on GithubAuthException catch (e) {
+        if (e.statusCode != 401 || !credential.hasRefresh) rethrow;
+        credential = await _freshCredential(
+          targetLogin,
+          credential,
+          force: true,
+        );
+        _githubToken = credential.accessToken;
+        _githubCredential = credential;
+        user = await GithubAuth.instance.fetchUser(credential.accessToken);
+      }
+      if (generation != _authGeneration ||
+          _githubToken != credential.accessToken) {
         return null;
       }
       _activateAccount(user);
@@ -2115,6 +2215,7 @@ class AppState extends ChangeNotifier {
     }
     GithubAuth.instance.cancelPolling();
     _githubToken = null;
+    _githubCredential = null;
     githubUser = null;
     activeGithubLogin = githubAccounts.isEmpty
         ? ''
@@ -2143,11 +2244,40 @@ class AppState extends ChangeNotifier {
   /// 刷新账号资料（头像/名称/简介/粉丝关注等真数据）：
   /// 在内置浏览器改完资料回来下拉刷新即同步；失败如实记 authError。
   Future<void> refreshGithubProfile() async {
-    final token = _githubToken;
+    var token = _githubToken;
     if (token == null || token.isEmpty) return;
     final generation = _authGeneration;
     try {
-      final user = await GithubAuth.instance.fetchUser(token);
+      final credential = _githubCredential;
+      if (credential != null && credential.expiringSoon) {
+        final fresh = await _freshCredential(
+          githubUser?.login ?? activeGithubLogin,
+          credential,
+        );
+        if (generation != _authGeneration) return;
+        _githubCredential = fresh;
+        token = fresh.accessToken;
+        _githubToken = token;
+      }
+      GithubUser user;
+      try {
+        user = await GithubAuth.instance.fetchUser(token);
+      } on GithubAuthException catch (e) {
+        final cred = _githubCredential;
+        if (e.statusCode != 401 || cred == null || !cred.hasRefresh) {
+          rethrow;
+        }
+        final fresh = await _freshCredential(
+          githubUser?.login ?? activeGithubLogin,
+          cred,
+          force: true,
+        );
+        if (generation != _authGeneration) return;
+        _githubCredential = fresh;
+        token = fresh.accessToken;
+        _githubToken = token;
+        user = await GithubAuth.instance.fetchUser(token);
+      }
       if (generation != _authGeneration || _githubToken != token) return;
       _activateAccount(user);
       authError = null;
@@ -2267,6 +2397,7 @@ class AppState extends ChangeNotifier {
       _authGeneration++;
       GithubAuth.instance.cancelPolling();
       _githubToken = null;
+      _githubCredential = null;
       githubUser = null;
       activeGithubLogin = '';
       _saveGithubAccounts();
@@ -2300,6 +2431,7 @@ class AppState extends ChangeNotifier {
     _authGeneration++;
     GithubAuth.instance.cancelPolling();
     _githubToken = null;
+    _githubCredential = null;
     githubUser = null;
     githubAccounts = [];
     activeGithubLogin = '';
@@ -2542,14 +2674,37 @@ class AppState extends ChangeNotifier {
 
   /// 翻译配置同步：目标语种 auto 时按母语（系统语种）解析
   /// （不翻译母语，切界面语种不改变），引擎链随之特调。
+  /// AI 翻译密钥只存安全存储，不进 settings/备份。
+  String aiTranslateKey = '';
+
+  Future<void> loadAiTranslateKey() async {
+    aiTranslateKey =
+        await PlatformBridge.instance.secureRead('ai_translate_key') ?? '';
+    _applyTranslateConfig();
+  }
+
+  Future<void> saveAiTranslateKey(String key) async {
+    aiTranslateKey = key;
+    if (key.isEmpty) {
+      await PlatformBridge.instance.secureDelete('ai_translate_key');
+    } else {
+      await PlatformBridge.instance.secureStore('ai_translate_key', key);
+    }
+    _applyTranslateConfig();
+  }
+
   void _applyTranslateConfig() {
     final locale = L10n.systemLocale;
     Translator.instance.configure(
       settings.translateEngineOrder,
       settings.translateEngineDisabled,
+      aiEnabled: settings.aiTranslateEnabled,
+      aiBaseUrl: settings.aiBaseUrl,
+      aiModel: settings.aiModel,
+      aiKey: aiTranslateKey,
       target: resolveTranslateTarget(
         settings.translateTarget,
-        settings.language,
+        L10n.effective,
         locale.languageCode,
         locale.countryCode ?? '',
       ),
@@ -2716,9 +2871,16 @@ class AppState extends ChangeNotifier {
     );
   }
 
+  void _syncSearchFlags() {
+    Api.instance.searchThesaurus = settings.searchThesaurus;
+    Api.instance.searchMultilingual = settings.searchMultilingual;
+    Api.instance.searchFuzzy = settings.searchFuzzy;
+  }
+
   void updateSettings(void Function(AppSettings s) change) {
     final versionNameAutoWas = settings.versionNameAutoAssociate;
     change(settings);
+    _syncSearchFlags();
     // 应用识别单开关为唯一状态源，旧两字段只作镜像同步，
     // 防设置/引导/应用库读不同字段导致开关「动不了」。
     settings.autoRecognize = settings.appRecognition;
@@ -5902,6 +6064,29 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// 每应用更新规则：tag 正则指定分支 + 强制预览版。
+  void setRepoUpdateRule(
+    String packageName, {
+    required String tagRegex,
+    required bool forcePrerelease,
+  }) {
+    final pattern = tagRegex.trim();
+    if (pattern.isEmpty) {
+      settings.repoTagRegex.remove(packageName);
+    } else {
+      settings.repoTagRegex[packageName] = pattern;
+    }
+    if (forcePrerelease) {
+      settings.repoForcePrerelease[packageName] = true;
+    } else {
+      settings.repoForcePrerelease.remove(packageName);
+    }
+    updateCache.remove(packageName);
+    _writeJson('settings.json', settings.toJson());
+    _saveUpdateCache();
+    notifyListeners();
+  }
+
   Future<UpdateInfo> checkUpdate(
     InstalledApp app, {
     bool rereadInstalled = true,
@@ -5949,17 +6134,45 @@ class AppState extends ChangeNotifier {
         tr('该仓库没有发布版', 'There is no Release in this repository'),
       );
     }
-    final stable = releases.where((r) => !r.prerelease && !r.draft).toList();
-    if (stable.isEmpty) {
+    final tagRegex = settings.repoTagRegex[app.packageName] ?? '';
+    final forcePrerelease =
+        settings.repoForcePrerelease[app.packageName] == true;
+    final ruledReleases = [
+      for (final r in releases)
+        if (releaseMatchesTagRegex(r, tagRegex)) r,
+    ];
+    if (ruledReleases.isEmpty) {
+      final info = UpdateInfo(
+        packageName: app.packageName,
+        fullName: fullName,
+        latestTag: '',
+        verdict: VersionVerdict.unknown,
+        pickReason: tr(
+          '没有匹配正则「$tagRegex」的发布版，未推送更新',
+          'No release matches the regex "$tagRegex"; no update offered',
+        ),
+        checkedAt: DateTime.now().millisecondsSinceEpoch,
+      );
+      updateCache[app.packageName] = info;
+      if (!batch) {
+        _saveUpdateCache();
+        notifyListeners();
+      }
+      return info;
+    }
+    final stable = ruledReleases
+        .where((r) => !r.prerelease && !r.draft)
+        .toList();
+    if (stable.isEmpty && !forcePrerelease) {
       // 只有预发布版：不误推更新，如实标待确认且不可一键更新。
       final info = UpdateInfo(
         packageName: app.packageName,
         fullName: fullName,
-        latestTag: releases.first.tag,
+        latestTag: ruledReleases.first.tag,
         verdict: VersionVerdict.unknown,
         pickReason: tr(
-          '只有预发布版 ${releases.first.tag}，未自动推送',
-          'Only pre-release version ${releases.first.tag}, not automatically pushed',
+          '只有预发布版 ${ruledReleases.first.tag}，未自动推送',
+          'Only pre-release version ${ruledReleases.first.tag}, not automatically pushed',
         ),
         checkedAt: DateTime.now().millisecondsSinceEpoch,
       );
@@ -5973,6 +6186,8 @@ class AppState extends ChangeNotifier {
     final latestOrNull = chooseUpdateRelease(
       releases,
       installedVersion: app.versionName,
+      tagRegex: tagRegex,
+      forcePrerelease: forcePrerelease,
     );
     if (latestOrNull == null) {
       // 全是草稿/预发布：不空指针崩溃，如实标待确认。
@@ -5982,8 +6197,10 @@ class AppState extends ChangeNotifier {
         latestTag: releases.first.tag,
         verdict: VersionVerdict.unknown,
         pickReason: tr(
-          '只有草稿/预发布版，未自动推送',
-          'Only draft/pre-release versions; not automatically pushed',
+          forcePrerelease ? '强制预览版已开启，但没有预发布版，未推送更新' : '只有草稿/预发布版，未自动推送',
+          forcePrerelease
+              ? 'Force pre-release is on but there is no pre-release; no update offered'
+              : 'Only draft/pre-release versions; not automatically pushed',
         ),
         checkedAt: DateTime.now().millisecondsSinceEpoch,
       );
@@ -7982,7 +8199,10 @@ class AppState extends ChangeNotifier {
       return installWindowsLocal(path);
     }
     throw ApiException(
-      tr('Windows 版不安装 APK，包已保留', 'APK installation is not supported on Windows; package kept'),
+      tr(
+        'Windows 版不安装 APK，包已保留',
+        'APK installation is not supported on Windows; package kept',
+      ),
     );
   }
 
@@ -8167,12 +8387,14 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  Future<String> requestInstallPermissions() async =>
-      tr('Windows 使用系统安装器与 UAC，无需额外授权', 'Windows uses the system installer and UAC');
+  Future<String> requestInstallPermissions() async => tr(
+    'Windows 使用系统安装器与 UAC，无需额外授权',
+    'Windows uses the system installer and UAC',
+  );
 
   /// GitApps 自身更新：查 lhjyxy/GitApps 最新 Release（匿名只读），
   /// 有新版走现有下载安装链路；仓库未创建/无 Release 如实提示暂无更新源。
-  static const selfVersion = '1.8.0.7';
+  static const selfVersion = '0.5.0';
 
   /// 当前构建通道：true=开发者预览版（自更新走正式版通道，
   /// 正式版 1.5.0 起为继任者）；升正式版构建时改 false。
@@ -8181,7 +8403,7 @@ class AppState extends ChangeNotifier {
   /// 与 android/app/build.gradle.kts 的 versionCode、pubspec 的
   /// build number 保持一致；升版时三处同改，启动配置页靠它与
   /// selfVersion 判定更新后是否重弹。
-  static const selfVersionCode = 115;
+  static const selfVersionCode = 116;
   static const selfRepo = 'lhjyxy/GitApps';
 
   void _saveSelfUpdate() => _writeJson('self_update.json', {
@@ -8454,6 +8676,23 @@ class AppState extends ChangeNotifier {
     ].take(12).toList();
     _writeJson('search_history.json', {'items': searchHistory});
     notifyListeners();
+  }
+
+  /// 长按删单条搜索历史：大小写不敏感匹配（与
+  /// [addSearchHistory] 去重口径一致）；没删到不写盘
+  /// 不通知，返回是否真删掉。
+  bool removeSearchHistory(String query) {
+    final q = query.trim().toLowerCase();
+    if (q.isEmpty) return false;
+    final before = searchHistory.length;
+    searchHistory = [
+      for (final e in searchHistory)
+        if (e.toLowerCase() != q) e,
+    ];
+    if (searchHistory.length == before) return false;
+    _writeJson('search_history.json', {'items': searchHistory});
+    notifyListeners();
+    return true;
   }
 
   void clearSearchHistory() {

@@ -508,7 +508,9 @@ class _GithubLoginSheetState extends State<_GithubLoginSheet>
   }) async {
     final gen = ++_pollGen;
     try {
-      final token = await GithubAuth.instance.pollToken(
+      // 完整凭据束（access+refresh+过期时刻）一并落盘，
+      // 只存 access 是账号老掉根因。
+      final credential = await GithubAuth.instance.pollCredential(
         session,
         cancelled: () => _cancelled,
         onStage: _setStage,
@@ -523,7 +525,10 @@ class _GithubLoginSheetState extends State<_GithubLoginSheet>
           'Authorized; loading account and syncing stars…',
         ),
       );
-      final result = await widget.state.completeGithubLogin(token);
+      final result = await widget.state.completeGithubLogin(
+        credential.accessToken,
+        credential: credential,
+      );
       // 落 Token/同步期间用户关了半屏：仅真新增账号才
       // 撤销退出；同号添加本就已保存，退出会误删原账号，
       // 不撤销。当前账号已不是刚登录的这个（期间换号）
@@ -1925,7 +1930,12 @@ class _ProfilePageState extends State<ProfilePage> {
           ),
           SliverToBoxAdapter(
             child: Padding(
-              padding: const EdgeInsets.fromLTRB(12, 0, 16, 4),
+              padding: EdgeInsets.fromLTRB(
+                AppPageMetrics.horizontal,
+                0,
+                AppPageMetrics.horizontal,
+                4,
+              ),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
@@ -2064,7 +2074,12 @@ class _ProfilePageState extends State<ProfilePage> {
           // 第一板块；各种列表只在第二板块显示。
           SliverToBoxAdapter(
             child: Padding(
-              padding: const EdgeInsets.fromLTRB(12, 12, 16, 8),
+              padding: EdgeInsets.fromLTRB(
+                AppPageMetrics.horizontal,
+                12,
+                AppPageMetrics.horizontal,
+                8,
+              ),
               child: SegmentedControl<bool>(
                 segments: [
                   (

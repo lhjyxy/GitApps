@@ -9,6 +9,7 @@ import 'package:prism_ui/prism_ui.dart';
 
 import '../engine/api.dart';
 import '../engine/models.dart';
+import '../engine/progressive_loading.dart';
 import '../engine/recommendation_v2.dart';
 import '../engine/state.dart';
 import '../engine/swipe_feed_logic.dart';
@@ -86,40 +87,81 @@ class _SwipeFeedPageState extends State<SwipeFeedPage> {
 
   Future<void> _load() async {
     setState(() => _error = null);
+    // 缓存种子先显：有发现缓存立即上屏可刷，不等网络两路；
+    // 网络回来冻结合并追加，当前卡不跳。
+    final seed = [for (final v in widget.state.discoverCache.values) ...v];
+    if (seed.isNotEmpty && _items == null) {
+      final seeded = _rankFresh(seed);
+      if (seeded.isNotEmpty) {
+        setState(() => _items = seeded);
+        _shownAt = DateTime.now();
+      }
+    }
     try {
-      // 数据源与发现页一致（旧实现空关键词 search 必失败）：
-      // 热门分类为主，再按已看量轮换排序/偏移补量扩池，
-      // 不恒定同一批；空结果发现缓存种子兜底。
+      // 数据源与发现页一致：热门分类与排序补量两路并行
+      // （旧实现串行两路且缓存不先显），任一路先到先
+      // 追加上屏，另一路后台补。
       final seenCount = widget.state.settings.recommendSeen.length;
       _searchOffset = swipeSearchOffset(seenCount);
-      var raw = await Api.instance.category('trending');
-      try {
-        final extra = await Api.instance.sortedSearch(
-          swipeSearchSort(seenCount),
-          _searchOffset,
-        );
-        raw = [...raw, ...extra.items];
-      } catch (_) {
-        // 补量失败不拖垮主池，下次进入再试。
+      var anySuccess = false;
+      Object? firstError;
+      void applyRaw(List<Repo> raw) {
+        if (!mounted || raw.isEmpty) return;
+        final ranked = _rankFresh(raw);
+        if (ranked.isNotEmpty) {
+          setState(() {
+            _items = _items == null
+                ? ranked
+                : mergeFrozenFirst(_items!, ranked);
+          });
+          _shownAt = DateTime.now();
+          widget.state.recoPrefetchCards(ranked);
+        }
+        // 核实中先隐藏不误放行，确认有包后追加可刷。
+        if (widget.state.settings.onlyAndroidApk) {
+          Api.instance.verifyInstallersProgressive(
+            raw,
+            shouldContinue: () => mounted,
+            onResolved: (resolved) {
+              if (!mounted || !resolved.hasAndroidInstaller) return;
+              final add = _rankFresh([resolved]);
+              if (add.isEmpty) return;
+              setState(() {
+                _items = _items == null ? add : mergeFrozenFirst(_items!, add);
+              });
+            },
+          );
+        }
       }
-      if (raw.isEmpty) {
-        raw = [for (final v in widget.state.discoverCache.values) ...v];
+
+      Future<void> route(Future<List<Repo>> Function() fetch) async {
+        try {
+          final raw = await fetch();
+          anySuccess = true;
+          applyRaw(raw);
+        } catch (e) {
+          firstError ??= e;
+        }
       }
+
+      await Future.wait([
+        route(() => Api.instance.category('trending')),
+        route(
+          () async => (await Api.instance.sortedSearch(
+            swipeSearchSort(seenCount),
+            _searchOffset,
+          )).items,
+        ),
+      ]);
       if (!mounted) return;
-      final items = _rankFresh(raw);
-      // 空列表是空态不是失败（过滤/无数据），不误报加载失败。
-      setState(() => _items = items);
-      _shownAt = DateTime.now();
-      widget.state.recoPrefetchCards(items);
+      if (!anySuccess && _items == null) {
+        throw firstError ?? StateError('swipe feed load failed');
+      }
+      // 两路都空/过滤后空：空态不是失败，不误报加载失败。
+      if (_items == null) setState(() => _items = const []);
     } catch (e) {
       if (!mounted) return;
-      // 种子兜底：有发现缓存先刷起来，不整页失败。
-      final seed = [for (final v in widget.state.discoverCache.values) ...v];
-      if (seed.isNotEmpty) {
-        setState(() => _items = _rankFresh(seed));
-        _shownAt = DateTime.now();
-        return;
-      }
+      if (_items != null) return; // 种子已上屏，网络失败保留可刷
       final c = classifySwipeError(e);
       setState(() => _error = tr(c.zh, c.en));
     }
@@ -181,7 +223,7 @@ class _SwipeFeedPageState extends State<SwipeFeedPage> {
       // 数据到达原地换真卡，不留加载文字空白。
       return Padding(
         padding: EdgeInsets.only(
-          top: context.appBarInset + 4,
+          top: context.contentTopPadding,
           bottom: context.bottomInset + 12,
         ),
         child: const RepoSwipeSkeletonCard(),
@@ -206,8 +248,10 @@ class _SwipeFeedPageState extends State<SwipeFeedPage> {
         Padding(
           padding: EdgeInsets.only(
             // 个性化已进顶栏 actions 同一行，卡片直接上移
-            // 贴顶栏下方填满，不再预留 52 留大片空白。
-            top: context.appBarInset + 4,
+            // 贴顶栏下方填满；卡顶再适度探入顶部淡入区
+            // 18dp（淡入 overhang 40 内），静态时也能看见
+            // 景深渐隐，标题行仍在淡入层上不被遮。
+            top: context.contentTopPadding - 28,
             // 横屏标签栏更贴边后避让同步收紧，卡片下沿
             // 贴近栏上方，不再留大片空白（用户截图）。
             bottom:
@@ -215,9 +259,12 @@ class _SwipeFeedPageState extends State<SwipeFeedPage> {
                 (MediaQuery.sizeOf(context).width >
                         MediaQuery.sizeOf(context).height
                     ? 2
-                    : 12),
+                    : 4),
           ),
           child: PageView.builder(
+            // 叠卡阈值：拖过 10% 页高即换位、不足归位，
+            // 连滑只保留当前方向不排队（PageView 天然口径）。
+            physics: ThresholdPagePhysics(threshold: swipeCommitThreshold()),
             controller: _pageController,
             scrollDirection: Axis.vertical,
             clipBehavior: Clip.hardEdge,
@@ -231,99 +278,112 @@ class _SwipeFeedPageState extends State<SwipeFeedPage> {
               setState(() => _index = i);
               if (i >= items.length - 5) _loadMore();
             },
-            itemBuilder: (context, i) => AnimatedBuilder(
-              animation: _pageController,
-              builder: (context, child) {
-                // 景深层次：离当前页越远越小越淡，顶/底
-                // 卡片沉下去，当前卡浮在最上层。
-                final page = _pageController.hasClients
-                    ? (_pageController.page ?? _index.toDouble())
-                    : _index.toDouble();
-                final delta = (page - i).abs().clamp(0.0, 1.0);
-                return Opacity(
-                  opacity: 1 - delta * 0.45,
-                  child: Transform.scale(scale: 1 - delta * 0.06, child: child),
+            itemBuilder: (context, i) {
+              if (i + 1 < items.length) {
+                SwipeDataBlock.prefetch(
+                  items[i + 1],
+                  widget.state.settings.swipeShownBlocks,
                 );
-              },
-              child: RepaintBoundary(
-                child: ClipRect(
-                  child: RepoSwipeCard(
-                    state: widget.state,
-                    item: items[i],
-                    onTap: () => pushPage(
-                      context,
-                      () => DetailPage(state: widget.state, repo: items[i]),
+              }
+              return AnimatedBuilder(
+                animation: _pageController,
+                builder: (context, child) {
+                  // 景深层次：离当前页越远越小越淡，顶/底
+                  // 卡片沉下去，当前卡浮在最上层。
+                  final page = _pageController.hasClients
+                      ? (_pageController.page ?? _index.toDouble())
+                      : _index.toDouble();
+                  final delta = (page - i).abs().clamp(0.0, 1.0);
+                  return Opacity(
+                    opacity: 1 - delta * 0.45,
+                    child: Transform.scale(
+                      scale: 1 - delta * 0.06,
+                      child: child,
                     ),
-                    onDownload: () => pushPage(
-                      context,
-                      () => DetailPage(state: widget.state, repo: items[i]),
-                    ),
-                    onPersonalization: () => pushPage(
-                      context,
-                      () => SettingsPage(
-                        state: widget.state,
-                        category: 'personalization',
+                  );
+                },
+                child: RepaintBoundary(
+                  child: ClipRect(
+                    child: RepoSwipeCard(
+                      state: widget.state,
+                      item: items[i],
+                      onTap: () => pushPage(
+                        context,
+                        () => DetailPage(state: widget.state, repo: items[i]),
                       ),
-                    ),
-                    onNotInterested: () {
-                      // 统一入口（78）：原因+移除+可撤销，
-                      // 与相关推荐同一套。
-                      final item = items[i];
-                      final before = _items;
-                      final beforeIndex = _index;
-                      showNotInterestedSheet(
+                      onDownload: () => downloadLatestRepoAsset(
                         context,
                         widget.state,
-                        item,
-                        onApplied: (outcome) {
-                          if (!mounted) return;
-                          setState(() {
-                            _items = [
-                              for (final e in _items ?? const <Repo>[])
-                                if (outcome == NotInterestedOutcome.hideAuthor
-                                    ? e.owner.toLowerCase() !=
-                                          item.owner.toLowerCase()
-                                    : outcome == NotInterestedOutcome.hideTopic
-                                    ? e.topics
-                                          .toSet()
-                                          .intersection(item.topics.toSet())
-                                          .isEmpty
-                                    : e.fullName != item.fullName)
-                                  e,
-                            ];
-                            if (_index >= (_items?.length ?? 0)) {
-                              _index = (_items?.isEmpty ?? true)
-                                  ? 0
-                                  : _items!.length - 1;
+                        items[i],
+                      ),
+                      onPersonalization: () => pushPage(
+                        context,
+                        () => SettingsPage(
+                          state: widget.state,
+                          category: 'personalization',
+                        ),
+                      ),
+                      onNotInterested: () {
+                        // 统一入口（78）：原因+移除+可撤销，
+                        // 与相关推荐同一套。
+                        final item = items[i];
+                        final before = _items;
+                        final beforeIndex = _index;
+                        showNotInterestedSheet(
+                          context,
+                          widget.state,
+                          item,
+                          onApplied: (outcome) {
+                            if (!mounted) return;
+                            setState(() {
+                              _items = [
+                                for (final e in _items ?? const <Repo>[])
+                                  if (outcome == NotInterestedOutcome.hideAuthor
+                                      ? e.owner.toLowerCase() !=
+                                            item.owner.toLowerCase()
+                                      : outcome ==
+                                            NotInterestedOutcome.hideTopic
+                                      ? e.topics
+                                            .toSet()
+                                            .intersection(item.topics.toSet())
+                                            .isEmpty
+                                      : e.fullName != item.fullName)
+                                    e,
+                              ];
+                              if (_index >= (_items?.length ?? 0)) {
+                                _index = (_items?.isEmpty ?? true)
+                                    ? 0
+                                    : _items!.length - 1;
+                              }
+                            });
+                            _shownAt = DateTime.now();
+                            if (_pageController.hasClients &&
+                                (_items?.isNotEmpty ?? false)) {
+                              _pageController.jumpToPage(_index);
                             }
-                          });
-                          _shownAt = DateTime.now();
-                          if (_pageController.hasClients &&
-                              (_items?.isNotEmpty ?? false)) {
-                            _pageController.jumpToPage(_index);
-                          }
-                        },
-                        onUndo: () {
-                          if (!mounted) return;
-                          setState(() {
-                            _items = before;
-                            _index = beforeIndex;
-                          });
-                          _shownAt = DateTime.now();
-                          if (_pageController.hasClients &&
-                              (_items?.isNotEmpty ?? false)) {
-                            _pageController.jumpToPage(_index);
-                          }
-                        },
-                      );
-                    },
-                    onChanged: () {
-                      if (mounted) setState(() {});
-                    },
+                          },
+                          onUndo: () {
+                            if (!mounted) return;
+                            setState(() {
+                              _items = before;
+                              _index = beforeIndex;
+                            });
+                            _shownAt = DateTime.now();
+                            if (_pageController.hasClients &&
+                                (_items?.isNotEmpty ?? false)) {
+                              _pageController.jumpToPage(_index);
+                            }
+                          },
+                        );
+                      },
+                      onChanged: () {
+                        if (mounted) setState(() {});
+                      },
+                    ),
                   ),
                 ),
-              ),
-            ),
+              );
+            },
           ),
         ),
         // 个性化已进顶栏 actions 与标题同一行（main.dart），

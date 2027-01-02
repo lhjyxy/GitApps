@@ -6,6 +6,11 @@ import 'package:flutter/services.dart';
 
 import 'models.dart';
 
+/// 安全存储三态读：ok 有值 / missing 无凭据 / corrupt
+/// 有密文解不开。Windows 通道只回字符串或 null，异常
+/// 按 corrupt 处理（明示重新登录、不切号、不删凭据）。
+enum SecureReadStatus { ok, missing, corrupt }
+
 class PlatformBridge {
   PlatformBridge._();
   static final PlatformBridge instance = PlatformBridge._();
@@ -584,6 +589,35 @@ class PlatformBridge {
       return null;
     } on TypeError {
       return null;
+    }
+  }
+
+  Future<({SecureReadStatus status, String? value})> secureReadStatus(
+    String key,
+  ) async {
+    try {
+      final raw = await _channel.invokeMethod<dynamic>('secureRead', {
+        'key': key,
+      });
+      if (raw is Map) {
+        final status = switch (raw['status']) {
+          'ok' => SecureReadStatus.ok,
+          'corrupt' => SecureReadStatus.corrupt,
+          _ => SecureReadStatus.missing,
+        };
+        final v = raw['value'];
+        return (status: status, value: v is String ? v : null);
+      }
+      if (raw is String && raw.isNotEmpty) {
+        return (status: SecureReadStatus.ok, value: raw);
+      }
+      return (status: SecureReadStatus.missing, value: null);
+    } on PlatformException {
+      return (status: SecureReadStatus.corrupt, value: null);
+    } on MissingPluginException {
+      return (status: SecureReadStatus.missing, value: null);
+    } on TypeError {
+      return (status: SecureReadStatus.corrupt, value: null);
     }
   }
 

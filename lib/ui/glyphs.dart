@@ -5,23 +5,25 @@ library;
 
 import 'package:prism_ui/icons/icons.dart';
 
+import 'metrics.dart';
+
 abstract final class AppGlyphs {
   /// 下载：下箭头 + 托盘。
   static const download = Glyph([
     GlyphPolyline([
-      GlyphVertex(12, 4),
-      GlyphVertex(12, 15),
+      GlyphVertex(12, 4 + AppOpticalOffset.downloadDy),
+      GlyphVertex(12, 15 + AppOpticalOffset.downloadDy),
     ], role: GlyphRole.line),
     GlyphPolyline([
-      GlyphVertex(6.5, 10),
-      GlyphVertex(12, 15.5, 0.4),
-      GlyphVertex(17.5, 10),
+      GlyphVertex(6.5, 10 + AppOpticalOffset.downloadDy),
+      GlyphVertex(12, 15.5 + AppOpticalOffset.downloadDy, 0.4),
+      GlyphVertex(17.5, 10 + AppOpticalOffset.downloadDy),
     ], role: GlyphRole.line),
     GlyphPolyline([
-      GlyphVertex(4, 17),
-      GlyphVertex(4, 19.5, 1.5),
-      GlyphVertex(20, 19.5, 1.5),
-      GlyphVertex(20, 17),
+      GlyphVertex(4, 17 + AppOpticalOffset.downloadDy),
+      GlyphVertex(4, 19.5 + AppOpticalOffset.downloadDy, 1.5),
+      GlyphVertex(20, 19.5 + AppOpticalOffset.downloadDy, 1.5),
+      GlyphVertex(20, 17 + AppOpticalOffset.downloadDy),
     ], role: GlyphRole.line),
   ]);
 
@@ -149,7 +151,11 @@ abstract final class AppGlyphs {
 
   static const play = Glyph([
     GlyphPolyline(
-      [GlyphVertex(8, 5.5, 1), GlyphVertex(18, 12, 1), GlyphVertex(8, 18.5, 1)],
+      [
+        GlyphVertex(8 + AppOpticalOffset.playDx, 5.5, 1),
+        GlyphVertex(18 + AppOpticalOffset.playDx, 12, 1),
+        GlyphVertex(8 + AppOpticalOffset.playDx, 18.5, 1),
+      ],
       closed: true,
       role: GlyphRole.line,
     ),
@@ -330,16 +336,16 @@ abstract final class AppGlyphs {
   static const star = Glyph([
     GlyphPolyline(
       [
-        GlyphVertex(12, 3.8, 0.8),
-        GlyphVertex(14.4, 9.2, 0.8),
-        GlyphVertex(20.2, 9.8, 0.8),
-        GlyphVertex(15.9, 13.7, 0.8),
-        GlyphVertex(17.3, 19.4, 0.8),
-        GlyphVertex(12, 16.3, 0.8),
-        GlyphVertex(6.7, 19.4, 0.8),
-        GlyphVertex(8.1, 13.7, 0.8),
-        GlyphVertex(3.8, 9.8, 0.8),
-        GlyphVertex(9.6, 9.2, 0.8),
+        GlyphVertex(12, 3.8 + AppOpticalOffset.starDy, 0.8),
+        GlyphVertex(14.4, 9.2 + AppOpticalOffset.starDy, 0.8),
+        GlyphVertex(20.2, 9.8 + AppOpticalOffset.starDy, 0.8),
+        GlyphVertex(15.9, 13.7 + AppOpticalOffset.starDy, 0.8),
+        GlyphVertex(17.3, 19.4 + AppOpticalOffset.starDy, 0.8),
+        GlyphVertex(12, 16.3 + AppOpticalOffset.starDy, 0.8),
+        GlyphVertex(6.7, 19.4 + AppOpticalOffset.starDy, 0.8),
+        GlyphVertex(8.1, 13.7 + AppOpticalOffset.starDy, 0.8),
+        GlyphVertex(3.8, 9.8 + AppOpticalOffset.starDy, 0.8),
+        GlyphVertex(9.6, 9.2 + AppOpticalOffset.starDy, 0.8),
       ],
       closed: true,
       role: GlyphRole.body,
@@ -350,16 +356,16 @@ abstract final class AppGlyphs {
   static const heart = Glyph([
     GlyphPolyline(
       [
-        GlyphVertex(12, 20, 1.5),
-        GlyphVertex(4.5, 13.5, 2.5),
-        GlyphVertex(4, 8.5, 2.5),
-        GlyphVertex(7, 5.5, 2),
-        GlyphVertex(10, 6, 1.5),
-        GlyphVertex(12, 8.5, 1),
-        GlyphVertex(14, 6, 1.5),
-        GlyphVertex(17, 5.5, 2),
-        GlyphVertex(20, 8.5, 2.5),
-        GlyphVertex(19.5, 13.5, 2.5),
+        GlyphVertex(12, 20 + AppOpticalOffset.heartDy, 1.5),
+        GlyphVertex(4.5, 13.5 + AppOpticalOffset.heartDy, 2.5),
+        GlyphVertex(4, 8.5 + AppOpticalOffset.heartDy, 2.5),
+        GlyphVertex(7, 5.5 + AppOpticalOffset.heartDy, 2),
+        GlyphVertex(10, 6 + AppOpticalOffset.heartDy, 1.5),
+        GlyphVertex(12, 8.5 + AppOpticalOffset.heartDy, 1),
+        GlyphVertex(14, 6 + AppOpticalOffset.heartDy, 1.5),
+        GlyphVertex(17, 5.5 + AppOpticalOffset.heartDy, 2),
+        GlyphVertex(20, 8.5 + AppOpticalOffset.heartDy, 2.5),
+        GlyphVertex(19.5, 13.5 + AppOpticalOffset.heartDy, 2.5),
       ],
       closed: true,
       role: GlyphRole.body,

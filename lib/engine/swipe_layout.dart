@@ -136,7 +136,11 @@ double swipeCardMaxWidth(double width) =>
 /// 行数、压曲线、藏柱状/贡献者，宽度不参与缩放，
 /// 内容始终铺满可用宽（旧 FittedBox 等比缩小会把
 /// 宽度一起缩掉，右侧留大片空白）。
-SwipeLayoutSpec swipeLayoutForAvailable(double height) {
+SwipeLayoutSpec swipeLayoutForAvailable(double height, {double textScale = 1}) {
+  // Issue #11: 大字号文字实际高随 scaler 涨，分档须按等效高降级，
+  // 否则固定板块溢出叠印到下方详细格（努比亚大字号截图根因）。
+  final scale = textScale.isFinite && textScale > 1 ? textScale : 1.0;
+  height = height / scale;
   if (height >= 620) {
     return const SwipeLayoutSpec(
       tier: SwipeHeightTier.tall,
@@ -179,4 +183,80 @@ SwipeLayoutSpec swipeLayoutForAvailable(double height) {
     showDownloadBars: false,
     showContributors: false,
   );
+}
+
+/// 板块高度预算（1.8.0.21 多板块）：估高（dp，字号 1.0）
+/// 与保留优先级（数字越小越优先保留）。弹性块唯一：
+/// activity/notes/downloads 中排在最前的一个撑满剩余高，
+/// 其余自然高；总估高超可用高时从低优先开始折叠
+/// （health/watchers/author/reason 先折，极端矮档大
+/// 字号再折 topics/detail），stats 与弹性块永不折叠，
+/// 弹性块在 Expanded 内裁剪兜底，一屏完整不卡内滚。
+const swipeBlockEstHeight = <String, double>{
+  'topics': 34,
+  'stats': 78,
+  'activity': 140,
+  'downloads': 76,
+  'languages': 42,
+  'contributors': 38,
+  'health': 26,
+  'detail': 78,
+  'notes': 160,
+  'reason': 52,
+  'author': 64,
+  'assets': 88,
+  'watchers': 42,
+  'webstats': 52,
+  'community': 72,
+};
+const swipeBlockKeepRank = <String, int>{
+  'stats': 0,
+  'activity': 1,
+  'notes': 1,
+  'detail': 2,
+  'topics': 3,
+  'downloads': 4,
+  'languages': 5,
+  'contributors': 6,
+  'assets': 7,
+  'author': 8,
+  'reason': 9,
+  'watchers': 10,
+  'health': 11,
+  'webstats': 12,
+  'community': 13,
+};
+const swipeElasticBlocks = ['activity', 'notes', 'downloads'];
+
+/// 按可用高规划实际渲染的板块（保持用户顺序）与弹性块。
+/// 1.8.0.33 板块编辑真生效：用户启用的板块一个都不
+/// 折叠丢弃——旧逻辑按高度预算静默折低优先块，用户
+/// 在编辑页加了 webstats/community/watchers 等块，
+/// 回刷项目根本看不到，编辑等于假的。现改为全保留，
+/// 超预算时给出整体缩放比 [scale]（渲染层 FittedBox
+/// 等比压缩一屏完整），弹性块仍取用户序最前者撑满。
+({List<String> visible, String? elastic, double scale}) planSwipeBlocks(
+  List<String> orderedShown, {
+  required double availableHeight,
+  double textScale = 1,
+}) {
+  final scale0 = textScale.isFinite && textScale > 1 ? textScale : 1.0;
+  final budget = availableHeight / scale0;
+  final visible = [...orderedShown];
+  final elastic = visible.where(swipeElasticBlocks.contains).firstOrNull;
+  var total = visible.fold(
+    0.0,
+    (a, id) => a + (swipeBlockEstHeight[id] ?? 48) + 14,
+  );
+  if (elastic != null) {
+    // 弹性块可收缩，估高只按最低保障计。
+    total -= (swipeBlockEstHeight[elastic] ?? 48) - 96;
+  }
+  // 估高留 20% 余量（占位行/间距实测高于估值），
+  // 缩放下限 0.30（板块上限调高）：全 15 块矮屏大字号也一屏完整。
+  total *= 1.2;
+  final scale = (budget <= 0 || total <= budget)
+      ? 1.0
+      : (budget / total).clamp(0.30, 1.0);
+  return (visible: visible, elastic: elastic, scale: scale);
 }

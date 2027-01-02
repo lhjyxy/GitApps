@@ -563,7 +563,12 @@ class _SearchLinkSheetState extends State<_SearchLinkSheet> {
         children: [
           // 应用头：图标+名称+包名版本，一眼确认在给哪个软件找仓库。
           Padding(
-            padding: EdgeInsets.fromLTRB(12, context.contentTopPadding, 16, 12),
+            padding: EdgeInsets.fromLTRB(
+              AppPageMetrics.horizontal,
+              context.contentTopPadding,
+              AppPageMetrics.horizontal,
+              12,
+            ),
             child: Row(
               children: [
                 AppIcon(packageName: widget.app.packageName, size: 48),
@@ -596,7 +601,12 @@ class _SearchLinkSheetState extends State<_SearchLinkSheet> {
             ),
           ),
           Padding(
-            padding: const EdgeInsets.fromLTRB(12, 0, 16, 8),
+            padding: EdgeInsets.fromLTRB(
+              AppPageMetrics.horizontal,
+              0,
+              AppPageMetrics.horizontal,
+              8,
+            ),
             child: SearchField(
               controller: _controller,
               hintText: tr(
@@ -611,7 +621,12 @@ class _SearchLinkSheetState extends State<_SearchLinkSheet> {
             ),
           ),
           Padding(
-            padding: const EdgeInsets.fromLTRB(12, 0, 16, 8),
+            padding: EdgeInsets.fromLTRB(
+              AppPageMetrics.horizontal,
+              0,
+              AppPageMetrics.horizontal,
+              8,
+            ),
             child: Align(
               alignment: Alignment.centerLeft,
               child: Text(

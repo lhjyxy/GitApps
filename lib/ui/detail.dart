@@ -7,21 +7,24 @@ library;
 
 import 'dart:async';
 
+import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 import 'package:flutter/widgets.dart';
 import 'package:prism_ui/icons/icons.dart';
 import 'package:prism_ui/prism_ui.dart';
 
 import '../engine/api.dart';
 import '../engine/install_collect.dart';
+import '../engine/mirrors.dart' show resolveMirrors, topMirrorDownloadLinks;
 import '../engine/models.dart';
 import '../engine/platform.dart';
+import '../engine/progressive_loading.dart';
 import '../engine/share_text.dart';
 import '../engine/recommendation.dart';
 import '../engine/recommendation_v2.dart';
 import '../engine/repo_explore.dart';
 import '../engine/state.dart';
 import '../engine/swipe_feed_logic.dart'
-    show seenDwellThresholdMs, shouldMarkSeen;
+    show appendRecommendSeen, seenDwellThresholdMs, shouldMarkSeen;
 import '../engine/translate.dart';
 import '../engine/update_logic.dart';
 import '../engine/windows_install.dart';
@@ -82,39 +85,91 @@ class _DetailPageState extends State<DetailPage> {
   late final _rightScroll = _scrollGroup.addAndGet();
   int _page = 1; // 三屏顶栏随页切换，各页独立标题与操作
   List<Repo>? _related;
+  Timer? _relatedPrefetchTimer;
   bool _relatedLoading = false;
   bool _relatedFailed = false;
+  HttpCancelToken? _relatedToken;
+
+  /// 详情停留预取相关推荐：停留约 1.2 秒（真在看详情、
+  /// 不是路过）就后台并发拉相关路，滑过去时已就绪/已
+  /// 增量上屏，不再滑到才启动串行等齐。
+  void _scheduleRelatedPrefetch() {
+    _relatedPrefetchTimer?.cancel();
+    if (_related != null || _relatedLoading) return;
+    _relatedPrefetchTimer = Timer(const Duration(milliseconds: 1200), () {
+      if (mounted && _page == 1) _loadRelated();
+    });
+  }
+
+  List<Repo> _rankRelated(List<Repo> raw) => relatedFeedItems(
+    repo,
+    widget.state.rankReco(
+      [
+        for (final e in raw)
+          if (e.fullName != repo.fullName &&
+              widget.state.linkedAppForRepo(e.fullName) == null &&
+              !widget.state.isFavorite(e.fullName) &&
+              (!widget.state.settings.onlyAndroidApk || e.hasAndroidInstaller))
+            e,
+      ],
+      surface: RecoSurface.related,
+      seed: repo,
+    ),
+  );
 
   Future<void> _loadRelated() async {
     if (_related != null || _relatedLoading) return;
+    _relatedPrefetchTimer?.cancel();
     setState(() {
       _relatedLoading = true;
       _relatedFailed = false;
     });
+    final seedKey = repo.fullName.toLowerCase();
     try {
-      final r = await Api.instance.search('', 0, relatedRepo: repo);
-      if (!mounted) return;
+      final r = await Api.instance.search(
+        '',
+        0,
+        relatedRepo: repo,
+        cancelToken: _relatedToken = HttpCancelToken(),
+        onPartial: (partial) {
+          // 先到先出：任一路先回先显，后续帧冻结已显顺序
+          // 只追加，不跳卡不重排。
+          if (!mounted || repo.fullName.toLowerCase() != seedKey) return;
+          final ranked = _rankRelated(partial.items);
+          if (ranked.length <= 1) return;
+          setState(() {
+            _related = _related == null
+                ? ranked
+                : mergeFrozenFirst(_related!, ranked);
+          });
+        },
+      );
+      if (!mounted || repo.fullName.toLowerCase() != seedKey) return;
       setState(() {
         // 相关推荐切 v2.1（surface=related，种子=当前仓库）；
-        // 回退开关关时 rankReco 内部走旧排序。
-        _related = relatedFeedItems(
-          repo,
-          widget.state.rankReco(
-            [
-              for (final e in r.items)
-                if (e.fullName != repo.fullName &&
-                    widget.state.linkedAppForRepo(e.fullName) == null &&
-                    !widget.state.isFavorite(e.fullName) &&
-                    (!widget.state.settings.onlyAndroidApk ||
-                        e.hasAndroidInstaller ||
-                        e.installerUnknown))
-                  e,
-            ],
-            surface: RecoSurface.related,
-            seed: repo,
-          ),
-        );
+        // 回退开关关时 rankReco 内部走旧排序。终局冻结合并，
+        // 已增量上屏的卡不重排。
+        final ranked = _rankRelated(r.items);
+        _related = _related == null
+            ? ranked
+            : mergeFrozenFirst(_related!, ranked);
         _relatedLoading = false;
+        // 核实中相关项先隐藏，确认有包后追加上屏不重排。
+        if (widget.state.settings.onlyAndroidApk) {
+          Api.instance.verifyInstallersProgressive(
+            r.items,
+            shouldContinue: () =>
+                mounted && repo.fullName.toLowerCase() == seedKey,
+            onResolved: (resolved) {
+              if (!mounted || !resolved.hasAndroidInstaller) return;
+              final add = _rankRelated([resolved]);
+              if (add.isEmpty) return;
+              setState(() {
+                _related = mergeFrozenFirst(_related ?? const [], add);
+              });
+            },
+          );
+        }
         // 后续多张卡同批预取：简介/理由预翻译 + README
         // 截图预加载 + 资产大小/架构，回来刷新卡片不跳序。
         final related = _related!;
@@ -124,7 +179,8 @@ class _DetailPageState extends State<DetailPage> {
       if (!mounted) return;
       setState(() {
         _relatedLoading = false;
-        _relatedFailed = true;
+        // 已有增量结果时保留显示，不整页失败覆盖。
+        _relatedFailed = _related == null;
       });
     }
   }
@@ -138,19 +194,19 @@ class _DetailPageState extends State<DetailPage> {
   Widget _relatedScroll(BuildContext context, List<Repo>? items) {
     return CustomScrollView(
       slivers: [
-        if (_relatedLoading || items == null)
+        if (items == null)
           // 骨架加载后续填入：与刷项目同一骨架卡，
           // 数据到达原地换真卡不跳版。
           SliverFillRemaining(
             child: Padding(
               padding: EdgeInsets.only(
-                top: context.appBarInset + 4,
+                top: context.contentTopPadding,
                 bottom: context.bottomInset + 12,
               ),
               child: const RepoSwipeSkeletonCard(),
             ),
           )
-        else if (_relatedFailed)
+        else if (_relatedFailed && items.isEmpty)
           SliverToBoxAdapter(
             child: ErrorState(
               message: tr('相关推荐加载失败', 'Failed to load related'),
@@ -168,21 +224,33 @@ class _DetailPageState extends State<DetailPage> {
           SliverFillRemaining(
             child: Padding(
               padding: EdgeInsets.only(
-                top: context.appBarInset + 4,
+                top: context.contentTopPadding,
                 bottom: context.bottomInset + 12,
               ),
               child: PageView.builder(
+                // 与刷项目同灵敏度：轻拖 10%/轻甩即换位。
+                physics: ThresholdPagePhysics(
+                  threshold: swipeCommitThreshold(),
+                ),
                 scrollDirection: Axis.vertical,
                 itemCount: items.length,
                 onPageChanged: _onFeedPage,
-                itemBuilder: (context, i) => RepaintBoundary(
-                  key: ValueKey(items[i].fullName.toLowerCase()),
-                  child: _feedCard(
-                    context,
-                    items[i],
-                    isCurrent: i == _feedIndex,
-                  ),
-                ),
+                itemBuilder: (context, i) {
+                  if (i + 1 < items.length) {
+                    SwipeDataBlock.prefetch(
+                      items[i + 1],
+                      widget.state.settings.swipeShownBlocks,
+                    );
+                  }
+                  return RepaintBoundary(
+                    key: ValueKey(items[i].fullName.toLowerCase()),
+                    child: _feedCard(
+                      context,
+                      items[i],
+                      isCurrent: i == _feedIndex,
+                    ),
+                  );
+                },
               ),
             ),
           ),
@@ -223,10 +291,10 @@ class _DetailPageState extends State<DetailPage> {
         signal,
         dwellMs: dwellMs,
       );
-      st.recommendSeen = [
-        item.fullName.toLowerCase(),
-        ...st.recommendSeen.where((e) => e != item.fullName.toLowerCase()),
-      ].take(200).toList();
+      // 与刷项目统一 appendRecommendSeen 口径：最近在末尾、
+      // 上限 500。旧路径把最新放头部且 take(200) 截掉尾部
+      // 最近记录，与 fromJson 取尾 500 的口径打架。
+      st.recommendSeen = appendRecommendSeen(st.recommendSeen, item.fullName);
     });
   }
 
@@ -331,7 +399,7 @@ class _DetailPageState extends State<DetailPage> {
       state: widget.state,
       item: item,
       onTap: openDetail,
-      onDownload: openDetail,
+      onDownload: () => downloadLatestRepoAsset(context, widget.state, item),
       onNotInterested: () => _notInterested(item),
       onChanged: () {
         if (mounted) setState(() {});
@@ -432,6 +500,7 @@ class _DetailPageState extends State<DetailPage> {
     _hadPendingForRepo = _pendingForRepo != null;
     widget.state.addListener(_onInstallStateChanged);
     _load();
+    _scheduleRelatedPrefetch();
   }
 
   void _onInstallStateChanged() {
@@ -463,9 +532,11 @@ class _DetailPageState extends State<DetailPage> {
       dwellMs: dwell,
     );
     _feedRerankTimer?.cancel();
+    _relatedPrefetchTimer?.cancel();
     _pager.dispose();
     _scrollGroup.dispose();
     _loadToken?.cancel();
+    _relatedToken?.cancel();
     _descToken?.cancel();
     _notesToken?.cancel();
     widget.state.removeListener(_onInstallStateChanged);
@@ -479,6 +550,8 @@ class _DetailPageState extends State<DetailPage> {
     // 不拿旧仓库的版本/译文冒充新仓库。
     if (old.repo.fullName.toLowerCase() != widget.repo.fullName.toLowerCase()) {
       _loadToken?.cancel();
+      _relatedToken?.cancel();
+      _relatedPrefetchTimer?.cancel();
       _descToken?.cancel();
       _notesToken?.cancel();
       _feedRerankTimer?.cancel();
@@ -528,6 +601,7 @@ class _DetailPageState extends State<DetailPage> {
           _pager.jumpToPage(1);
         }
         _load();
+        _scheduleRelatedPrefetch();
       });
     }
     // 界面切英文等导致翻译目标变化：旧语种译文作废并按新目标重译。
@@ -576,8 +650,13 @@ class _DetailPageState extends State<DetailPage> {
       if (!mounted || gen != _loadGen) return;
       setState(() {
         _loading = false;
+        // 已知无安装包仓库：版本路网络失败不整页报错，
+        // 正常显示无包/源码信息（种子数据已在屏）。
+        final knownNoPackage =
+            !repo.hasAndroidInstaller && !repo.installerUnknown;
+        if (knownNoPackage) releasesError = null;
         // 两路都失败才整页报错；一路成功就显示已到内容。
-        if (_repo == null && _releases.isEmpty) {
+        if (_repo == null && _releases.isEmpty && !knownNoPackage) {
           _error = releasesError ?? repoError;
         }
         // 版本列表失败单独留痕（102）：仓库信息已到时
@@ -600,6 +679,9 @@ class _DetailPageState extends State<DetailPage> {
         if (!mounted || gen != _loadGen) return;
         setState(() => _repo = _calibrateWithReleases(loaded, _releases));
         widget.state.recoRememberRepo(repo);
+        // 分区填+随到随译：仓库信息一到就译简介，不等
+        // 版本列表等齐才开始翻译。
+        _maybeAutoTranslate();
       } on ApiException catch (e) {
         if (!e.cancelled) repoError = e.message;
       } catch (_) {
@@ -632,6 +714,8 @@ class _DetailPageState extends State<DetailPage> {
         if (loaded.isNotEmpty) {
           widget.state.recoRememberAssets(repo, loaded.first.assets);
         }
+        // 版本一到就译更新内容，不等仓库信息等齐。
+        _maybeAutoTranslate();
       } on ApiException catch (e) {
         if (!e.cancelled) releasesError = e.message;
       } catch (_) {
@@ -1039,9 +1123,9 @@ class _DetailPageState extends State<DetailPage> {
                     ),
                   ],
                 )
-              : Text(
+              : ShrinkingTitle(
                   _page == 0 ? tr('返回', 'Back') : repo.repoName,
-                  maxLines: 3,
+                  maxWrapLines: 2,
                 ),
           // 相关推荐页顶栏只留返回+标题；下载/收藏/分享/
           // 不感兴趣在卡片侧边悬浮栏，个性化数据在标题行。
@@ -1053,15 +1137,10 @@ class _DetailPageState extends State<DetailPage> {
               AppTonalButton(
                 layer: GlassLayer.floating,
                 size: TonalButtonSize.bar,
-                glyph: AppGlyphs.person,
-                label: tr('个性化', 'Personal'),
-                onPressed: () => pushPage(
-                  context,
-                  () => SettingsPage(
-                    state: widget.state,
-                    category: 'personalization',
-                  ),
-                ),
+                glyph: AppGlyphs.settings,
+                label: tr('编辑', 'Edit'),
+                onPressed: () =>
+                    pushPage(context, () => swipeBlockEditPage(widget.state)),
               ),
             if (_page == 1)
               ListenableBuilder(
@@ -1218,10 +1297,18 @@ class _DetailPageState extends State<DetailPage> {
     // Sliver 懒构建：头部区块固定，全部版本列表按需构建，
     // 版本再多也不全量构建整页。
     final scroll = CustomScrollView(
+      // 旋转保滚动（部分）：竖/横屏切换 controller 不同，
+      // PageStorageKey 按仓库存偏移，切回恢复不跳顶。
+      key: PageStorageKey<String>('detail-scroll-${repo.fullName}'),
       controller: twoPane ? _rightScroll : null,
       slivers: [
         SliverPadding(
-          padding: EdgeInsets.fromLTRB(12, context.contentTopPadding, 16, 0),
+          padding: EdgeInsets.fromLTRB(
+            AppPageMetrics.horizontal,
+            context.contentTopPadding,
+            AppPageMetrics.horizontal,
+            0,
+          ),
           sliver: SliverToBoxAdapter(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1339,8 +1426,8 @@ class _DetailPageState extends State<DetailPage> {
                     glyph: AppGlyphs.download,
                     title: tr('没有发布版', 'No Release'),
                     subtitle: tr(
-                      '这个仓库还没有发布版本',
-                      'This repository has not released a version yet',
+                      '这个仓库没有安装包，可查看下方源码与仓库信息',
+                      'No installer package; see source and repository info below',
                     ),
                   )
                 else
@@ -1355,7 +1442,11 @@ class _DetailPageState extends State<DetailPage> {
                 // 下半部分骨架（用户定版）：上半信息先出，
                 // 下半统计/说明/探索未到先骨架占位同版式，
                 // 数据到达原地填入，不空白不跳版不假数据。
-                if (_loading) ...[
+                // 分区填：种子/repo/releases 任一已到就显对应
+                // 区（统计/关于用种子先填、更新内容随版本到），
+                // 两路都未到才整段骨架，不再等 repo+releases
+                // 等齐才出下半区。
+                if (_loading && _repo == null && _releases.isEmpty) ...[
                   const SizedBox(height: AppSpace.xl),
                   const _DetailLowerSkeleton(),
                 ] else ...[
@@ -1395,6 +1486,7 @@ class _DetailPageState extends State<DetailPage> {
     if (!twoPane) return scroll;
     return TwoPaneSyncRow(
       left: SingleChildScrollView(
+        key: PageStorageKey<String>('detail-left-${repo.fullName}'),
         controller: _leftScroll,
         padding: EdgeInsets.fromLTRB(
           16,
@@ -1442,10 +1534,10 @@ class _DetailPageState extends State<DetailPage> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(
+                    ShrinkingTitle(
                       repo.repoName,
                       style: AppTextStyle.title1.of(context),
-                      maxLines: 5,
+                      maxWrapLines: 3,
                     ),
                     const SizedBox(height: AppSpace.xs),
                     Text(
@@ -1459,8 +1551,8 @@ class _DetailPageState extends State<DetailPage> {
                       const SizedBox(height: AppSpace.xs),
                       Text(
                         tr(
-                          '最新发布 ${repo.latestDate.substring(0, 10)}',
-                          'Latest release ${repo.latestDate.substring(0, 10)}',
+                          '最新发布 ${localDate10(repo.latestDate)}',
+                          'Latest release ${localDate10(repo.latestDate)}',
                         ),
                         style: AppTextStyle.footnote
                             .of(context)
@@ -1697,15 +1789,30 @@ class _DetailPageState extends State<DetailPage> {
             ],
           ),
           const SizedBox(height: AppSpace.md),
-          Text(
-            chosen != null
-                ? '${formatBytes(chosen.size)} · '
-                      '${_selectedAssetName == chosen.name ? tr('手动选择', 'Manual selection') : pick.reason}'
-                      '${chosen.isApk || isWindowsInstallable(chosen.name) ? '' : tr(' · 此包仅下载保存，不在本机安装', ' · Download only, not installed here')}'
-                : pick.reason,
-            style: AppTextStyle.footnote
-                .of(context)
-                .copyWith(color: scheme.onSurfaceVariant),
+          // 复制直链放大小/选择方式说明行右端：与所选资产同行、
+          // 各下载状态常显，不挤压下方主按钮，横竖屏平板都排得下。
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  chosen != null
+                      ? '${formatBytes(chosen.size)} · '
+                            '${_selectedAssetName == chosen.name ? tr('手动选择', 'Manual selection') : pick.reason}'
+                            '${chosen.isApk || isWindowsInstallable(chosen.name) ? '' : tr(' · 此包仅下载保存，不在本机安装', ' · Download only, not installed here')}'
+                      : pick.reason,
+                  style: AppTextStyle.footnote
+                      .of(context)
+                      .copyWith(color: scheme.onSurfaceVariant),
+                ),
+              ),
+              if (chosen != null && assetDirectLink(chosen).isNotEmpty)
+                IconButton(
+                  onPressed: () => _copyAssetLink(context, chosen!),
+                  icon: const GlyphIcon(AppGlyphs.link, size: AppIconSize.md),
+                  tooltip: tr('复制下载直链', 'Copy download link'),
+                  style: const ButtonStyle(minimumSize: Size.square(48)),
+                ),
+            ],
           ),
           const SizedBox(height: AppSpace.md),
           // 当前版本无可用 APK 但本地有待确认包时，直接安装入口照样给。
@@ -2008,6 +2115,50 @@ class _DetailPageState extends State<DetailPage> {
     );
   }
 
+  /// 复制下载链接弹窗：原始直链置顶，其下测速前 10 的
+  /// 镜像改写链接（按历史延迟/吞吐评分排序），点选复制；
+  /// 链接均为资产下载链接（非仓库链接），不带 Token。
+  Future<void> _copyAssetLink(BuildContext context, ReleaseAsset asset) async {
+    final raw = assetDirectLink(asset);
+    if (raw.isEmpty) return;
+    tapHaptic();
+    final settings = widget.state.settings;
+    final mirrors = topMirrorDownloadLinks(
+      raw,
+      resolveMirrors(
+        settings.mirrorOrder,
+        settings.mirrorDisabled,
+        forDownload: true,
+      ),
+    );
+    final labels = <String>[
+      tr('原始直链（GitHub）', 'Original link (GitHub)'),
+      for (final m in mirrors)
+        m.latencyMs != null && m.latencyMs! >= 0
+            ? '${m.mirror.name} · ${m.latencyMs}ms'
+            : m.mirror.name,
+    ];
+    final urls = <String>[raw, for (final m in mirrors) m.url];
+    final picked = await showChoiceSheet(
+      context,
+      title: tr('复制下载链接', 'Copy download link'),
+      labels: labels,
+      subtitles: urls,
+      current: -1,
+    );
+    if (picked == null || !context.mounted) return;
+    await Clipboard.setData(ClipboardData(text: urls[picked]));
+    if (context.mounted) {
+      showBanner(
+        context,
+        tr(
+          '已复制下载链接（${labels[picked]}）：${asset.name}',
+          'Download link copied (${labels[picked]}): ${asset.name}',
+        ),
+      );
+    }
+  }
+
   Widget _selectorBox(
     BuildContext context, {
     required String label,
@@ -2080,7 +2231,7 @@ class _DetailPageState extends State<DetailPage> {
         items: _filtered,
         label: (r) =>
             '${r.tag}${r.prerelease ? tr('（预发布）', '(Pre-release)') : ''}'
-            '${r.publishedAt.length >= 10 ? ' · ${r.publishedAt.substring(0, 10)}' : ''}',
+            '${r.publishedAt.length >= 10 ? ' · ${localDate10(r.publishedAt)}' : ''}',
         selected: (r) => r.tag == _selected?.tag,
       ),
     );
@@ -2148,7 +2299,7 @@ class _DetailPageState extends State<DetailPage> {
             icon: const GlyphIcon(Glyphs.close),
             tooltip: tr('关闭', 'Close'),
           ),
-          title: Text(title, maxLines: 3, softWrap: true),
+          title: ShrinkingTitle(title, maxWrapLines: 2),
           centerTitle: true,
         ),
       ),
@@ -2183,7 +2334,7 @@ class _DetailPageState extends State<DetailPage> {
         body: SectionsView(
           children: [
             Padding(
-              padding: const EdgeInsets.fromLTRB(8, 8, 8, 24),
+              padding: const EdgeInsets.fromLTRB(0, 8, 0, 24),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
@@ -2280,7 +2431,15 @@ class _DetailPageState extends State<DetailPage> {
         (
           tr('星标', 'Stars'),
           formatCount(repo.stars),
-          null, // 星标者列表打不开：纯展示无箭头
+          tap(
+            () => push(
+              RepoUsersPage(
+                state: widget.state,
+                repo: repo,
+                kind: RepoUsersKind.stargazers,
+              ),
+            ),
+          ),
         ),
       if (repo.forks > 0)
         (
@@ -2739,7 +2898,7 @@ class _DetailPageState extends State<DetailPage> {
           [
             release.tag,
             if (release.publishedAt.length >= 10)
-              release.publishedAt.substring(0, 10),
+              localDate10(release.publishedAt),
           ].join(' · '),
           style: AppTextStyle.footnote
               .of(context)
@@ -2750,7 +2909,12 @@ class _DetailPageState extends State<DetailPage> {
         _sectionCard(
           context,
           Padding(
-            padding: const EdgeInsets.fromLTRB(12, 14, 16, 6),
+            padding: const EdgeInsets.fromLTRB(
+              AppPageMetrics.horizontal,
+              14,
+              AppPageMetrics.horizontal,
+              6,
+            ),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
@@ -2824,7 +2988,7 @@ class _DetailPageState extends State<DetailPage> {
   /// 板块标题：详情页下半区统一层级（标题在卡外、左对齐）。
   Widget _sectionHeading(BuildContext context, String title) {
     return Padding(
-      padding: const EdgeInsets.only(left: 4, bottom: 8),
+      padding: const EdgeInsets.only(left: 0, bottom: 8),
       child: Text(title, style: AppTextStyle.headline.of(context)),
     );
   }
@@ -2850,15 +3014,15 @@ class _DetailPageState extends State<DetailPage> {
     final facts = <(String, String)>[]; // 语言/许可证/最新发布/默认分支已在统计区，不重复
     final rows = <(String, String)>[
       if (repo.createdAt.length >= 10)
-        (tr('创建时间', 'Created'), repo.createdAt.substring(0, 10)),
+        (tr('创建时间', 'Created'), localDate10(repo.createdAt)),
       if (repo.pushedAt.length >= 10)
-        (tr('最近推送', 'Last push'), repo.pushedAt.substring(0, 10)),
+        (tr('最近推送', 'Last push'), localDate10(repo.pushedAt)),
       if (repo.updatedAt.length >= 10)
-        (tr('更新时间', 'Updated'), repo.updatedAt.substring(0, 10)),
+        (tr('更新时间', 'Updated'), localDate10(repo.updatedAt)),
       if (repo.homepage.isNotEmpty) (tr('主页', 'Homepage'), repo.homepage),
     ];
     Widget divider() => Padding(
-      padding: const EdgeInsets.only(left: 16),
+      padding: const EdgeInsets.only(left: 12),
       child: Container(
         height: 0.5,
         color: scheme.outlineVariant.withValues(alpha: 0.45),
@@ -2896,7 +3060,12 @@ class _DetailPageState extends State<DetailPage> {
             children: [
               // 身份行：仓库全名为主、作者为辅，不再占两行等高列表。
               Padding(
-                padding: const EdgeInsets.fromLTRB(12, 16, 16, 12),
+                padding: const EdgeInsets.fromLTRB(
+                  AppPageMetrics.horizontal,
+                  16,
+                  AppPageMetrics.horizontal,
+                  12,
+                ),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
@@ -3356,7 +3525,7 @@ class _DetailPageState extends State<DetailPage> {
                 if (release.publishedAt.length >= 10) ...[
                   const SizedBox(width: AppSpace.md),
                   Text(
-                    release.publishedAt.substring(0, 10),
+                    localDate10(release.publishedAt),
                     style: AppTextStyle.footnote
                         .of(context)
                         .copyWith(color: scheme.onSurfaceVariant),
@@ -3447,7 +3616,8 @@ class _DetailPageState extends State<DetailPage> {
                 valueListenable: widget.state.download,
                 builder: (context, download, _) => IconButton(
                   // 下载忙时排队，不再禁用。
-                  onPressed: () => asset.isApk || isWindowsInstallable(asset.name)
+                  onPressed: () =>
+                      asset.isApk || isWindowsInstallable(asset.name)
                       ? _download(asset, release)
                       : _downloadFile(asset, release),
                   icon: GlyphIcon(
@@ -3467,7 +3637,12 @@ class _DetailPageState extends State<DetailPage> {
         DownloadProgressBar(
           state: widget.state,
           fileName: asset.name,
-          padding: const EdgeInsets.fromLTRB(12, 4, 16, 12),
+          padding: const EdgeInsets.fromLTRB(
+            AppPageMetrics.horizontal,
+            4,
+            AppPageMetrics.horizontal,
+            12,
+          ),
         ),
       ],
     );
@@ -3562,7 +3737,12 @@ class _AppPickerSheetState extends State<_AppPickerSheet> {
       body: Column(
         children: [
           Padding(
-            padding: EdgeInsets.fromLTRB(12, context.contentTopPadding, 16, 8),
+            padding: EdgeInsets.fromLTRB(
+              AppPageMetrics.horizontal,
+              context.contentTopPadding,
+              AppPageMetrics.horizontal,
+              8,
+            ),
             child: SearchField(
               hintText: tr('搜索已装应用', 'Search installed apps'),
               onChanged: (value) => setState(() => _query = value.trim()),
@@ -3586,7 +3766,7 @@ class _AppPickerSheetState extends State<_AppPickerSheet> {
                       final app = apps[index];
                       return DecorationListItem(
                         leading: AppIcon(packageName: app.packageName),
-                        title: Text(app.label, maxLines: 3),
+                        title: ShrinkingTitle(app.label),
                         subtitle: Text(
                           '${app.packageName} · ${app.versionName}',
                           maxLines: 3,
@@ -3773,7 +3953,7 @@ class _RepoExploreSheetState extends State<_RepoExploreSheet> {
             icon: const GlyphIcon(Glyphs.close),
             tooltip: tr('关闭', 'Close'),
           ),
-          title: Text(_title, maxLines: 3, softWrap: true),
+          title: ShrinkingTitle(_title, maxWrapLines: 2),
           centerTitle: true,
         ),
       ),
@@ -3818,9 +3998,9 @@ class _RepoExploreSheetState extends State<_RepoExploreSheet> {
     final repo = widget.repo;
     return ListView.builder(
       padding: EdgeInsets.fromLTRB(
-        8,
+        AppPageMetrics.horizontal,
         context.contentTopPadding,
-        8,
+        AppPageMetrics.horizontal,
         24 + context.bottomInset,
       ),
       // 第 0 项是仓库头卡：头像/名称/星标等信息与主页卡片一致，
@@ -3829,7 +4009,7 @@ class _RepoExploreSheetState extends State<_RepoExploreSheet> {
       itemBuilder: (context, index) {
         if (index == 0) {
           return Padding(
-            padding: const EdgeInsets.fromLTRB(8, 4, 8, 12),
+            padding: const EdgeInsets.fromLTRB(0, 4, 0, 12),
             child: GlassSurface(
               radius: AppCorner.md,
               padding: const EdgeInsets.all(12),
@@ -4019,7 +4199,12 @@ class _RepoExploreSheetState extends State<_RepoExploreSheet> {
     } else {
       children.add(
         Padding(
-          padding: const EdgeInsets.fromLTRB(12, 8, 16, 4),
+          padding: const EdgeInsets.fromLTRB(
+            AppPageMetrics.horizontal,
+            8,
+            AppPageMetrics.horizontal,
+            4,
+          ),
           child: Text(
             tr(
               '这个仓库不是别人的派生，它本身就是主仓库。',
@@ -4081,7 +4266,12 @@ class _RepoExploreSheetState extends State<_RepoExploreSheet> {
 
   Widget _sectionLabel(BuildContext context, String text) {
     return Padding(
-      padding: const EdgeInsets.fromLTRB(12, 16, 16, 8),
+      padding: const EdgeInsets.fromLTRB(
+        AppPageMetrics.horizontal,
+        16,
+        AppPageMetrics.horizontal,
+        8,
+      ),
       child: Text(text, style: AppTextStyle.headline.of(context)),
     );
   }
@@ -4102,7 +4292,12 @@ class _RepoExploreSheetState extends State<_RepoExploreSheet> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Padding(
-          padding: EdgeInsets.fromLTRB(12, context.contentTopPadding, 16, 4),
+          padding: EdgeInsets.fromLTRB(
+            AppPageMetrics.horizontal,
+            context.contentTopPadding,
+            AppPageMetrics.horizontal,
+            4,
+          ),
           child: Text(
             tr(
               '共 ${_deps.length} 个 · 来源 ${source == 'SBOM' ? 'GitHub 依赖图 SBOM' : source}',
@@ -4115,7 +4310,12 @@ class _RepoExploreSheetState extends State<_RepoExploreSheet> {
         ),
         Expanded(
           child: ListView.builder(
-            padding: EdgeInsets.fromLTRB(8, 4, 8, 24 + context.bottomInset),
+            padding: EdgeInsets.fromLTRB(
+              AppPageMetrics.horizontal,
+              4,
+              AppPageMetrics.horizontal,
+              24 + context.bottomInset,
+            ),
             itemCount: _deps.length,
             itemBuilder: (context, index) {
               final dep = _deps[index];

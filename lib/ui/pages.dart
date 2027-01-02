@@ -13,6 +13,7 @@ import '../engine/api.dart';
 import '../engine/link_parse.dart';
 import '../engine/models.dart';
 import '../engine/perf.dart';
+import '../engine/progressive_loading.dart';
 import '../engine/recommendation_adapter.dart';
 import '../engine/search_logic.dart';
 import '../search/concept_dictionary.dart';
@@ -148,7 +149,10 @@ class _DiscoverPageState extends State<DiscoverPage> {
     // 预翻译与预加载同范围：预加载到的卡片简介低优先提前翻，
     // 滚动到时已是中文；翻译开关关/预翻译关则不翻。
     final st = widget.state.settings;
-    if (st.pretranslateEnabled && st.autoTranslate && st.autoTranslateCards) {
+    if (st.pretranslateEnabled &&
+        st.autoTranslate &&
+        st.autoTranslateCards &&
+        st.tabBarTranslate) {
       // 预翻译量给足：随档位（慢网已在 plan 降档）翻全部
       // 预加载卡片简介+推荐理由，缓存复用滚动不抽动。
       Translator.instance.pretranslate([
@@ -333,6 +337,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
       }
       if (gen == _gen) _fetching = false;
       if (mounted) _warmAvatars(_items);
+      _verifyDiscoverInstallers(gen);
       _prefetch();
     } on ApiException catch (e) {
       if (gen == _gen) _fetching = false;
@@ -363,6 +368,25 @@ class _DiscoverPageState extends State<DiscoverPage> {
     }
   }
 
+  /// 发现页（含开发者旗下产品分类）核实中条目渐进核实：
+  /// 严格筛选下未知先隐藏，确认有包后原地更新上屏。
+  void _verifyDiscoverInstallers(int gen) {
+    if (!widget.state.settings.onlyAndroidApk) return;
+    Api.instance.verifyInstallersProgressive(
+      _items,
+      shouldContinue: () => mounted && gen == _gen,
+      onResolved: (resolved) {
+        if (!mounted || gen != _gen) return;
+        setState(() {
+          _items = [
+            for (final r in _items)
+              if (r.fullName == resolved.fullName) resolved else r,
+          ];
+        });
+      },
+    );
+  }
+
   /// 后台更新已显示的缓存分类；回来时若已切走则丢弃，只更新变化项。
   Future<void> _revalidateCategory(int category, int gen) async {
     try {
@@ -380,6 +404,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
       widget.state.saveDiscoverCache(category, items);
       setState(() => _items = mergePreserving(_items, items));
       _warmAvatars(items);
+      _verifyDiscoverInstallers(gen);
     } catch (_) {
       // 缓存已在显示，后台更新失败（含非 Api 异常）静默，
       // 下次刷新再试；不让异常冒泡成未处理错误。
@@ -721,6 +746,30 @@ class _DiscoverPageState extends State<DiscoverPage> {
         ),
       ),
       PopupMenuItem(
+        label: tr('词库近义词扩展', 'Thesaurus expansion'),
+        checked: settings.searchThesaurus,
+        keepsOpen: true,
+        onPressed: () => widget.state.updateSettings(
+          (st) => st.searchThesaurus = !st.searchThesaurus,
+        ),
+      ),
+      PopupMenuItem(
+        label: tr('多语种扩展搜索', 'Multilingual expansion'),
+        checked: settings.searchMultilingual,
+        keepsOpen: true,
+        onPressed: () => widget.state.updateSettings(
+          (st) => st.searchMultilingual = !st.searchMultilingual,
+        ),
+      ),
+      PopupMenuItem(
+        label: tr('模糊/纠错召回', 'Fuzzy/typo recall'),
+        checked: settings.searchFuzzy,
+        keepsOpen: true,
+        onPressed: () => widget.state.updateSettings(
+          (st) => st.searchFuzzy = !st.searchFuzzy,
+        ),
+      ),
+      PopupMenuItem(
         label: tr('隐藏已安装', 'Hide installed'),
         checked: settings.hideInstalledHome,
         keepsOpen: true,
@@ -808,13 +857,20 @@ class _DiscoverPageState extends State<DiscoverPage> {
         // 大片空白，列表上移铺满（横屏高度少不堆三行）。
         if (landscape)
           Padding(
-            padding: EdgeInsets.fromLTRB(12, context.contentTopPadding, 16, 6),
+            padding: EdgeInsets.fromLTRB(
+              AppPageMetrics.horizontal,
+              context.contentTopPadding,
+              AppPageMetrics.horizontal,
+              6,
+            ),
             child: Row(
               children: [
-                Text(
-                  tr('发现', 'Discover'),
-                  style: AppTextStyle.title2.of(context),
-                  maxLines: 1,
+                Flexible(
+                  child: ShrinkingTitle(
+                    tr('发现', 'Discover'),
+                    style: AppTextStyle.title2.of(context),
+                    maxWrapLines: 2,
+                  ),
                 ),
                 const SizedBox(width: AppSpace.md),
                 if (widget.state.settings.showHomeSearchBox) ...[
@@ -834,7 +890,12 @@ class _DiscoverPageState extends State<DiscoverPage> {
           )
         else ...[
           Padding(
-            padding: EdgeInsets.fromLTRB(12, context.contentTopPadding, 16, 0),
+            padding: EdgeInsets.fromLTRB(
+              AppPageMetrics.horizontal,
+              context.contentTopPadding,
+              AppPageMetrics.horizontal,
+              0,
+            ),
             child: Text(
               tr('发现开源应用', 'Discover open source applications'),
               style: AppTextStyle.title2.of(context),
@@ -843,7 +904,12 @@ class _DiscoverPageState extends State<DiscoverPage> {
           ),
           if (widget.state.settings.showHomeSearchBox)
             Padding(
-              padding: const EdgeInsets.fromLTRB(12, 6, 16, 4),
+              padding: const EdgeInsets.fromLTRB(
+                AppPageMetrics.horizontal,
+                6,
+                AppPageMetrics.horizontal,
+                4,
+              ),
               // 与搜索页同一行版式：同一提示词 + 同一链接按钮；
               // 搜索框本身只作入口（AbsorbPointer 不在主页打字），
               // 点按进统一搜索页，逻辑与标签栏搜索完全一致。
@@ -856,7 +922,12 @@ class _DiscoverPageState extends State<DiscoverPage> {
               ),
             ),
           Padding(
-            padding: const EdgeInsets.fromLTRB(12, 0, 16, 6),
+            padding: const EdgeInsets.fromLTRB(
+              AppPageMetrics.horizontal,
+              0,
+              AppPageMetrics.horizontal,
+              6,
+            ),
             child: Row(
               children: [
                 // 不再加「排序方式：」说明占宽，三胶囊整行不溢出。
@@ -891,18 +962,23 @@ class _DiscoverPageState extends State<DiscoverPage> {
               .where((r) => !installedKeys.contains(r.fullName.toLowerCase()))
               .toList()
         : _items;
-    // 仅显示有安卓 APK（默认开）：已知无包隐藏，未知保留
-    // 待核实不误杀（GitHub 直连条目无此字段）。
+    // 仅显示有安卓 APK（默认开，用户定版）：只留已确认
+    // 有包，核实中不误放行，核实确认后渐进上屏。
     if (widget.state.settings.onlyAndroidApk) {
-      visible = visible
-          .where((r) => r.hasAndroidInstaller || r.installerUnknown)
-          .toList();
+      visible = visible.where((r) => r.hasAndroidInstaller).toList();
     }
     return visible;
   }
 
   Widget _body(BuildContext context, Widget header) {
     final visible = _visibleItems();
+    // 列数统一口径（批D gridColumnsForPage）：整页占宽、
+    // 横屏侧栏预留 220；骨架与真实列表共用此列数。
+    final columns = gridColumnsForPage(
+      context,
+      setting: widget.state.settings.gridColumns,
+      sidebarReserve: widget.state.settings.landscapeDockMode != 'bottom',
+    );
     // 帧率优先（用户定版）：主页/搜索不做重推荐评分，
     // 保持原序；只在点开软件后的相关推荐视频页下滑时
     // 才评分参考（detail rankReco）。
@@ -916,7 +992,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
         return Column(
           children: [
             header,
-            const Expanded(child: SkeletonList()),
+            Expanded(child: SkeletonList(columns: columns)),
           ],
         );
       case DiscoverBodyKind.error:
@@ -972,26 +1048,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
       case DiscoverBodyKind.list:
         break;
     }
-    // 列数/行数只算一次（旧实现 itemBuilder 每行反复算
-    // MediaQuery+列数+行数）。
-    // 列数按内容实际宽算：横屏侧边栏整块贴边（组件库
-    // NavigationSidebar 展开宽 220），MediaQuery 仍是
-    // 整屏宽，须扣栏宽不把卡挤窄。收起为 48 时按展开
-    // 宽算列数偏保守（卡更宽），不挤压。
-    final screen = MediaQuery.sizeOf(context);
-    final sideSlot =
-        screen.width > screen.height &&
-            widget.state.settings.landscapeDockMode != 'bottom'
-        ? 220.0
-        : 0.0;
-    // 首页一个板块整块宽（扣侧边栏槽位），列数按实际宽算。
-    final listWidth = screen.width - sideSlot;
-    final columns = gridColumnsFor(
-      listWidth,
-      setting: widget.state.settings.gridColumns,
-      landscape:
-          MediaQuery.sizeOf(context).width > MediaQuery.sizeOf(context).height,
-    );
+    // 列数已在上方统一算一次（骨架/列表共用）。
     return NotificationListener<ScrollNotification>(
       onNotification: (notification) {
         if (notification.metrics.pixels >
@@ -1034,7 +1091,12 @@ class _DiscoverPageState extends State<DiscoverPage> {
             if (!_hasMore)
               SliverToBoxAdapter(
                 child: Padding(
-                  padding: const EdgeInsets.fromLTRB(12, 16, 16, 8),
+                  padding: const EdgeInsets.fromLTRB(
+                    AppPageMetrics.horizontal,
+                    16,
+                    AppPageMetrics.horizontal,
+                    8,
+                  ),
                   child: Text(
                     _category == 0
                         ? tr(
@@ -1053,9 +1115,12 @@ class _DiscoverPageState extends State<DiscoverPage> {
                 ),
               )
             else
-              SliverList.builder(
-                itemCount: 3,
-                itemBuilder: (context, index) => RepoSkeletonRow(index: index),
+              // 续载骨架与列表同列（批D），一行占满各列。
+              repoMasonrySliver(
+                itemCount: columns,
+                columns: columns,
+                itemBuilder: (index) =>
+                    RepoSkeletonRow(index: index, compact: columns > 1),
               ),
           ],
         ),
@@ -1168,6 +1233,16 @@ class _SearchPageState extends State<SearchPage> {
   /// （骨架行永久转圈）。新搜索时复位。
   bool _exhausted = false;
 
+  /// 续载防无限空转：连续批次零新增（全是跨页重复）计数，
+  /// 满 3 批判枯竭。融合池 total 哨兵恒保 hasMore 时，
+  /// 旧实现下滑无限拉重复页烧配额永不停。
+  int _emptyContinuationStreak = 0;
+
+  /// 预取已武装键（query|offset|代次）：接近底部才触发且
+  /// 同一位置只触发一次，滚动通知连发不反复取消重启预取。
+  String _prefetchArmedKey = '';
+  String _autoFillKey = '';
+
   /// 安装包核实结果缓存（fullName 小写 → 有无 APK）与本轮失败集：
   /// 失败（断网/限流）不等于没有，保留未知待重试，但失败集防止
   /// finally 续跑立刻无限重试同一批；重开筛选/新搜索时清失败集。
@@ -1208,6 +1283,7 @@ class _SearchPageState extends State<SearchPage> {
     // 开关/设置里显式改；计数也不含全局项。
     final hadScene = _topic.isNotEmpty || _related != null;
     _searchGen++;
+    _cancelSearch();
     _pageCache.clear();
     _cancelPrefetch();
     setState(() {
@@ -1235,6 +1311,16 @@ class _SearchPageState extends State<SearchPage> {
     _prefetchToken = null;
   }
 
+  /// 主搜索取消令牌（批B追加）：按搜索代次建，新搜索/
+  /// 清词/清筛选/dispose 时 cancel，旧搜索真断底层
+  /// 请求不烧配额抢带宽（旧实现只靠代次丢弃结果）。
+  /// 翻页与本代主搜索共用同一令牌，新代一并取消。
+  HttpCancelToken? _searchToken;
+  void _cancelSearch() {
+    _searchToken?.cancel();
+    _searchToken = null;
+  }
+
   void _onStateForPrefetch() {
     if (!widget.state.preloadPlan.enabled) _cancelPrefetch();
   }
@@ -1245,7 +1331,10 @@ class _SearchPageState extends State<SearchPage> {
     // 搜索预加载同批预翻译（此前搜索页没接）：量随档位，
     // 慢网 plan 已降档；搜索排序不压制，只提前翻简介。
     final st = widget.state.settings;
-    if (st.pretranslateEnabled && st.autoTranslate && st.autoTranslateCards) {
+    if (st.pretranslateEnabled &&
+        st.autoTranslate &&
+        st.autoTranslateCards &&
+        st.tabBarTranslate) {
       Translator.instance.pretranslate(
         repos.map((r) => r.description),
         limit: pretranslateLimitForTier(plan.tier),
@@ -1323,46 +1412,79 @@ class _SearchPageState extends State<SearchPage> {
         r.installerUnknown &&
         !r.hasAndroidInstaller &&
         !_installerVerifyFailed.contains(r.fullName.toLowerCase());
-    final unknown = _items.where(pending).toList();
-    if (unknown.isEmpty) return;
+    // 核实并发限可见（结构性提速）：按上屏序（可见区在前）
+    // 分批核实、6 路并发，批间让一帧给滚动；不再串行逐个
+    // 等满，也不再整表齐发抢带宽/限流。
+    if (!_items.any(pending)) return;
     _setVerifying(true);
     if (mounted) setState(() {});
     final gen = _searchGen;
     try {
-      for (final repo in unknown) {
-        if (!mounted || !_onlyInstaller || gen != _searchGen) return;
-        final key = repo.fullName.toLowerCase();
-        bool has;
-        final cached = _installerVerifiedCache[key];
-        if (cached != null) {
-          has = cached;
-        } else {
-          // 直查 Release 而非 verifyAndroidInstaller：后者把核实失败
-          // 也返回 false，失败会被误标「没有安装包」永久隐藏；
-          // 这里失败保留未知（记失败集防续跑死循环），重开筛选重试。
-          try {
-            final rels = await Api.instance.releases(repo.owner, repo.repoName);
-            has = rels.any((r) => r.apkAssets.isNotEmpty);
-          } catch (_) {
-            // 非 Api 异常同失败口径：保留未知、记失败集防死循环。
-            _installerVerifyFailed.add(key);
-            continue;
-          }
-          if (_installerVerifiedCache.length >= 200) {
-            _installerVerifiedCache.remove(_installerVerifiedCache.keys.first);
-          }
-          _installerVerifiedCache[key] = has;
-        }
-        if (!mounted || gen != _searchGen) return;
-        setState(() {
-          _items = [
-            for (final r in _items)
-              if (r.fullName == repo.fullName)
-                r.copyWith(hasAndroidInstaller: has, installerUnknown: false)
-              else
-                r,
-          ];
+      while (mounted && _onlyInstaller && gen == _searchGen) {
+        // 核实按安卓信号优先（有包先确认上屏），同分保原序。
+        final pendingSorted = _items.where(pending).toList();
+        final order = {
+          for (var i = 0; i < pendingSorted.length; i++)
+            pendingSorted[i].fullName: i,
+        };
+        pendingSorted.sort((a, b) {
+          final c = installerVerifyPriority(b)
+              .compareTo(installerVerifyPriority(a));
+          return c != 0 ? c : order[a.fullName]!.compareTo(order[b.fullName]!);
         });
+        final batch = pendingSorted.take(24).toList();
+        if (batch.isEmpty) break;
+        var next = 0;
+        Future<void> worker() async {
+          while (next < batch.length) {
+            if (!mounted || !_onlyInstaller || gen != _searchGen) return;
+            final repo = batch[next++];
+            final key = repo.fullName.toLowerCase();
+            bool has;
+            final cached = _installerVerifiedCache[key];
+            if (cached != null) {
+              has = cached;
+            } else {
+              // 直查 Release 而非 verifyAndroidInstaller：后者把核实失败
+              // 也返回 false，失败会被误标「没有安装包」永久隐藏；
+              // 这里失败保留未知（记失败集防续跑死循环），重开筛选重试。
+              try {
+                has = await Api.instance.verifyAndroidInstallerOrThrow(
+                  repo.owner,
+                  repo.repoName,
+                );
+              } catch (_) {
+                _installerVerifyFailed.add(key);
+                continue;
+              }
+              if (_installerVerifiedCache.length >= 200) {
+                _installerVerifiedCache.remove(
+                  _installerVerifiedCache.keys.first,
+                );
+              }
+              _installerVerifiedCache[key] = has;
+            }
+            if (!mounted || gen != _searchGen) return;
+            setState(() {
+              _items = [
+                for (final r in _items)
+                  if (r.fullName == repo.fullName)
+                    r.copyWith(
+                      hasAndroidInstaller: has,
+                      installerUnknown: false,
+                    )
+                  else
+                    r,
+              ];
+            });
+          }
+        }
+
+        await Future.wait([
+          for (var i = 0; i < installerVerifyConcurrency; i++) worker(),
+        ]);
+        // 批间让帧：滚动/动画优先，后续批次不抢帧。
+        await WidgetsBinding.instance.endOfFrame;
       }
     } finally {
       _setVerifying(false);
@@ -1371,6 +1493,17 @@ class _SearchPageState extends State<SearchPage> {
       // 仍有待核实（失败集除外）就续跑。
       if (mounted && _onlyInstaller && _items.any(pending)) {
         _verifyInstallers();
+      } else if (mounted &&
+          _onlyInstaller &&
+          _searched &&
+          !_loadingMore &&
+          !_exhausted &&
+          _loadedOffset < _total &&
+          _view.length < 12) {
+        // 核实完可见仍太少（全未知/全无包）：自动续载扩池，
+        // 不等用户点「继续加载更多」、不空屏假死。
+        _autoFillKey = '';
+        _search(_query, offset: _loadedOffset);
       }
     }
   }
@@ -1470,14 +1603,14 @@ class _SearchPageState extends State<SearchPage> {
                     icon: const GlyphIcon(Glyphs.close),
                     tooltip: tr('关闭', 'Close'),
                   ),
-                  title: Text(
+                  title: ShrinkingTitle(
                     _activeFilterCount == 0
                         ? tr('筛选', 'Filter')
                         : tr(
                             '筛选（已选 $_activeFilterCount 项）',
                             'Filter ($_activeFilterCount items selected)',
                           ),
-                    maxLines: 3,
+                    maxWrapLines: 2,
                   ),
                   centerTitle: true,
                   actions: [
@@ -1499,15 +1632,15 @@ class _SearchPageState extends State<SearchPage> {
                       ValueListenableBuilder<bool>(
                         valueListenable: _verifyingInstaller,
                         builder: (_, verifying, _) => switchRow(
-                          tr('有安装包', 'Has an installer package'),
+                          tr('有安卓安装包', 'There is an Android APK package'),
                           verifying
                               ? tr(
                                   '正在逐个核实发布版…',
                                   'Verifying Release one by one...',
                                 )
                               : tr(
-                                  '只显示已确认带安装包的仓库',
-                                  'Only show repositories with a confirmed installer',
+                                  '只显示已确认带 APK 的仓库',
+                                  'Only show repositories with confirmed APKs',
                                 ),
                           _onlyInstaller,
                           (v) {
@@ -1544,6 +1677,45 @@ class _SearchPageState extends State<SearchPage> {
                         ),
                         _onlyDeveloper,
                         (v) => apply(() => _onlyDeveloper = v),
+                      ),
+                      switchRow(
+                        tr('词库近义词扩展', 'Thesaurus expansion'),
+                        tr('近义词一起搜，默认开', 'Search synonyms too, on by default'),
+                        widget.state.settings.searchThesaurus,
+                        (v) {
+                          widget.state.updateSettings(
+                            (st) => st.searchThesaurus = v,
+                          );
+                          apply(() {});
+                          if (_query.isNotEmpty) _search(_query, offset: 0);
+                        },
+                      ),
+                      switchRow(
+                        tr('多语种扩展搜索', 'Multilingual expansion'),
+                        tr(
+                          '译成常见外语逐种搜，默认开',
+                          'Search in common languages, on by default',
+                        ),
+                        widget.state.settings.searchMultilingual,
+                        (v) {
+                          widget.state.updateSettings(
+                            (st) => st.searchMultilingual = v,
+                          );
+                          apply(() {});
+                          if (_query.isNotEmpty) _search(_query, offset: 0);
+                        },
+                      ),
+                      switchRow(
+                        tr('模糊/纠错召回', 'Fuzzy/typo recall'),
+                        tr('错一字母也能搜到，默认开', 'Tolerates typos, on by default'),
+                        widget.state.settings.searchFuzzy,
+                        (v) {
+                          widget.state.updateSettings(
+                            (st) => st.searchFuzzy = v,
+                          );
+                          apply(() {});
+                          if (_query.isNotEmpty) _search(_query, offset: 0);
+                        },
                       ),
                       switchRow(
                         tr(
@@ -1605,12 +1777,15 @@ class _SearchPageState extends State<SearchPage> {
       button: true,
       label: tr('移除筛选 $label', 'Remove filter $label'),
       onTap: onRemove,
-      child: Chip(
-        label: label,
-        onDeleted: () {
-          tapHaptic();
-          onRemove();
-        },
+      // prism Chip 视觉高 44，热区补 48（批D）。
+      child: MinTouchTarget(
+        child: Chip(
+          label: label,
+          onDeleted: () {
+            tapHaptic();
+            onRemove();
+          },
+        ),
       ),
     );
   }
@@ -1639,7 +1814,7 @@ class _SearchPageState extends State<SearchPage> {
       if (_onlyInstaller)
         _filterChip(
           _verifyingInstaller.value
-              ? tr('核实安装包中…', 'Verify the APK package...')
+              ? tr('正在核实安装包', 'Verifying APK package')
               : tr('有安装包', 'There is an APK package'),
           () {
             // 清除筛选只清本地，不落盘改全局设置。
@@ -1671,7 +1846,12 @@ class _SearchPageState extends State<SearchPage> {
         _filterChip(_language, () => setState(() => _language = '')),
     ];
     return Padding(
-      padding: const EdgeInsets.fromLTRB(12, 0, 16, 8),
+      padding: const EdgeInsets.fromLTRB(
+        AppPageMetrics.horizontal,
+        0,
+        AppPageMetrics.horizontal,
+        8,
+      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -1710,15 +1890,21 @@ class _SearchPageState extends State<SearchPage> {
                       ),
                 onTap: _openFilterSheet,
               ),
-              const Spacer(),
-              Text(
-                !_searched
-                    ? tr('筛选与排序将应用于结果', 'Filters and sort apply to results')
-                    : '${_activeFilterCount == 0 ? tr('${_view.length} 个结果', '${_view.length} results') : tr('显示 ${_view.length} / 已加载 ${_items.length}', 'Showing ${_view.length} / Loaded ${_items.length}')}'
-                          '${_searchSource.startsWith('mirror:') ? tr(' · 镜像 ${_searchSource.substring(7)}', '· Mirror ${_searchSource.substring(7)}') : ''}',
-                style: AppTextStyle.caption1
-                    .of(context)
-                    .copyWith(color: context.colorScheme.onSurfaceVariant),
+              const SizedBox(width: AppSpace.sm),
+              // 计数占剩余宽缩字/换行完整显示（截图根治）：旧
+              // Spacer+Text 无 Flexible，计数撑爆 Row 右侧裁切。
+              Expanded(
+                child: ShrinkingTitle(
+                  !_searched
+                      ? tr('筛选与排序将应用于结果', 'Filters and sort apply to results')
+                      : '${tr('已搜索到 ${_items.length} 个 · 显示 ${_view.length} 个', 'Found ${_items.length} · showing ${_view.length}')}'
+                            '${_searchSource.startsWith('mirror:') ? tr(' · 镜像 ${_searchSource.substring(7)}', '· Mirror ${_searchSource.substring(7)}') : ''}',
+                  maxWrapLines: 3,
+                  textAlign: TextAlign.right,
+                  style: AppTextStyle.caption1
+                      .of(context)
+                      .copyWith(color: context.colorScheme.onSurfaceVariant),
+                ),
               ),
             ],
           ),
@@ -1846,6 +2032,7 @@ class _SearchPageState extends State<SearchPage> {
   void dispose() {
     widget.state.removeListener(_onStateForPrefetch);
     _cancelPrefetch();
+    _cancelSearch();
     widget.state.installedRevision.removeListener(_onInstalledRevision);
     _scroll.removeListener(_onSearchScroll);
     _homeScroll.removeListener(_onSearchScroll);
@@ -1928,6 +2115,7 @@ class _SearchPageState extends State<SearchPage> {
         // 清词即搜索会话结束：清会话搜索类别。
         widget.state.recoClearSessionSearch();
         _searchGen++;
+        _cancelSearch();
         setState(() {
           _items = const [];
           _total = 0;
@@ -1973,10 +2161,16 @@ class _SearchPageState extends State<SearchPage> {
       widget.state.recoSearchIntent(query, topic: _topic);
     }
     final gen = offset == 0 ? ++_searchGen : _searchGen;
+    // 新代取消旧代在途主搜索/模糊补召回/ownerRepos；
+    // 翻页沿用本代令牌（无则补建，如缓存页后翻页）。
+    if (offset == 0) _cancelSearch();
+    final searchToken = _searchToken ??= HttpCancelToken();
     bool stale() => !mounted || query != _query || gen != _searchGen;
     if (offset == 0) {
       _loadedOffset = 0;
       _exhausted = false;
+      _emptyContinuationStreak = 0;
+      _prefetchArmedKey = '';
       // 新搜索/刷新是核实失败的重试信号。
       _installerVerifyFailed.clear();
     }
@@ -1994,15 +2188,21 @@ class _SearchPageState extends State<SearchPage> {
       final cached = _pageCache.remove(_pageKey(query, offset));
       if (cached != null && query == _query) {
         setState(() {
+          final beforeCount = _items.length;
           _items = _appendUnique(cached.items);
           _total = cached.total;
           _loadedOffset = offset + cached.items.length;
           if (cached.items.isEmpty) _exhausted = true;
+          _emptyContinuationStreak = _items.length > beforeCount
+              ? 0
+              : _emptyContinuationStreak + 1;
+          if (_emptyContinuationStreak >= 3) _exhausted = true;
         });
         // 缓存页新条目同样要核实安装包（此前漏触发，筛选下新页
         // 未知条目永远不显示）。
         if (_onlyInstaller) _verifyInstallers();
-        _prefetchSearch(query);
+        // 预取改接近底部触发（见列表滚动通知），不在每页
+        // 到达后立刻预取烧搜索预算（匿名连搜误报根因之一）。
         return;
       }
       if (_loadingMore) return;
@@ -2020,6 +2220,7 @@ class _SearchPageState extends State<SearchPage> {
                 widget.state.settings.mirrorEnabled &&
                 widget.state.settings.searchMirrorAuto,
             preferredMirrorTemplate: widget.state.settings.mirrorTemplate,
+            cancelToken: searchToken,
           ),
           wait: Duration(
             seconds: widget.state.settings.loadFailureWaitSeconds.clamp(0, 30),
@@ -2057,6 +2258,29 @@ class _SearchPageState extends State<SearchPage> {
       }
       return;
     }
+    // 渐进上屏状态：首帧增量替换旧查询结果，其后已上屏
+    // 顺序冻结、只追加新条目（首屏不跳动不重排）；终局
+    // 同样冻结合并，续载融合不坏。
+    var partialApplied = false;
+    List<Repo> rankForDisplay(List<Repo> raw) =>
+        (_topic.isNotEmpty || _related != null) ? raw : fuzzyRank(query, raw);
+    void applyPartial(({List<Repo> items, int total, String source}) partial) {
+      if (stale() || partial.items.isEmpty) return;
+      setState(() {
+        if (offset == 0 && !partialApplied) {
+          _items = mergePreserving(const [], rankForDisplay(partial.items));
+        } else {
+          _items = mergeFrozenFirst(_items, rankForDisplay(partial.items));
+        }
+        partialApplied = true;
+        _searchSource = partial.source;
+        _loading = false;
+        _searched = true;
+        _error = null;
+      });
+      if (_onlyInstaller) _verifyInstallers();
+    }
+
     try {
       final result = await withLoadFailureGrace(
         () => Api.instance.search(
@@ -2071,6 +2295,8 @@ class _SearchPageState extends State<SearchPage> {
           preferredMirrorTemplate: widget.state.settings.mirrorTemplate,
           topic: _topic,
           relatedRepo: _related,
+          cancelToken: searchToken,
+          onPartial: applyPartial,
         ),
         wait: Duration(
           seconds: widget.state.settings.loadFailureWaitSeconds.clamp(0, 30),
@@ -2078,86 +2304,27 @@ class _SearchPageState extends State<SearchPage> {
         shouldContinue: () => !stale(),
       );
       if (stale()) return;
-      var items = result.items;
+      final items = result.items;
       // 服务端原始条数（白名单注入前）：下一页 offset 按它推进，
       // 注入的旗下仓库不占后端分页名额。
       final rawCount = items.length;
-      // 白名单注入：搜旗下产品（TROOT 等）后端/GitHub 兜底仍捞不到时，
-      // 拉 lhjyxy 全部仓库合并，置顶分保证搜 TROOT 第一。
-      if (offset == 0 &&
-          _topic.isEmpty &&
-          _related == null &&
-          isWhitelistQuery(query) &&
-          !items.any((r) => whitelistPinScore(query, r) >= 90000)) {
-        try {
-          final owned = await Api.instance.ownerRepos(
-            'lhjyxy',
-            searchMirror:
-                widget.state.settings.mirrorEnabled &&
-                widget.state.settings.searchMirrorAuto,
-            preferredMirrorTemplate: widget.state.settings.mirrorTemplate,
-          );
-          final seen = items.map((r) => r.fullName.toLowerCase()).toSet();
-          items = [
-            ...owned.where((r) => seen.add(r.fullName.toLowerCase())),
-            ...items,
-          ];
-        } catch (_) {
-          // 注入失败保留原结果，不报错打断搜索。
-        }
-        if (stale()) return;
-      }
-      // 结果少于 50 自动启用模糊搜索：纠错词再召回一轮合并，
-      // 原结果在前、模糊补在后；严格/主题/相关场景不打扰。
-      if (offset == 0 &&
-          result.total < 50 &&
-          !_strict &&
-          _topic.isEmpty &&
-          _related == null) {
-        final suggestion = typoSuggestion(query);
-        if (suggestion != null &&
-            suggestion.toLowerCase() != query.trim().toLowerCase()) {
-          try {
-            final fuzzy = await Api.instance.search(
-              suggestion,
-              0,
-              translationSearch:
-                  widget.state.settings.autoTranslate &&
-                  widget.state.settings.translationSearch,
-              searchMirror:
-                  widget.state.settings.mirrorEnabled &&
-                  widget.state.settings.searchMirrorAuto,
-              preferredMirrorTemplate: widget.state.settings.mirrorTemplate,
-            );
-            final seen = items.map((r) => r.fullName.toLowerCase()).toSet();
-            items = [
-              ...items,
-              ...fuzzyRank(
-                suggestion,
-                fuzzy.items
-                    .where((r) => seen.add(r.fullName.toLowerCase()))
-                    .toList(),
-              ),
-            ];
-          } catch (_) {
-            // 模糊补召回失败保留原结果，不报错打断。
-          }
-          if (stale()) return;
-        }
-      }
       setState(() {
+        final beforeCount = _items.length;
         _items = offset == 0
-            ? mergePreserving(
-                _items,
-                // 场景结果已按主题/相关度排，不再被普通模糊分打乱。
-                (_topic.isNotEmpty || _related != null)
-                    ? items
-                    : fuzzyRank(query, items),
-              )
+            ? (partialApplied
+                  // 已增量上屏：终局冻结合并，已看首屏不重排。
+                  ? mergeFrozenFirst(_items, rankForDisplay(items))
+                  : mergePreserving(_items, rankForDisplay(items)))
             : _appendUnique(items);
         _total = result.total;
         _loadedOffset = offset + rawCount;
         if (rawCount == 0) _exhausted = true;
+        if (offset > 0) {
+          _emptyContinuationStreak = _items.length > beforeCount
+              ? 0
+              : _emptyContinuationStreak + 1;
+          if (_emptyContinuationStreak >= 3) _exhausted = true;
+        }
         _searchSource = result.source;
         _loading = false;
         _searched = true;
@@ -2168,7 +2335,73 @@ class _SearchPageState extends State<SearchPage> {
       // 回车提交/点历史热门词才入账（见 onSubmitted/runChip）。
       _warmAvatars(items);
       if (_onlyInstaller) _verifyInstallers();
-      _prefetchSearch(query);
+      // 白名单/模糊二轮后台补：主结果已上屏，不再串行等
+      // 二轮才显示；补到的条目冻结追加（白名单旗下仓库
+      // 例外置顶——搜旗下产品本就该第一，且只在主结果
+      // 没捞到时触发）。
+      if (offset == 0 && _topic.isEmpty && _related == null) {
+        unawaited(() async {
+          if (isWhitelistQuery(query) &&
+              !_items.any((r) => whitelistPinScore(query, r) >= 90000)) {
+            try {
+              final owned = await Api.instance.ownerRepos(
+                'lhjyxy',
+                searchMirror:
+                    widget.state.settings.mirrorEnabled &&
+                    widget.state.settings.searchMirrorAuto,
+                preferredMirrorTemplate: widget.state.settings.mirrorTemplate,
+                cancelToken: searchToken,
+              );
+              if (stale()) return;
+              setState(() {
+                final seen = _items
+                    .map((r) => r.fullName.toLowerCase())
+                    .toSet();
+                _items = [
+                  ...owned.where((r) => seen.add(r.fullName.toLowerCase())),
+                  ..._items,
+                ];
+              });
+              if (_onlyInstaller) _verifyInstallers();
+            } catch (_) {
+              // 注入失败保留原结果，不报错打断搜索。
+            }
+          }
+          // 结果少于 50 自动启用模糊搜索：纠错词再召回一轮
+          // 后台合并追加；严格/主题/相关场景不打扰。
+          if (result.total < 50 && !_strict) {
+            final suggestion = typoSuggestion(query);
+            if (suggestion != null &&
+                suggestion.toLowerCase() != query.trim().toLowerCase()) {
+              try {
+                final fuzzy = await Api.instance.search(
+                  suggestion,
+                  0,
+                  translationSearch:
+                      widget.state.settings.autoTranslate &&
+                      widget.state.settings.translationSearch,
+                  searchMirror:
+                      widget.state.settings.mirrorEnabled &&
+                      widget.state.settings.searchMirrorAuto,
+                  preferredMirrorTemplate: widget.state.settings.mirrorTemplate,
+                  cancelToken: searchToken,
+                );
+                if (stale()) return;
+                setState(() {
+                  _items = mergeFrozenFirst(
+                    _items,
+                    fuzzyRank(suggestion, fuzzy.items),
+                  );
+                });
+                if (_onlyInstaller) _verifyInstallers();
+              } catch (_) {
+                // 模糊补召回失败保留原结果，不报错打断。
+              }
+            }
+          }
+        }());
+      }
+      // 预取接近底部才触发，不在首屏到达后立刻烧预算。
     } on ApiException catch (e) {
       if (stale()) return;
       if ((refresh || offset > 0) && _items.isNotEmpty) {
@@ -2222,6 +2455,9 @@ class _SearchPageState extends State<SearchPage> {
   Future<void> _prefetchSearch(String query) async {
     final plan = widget.state.preloadPlan;
     if (!plan.enabled || _exhausted) return;
+    final armedKey = '$query|$_loadedOffset|$_searchGen';
+    if (_prefetchArmedKey == armedKey) return;
+    _prefetchArmedKey = armedKey;
     _cancelPrefetch();
     final token = _prefetchToken = HttpCancelToken();
     var offset = _loadedOffset;
@@ -2269,7 +2505,12 @@ class _SearchPageState extends State<SearchPage> {
   Widget build(BuildContext context) {
     final header = <Widget>[
       Padding(
-        padding: EdgeInsets.fromLTRB(12, context.contentTopPadding, 16, 4),
+        padding: EdgeInsets.fromLTRB(
+          AppPageMetrics.horizontal,
+          context.contentTopPadding,
+          AppPageMetrics.horizontal,
+          4,
+        ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -2318,7 +2559,12 @@ class _SearchPageState extends State<SearchPage> {
         ),
       ),
       Padding(
-        padding: const EdgeInsets.fromLTRB(12, 12, 16, 8),
+        padding: const EdgeInsets.fromLTRB(
+          AppPageMetrics.horizontal,
+          12,
+          AppPageMetrics.horizontal,
+          8,
+        ),
         child: Row(
           children: [
             Expanded(
@@ -2336,6 +2582,8 @@ class _SearchPageState extends State<SearchPage> {
                   hintText: tr('搜索或跳转链接', 'Search or open link'),
                   onChanged: _onChanged,
                   onSubmitted: () {
+                    // 回车提交即收键盘：结果列表不被键盘遮挡。
+                    FocusScope.of(context).unfocus();
                     _debounce?.cancel();
                     final query = _controller.text.trim();
                     if (query.isEmpty) return;
@@ -2478,7 +2726,7 @@ class _SearchPageState extends State<SearchPage> {
                     style: LiquidGlassStyle.regular(context.colorScheme),
                     borderRadius: BorderRadius.circular(28),
                     child: Padding(
-                      padding: const EdgeInsets.all(14),
+                      padding: const EdgeInsets.all(12),
                       child: Transform.rotate(
                         angle: 3.14159,
                         child: GlyphIcon(Glyphs.chevronDown),
@@ -2534,31 +2782,56 @@ class _SearchPageState extends State<SearchPage> {
       }
     }
 
-    Widget chip(String label, {bool asTopic = false}) => Semantics(
-      button: true,
-      label: asTopic
-          ? tr('搜索主题 $label', 'Search topic $label')
-          : tr('搜索 $label', 'Search $label'),
-      onTap: () => runChip(label, asTopic: asTopic),
-      child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTap: () => runChip(label, asTopic: asTopic),
-        child: GlassSurface(
-          layer: GlassLayer.control,
-          radius: AppCorner.full,
-          constraints: const BoxConstraints(minHeight: 40),
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-          color: context.colorScheme.surfaceContainerHighest,
-          child: Text(label, style: AppTextStyle.subheadline.of(context)),
-        ),
-      ),
-    );
+    // 历史胶囊长按删单条（热门词不可删）；删除走
+    // state.removeSearchHistory 落盘，界面同步刷新。
+    void removeChip(String label) {
+      tapHaptic();
+      if (widget.state.removeSearchHistory(label) && mounted) {
+        setState(() {});
+      }
+    }
+
+    Widget chip(String label, {bool asTopic = false, bool removable = false}) =>
+        Semantics(
+          button: true,
+          label: asTopic
+              ? tr('搜索主题 $label', 'Search topic $label')
+              : removable
+              ? tr('搜索 $label，长按删除', 'Search $label, long press to remove')
+              : tr('搜索 $label', 'Search $label'),
+          onTap: () => runChip(label, asTopic: asTopic),
+          onLongPress: removable ? () => removeChip(label) : null,
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: () => runChip(label, asTopic: asTopic),
+            onLongPress: removable ? () => removeChip(label) : null,
+            // 历史/热门胶囊视觉高 40，热区补 48（批D）。
+            child: MinTouchTarget(
+              child: GlassSurface(
+                layer: GlassLayer.control,
+                radius: AppCorner.full,
+                constraints: const BoxConstraints(minHeight: 40),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 8,
+                ),
+                color: context.colorScheme.surfaceContainerHighest,
+                child: Text(label, style: AppTextStyle.subheadline.of(context)),
+              ),
+            ),
+          ),
+        );
     final history = widget.state.searchHistory;
     final hotError = _hotError;
     return ListView(
       controller: _homeScroll,
       physics: const ClampingScrollPhysics(),
-      padding: EdgeInsets.fromLTRB(12, 12, 16, 24 + context.bottomInset),
+      padding: EdgeInsets.fromLTRB(
+        AppPageMetrics.horizontal,
+        12,
+        AppPageMetrics.horizontal,
+        24 + context.bottomInset,
+      ),
       children: [
         if (history.isNotEmpty) ...[
           Row(
@@ -2582,7 +2855,7 @@ class _SearchPageState extends State<SearchPage> {
           Wrap(
             spacing: 8,
             runSpacing: 8,
-            children: [for (final h in history) chip(h)],
+            children: [for (final h in history) chip(h, removable: true)],
           ),
           const SizedBox(height: AppSpace.xxl),
         ],
@@ -2691,7 +2964,20 @@ class _SearchPageState extends State<SearchPage> {
   }
 
   Widget _body(BuildContext context) {
-    if (_loading && _items.isEmpty) return const SkeletonList();
+    // 列数统一口径（批D）：横屏两页右页占 0.6、扣侧栏
+    // 预留，与首页/收藏同一函数；骨架与结果同列。
+    final columns = gridColumnsForPage(
+      context,
+      setting: widget.state.settings.gridColumns,
+      paneFraction: landscapeTwoPane(context) ? 0.6 : 1,
+      sidebarReserve: widget.state.settings.landscapeDockMode != 'bottom',
+    );
+    if (_loading && _items.isEmpty) {
+      return SkeletonFade(
+        switchKey: 'skeleton',
+        child: SkeletonList(columns: columns),
+      );
+    }
     final error = _error;
     if (error != null) {
       return ErrorState(
@@ -2701,6 +2987,37 @@ class _SearchPageState extends State<SearchPage> {
     }
     if (!_searched) return _searchHome(context);
     final hasMore = !_exhausted && _loadedOffset < _total;
+    // 筛选后可见太少自动续载扩池（见 searchShouldAutoFill）：
+    // 同一位置只触发一次，加载完 offset 推进自然换键。
+    if (searchShouldAutoFill(
+      visibleCount: _view.length,
+      hasMore: hasMore,
+      loadingMore: _loadingMore,
+    )) {
+      final key = '$_query|$_loadedOffset|${_view.length}';
+      if (_autoFillKey != key) {
+        _autoFillKey = key;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted && !_loadingMore && !_exhausted) {
+            _search(_query, offset: _loadedOffset);
+          } else {
+            // 本帧没跑成（加载中竞态）不消费键，下帧可重试，
+            // 旧实现键被吃掉后 offset/view 不变永不续载。
+            _autoFillKey = '';
+          }
+        });
+      }
+    }
+    if (_view.isEmpty &&
+        _items.isNotEmpty &&
+        (_verifyingInstaller.value || _loadingMore)) {
+      // 已搜到但筛选核实/续载中：骨架渐进，不报「筛选后
+      // 没有结果」空屏（maggie 已搜100显示0误导）。
+      return SkeletonFade(
+        switchKey: 'verifying',
+        child: SkeletonList(columns: columns),
+      );
+    }
     if (_view.isEmpty) {
       return EmptyState(
         glyph: Glyphs.search,
@@ -2765,10 +3082,15 @@ class _SearchPageState extends State<SearchPage> {
     }
     return NotificationListener<ScrollNotification>(
       onNotification: (notification) {
-        if (hasMore &&
-            !_loadingMore &&
-            notification.metrics.pixels >
-                notification.metrics.maxScrollExtent - 600) {
+        final extentAfter =
+            notification.metrics.maxScrollExtent - notification.metrics.pixels;
+        // 提前预加载续载（用户反馈滑到底才加载）：剩约
+        // 3 屏就预取、剩约 1.5 屏就真续载，滑到前已上屏。
+        final viewport = notification.metrics.viewportDimension;
+        if (hasMore && extentAfter < viewport * 3) {
+          _prefetchSearch(_query);
+        }
+        if (hasMore && !_loadingMore && extentAfter < viewport * 1.5) {
           _search(_query, offset: _loadedOffset);
         }
         return false;
@@ -2785,30 +3107,14 @@ class _SearchPageState extends State<SearchPage> {
           slivers: [
             repoMasonrySliver(
               itemCount: _view.length,
-              columns: gridColumnsFor(
-                MediaQuery.sizeOf(context).width *
-                    (landscapeTwoPane(context) ? 0.6 : 1.0),
-                setting: widget.state.settings.gridColumns,
-                landscape:
-                    MediaQuery.sizeOf(context).width >
-                    MediaQuery.sizeOf(context).height,
-              ),
+              columns: columns,
               itemBuilder: (i) {
                 final repo = _view[i];
                 return RepoRow(
                   key: ValueKey(repo.fullName),
                   repo: repo,
                   state: widget.state,
-                  compact:
-                      gridColumnsFor(
-                        MediaQuery.sizeOf(context).width *
-                            (landscapeTwoPane(context) ? 0.6 : 1.0),
-                        setting: widget.state.settings.gridColumns,
-                        landscape:
-                            MediaQuery.sizeOf(context).width >
-                            MediaQuery.sizeOf(context).height,
-                      ) >
-                      1,
+                  compact: columns > 1,
                   onPressed: () => pushPage(
                     context,
                     () => DetailPage(state: widget.state, repo: repo),
@@ -2816,7 +3122,24 @@ class _SearchPageState extends State<SearchPage> {
                 );
               },
             ),
-            if (hasMore) SliverToBoxAdapter(child: RepoSkeletonRow(index: 0)),
+            if (hasMore)
+              repoMasonrySliver(
+                itemCount: columns,
+                columns: columns,
+                itemBuilder: (index) =>
+                    RepoSkeletonRow(index: index, compact: columns > 1),
+              ),
+            if (hasMore)
+              SliverToBoxAdapter(
+                child: Center(
+                  child: Padding(
+                    padding: const EdgeInsets.all(12),
+                    child: ActivityIndicator(
+                      color: context.colorScheme.primary,
+                    ),
+                  ),
+                ),
+              ),
           ],
         ),
       ),
@@ -2923,7 +3246,12 @@ class _FavoritesPageState extends State<FavoritesPage> {
               // 分段只支持文字标签，星/心用字形保留图标感）。
               const SwipeHintText(),
               Padding(
-                padding: const EdgeInsets.fromLTRB(12, 0, 16, 8),
+                padding: const EdgeInsets.fromLTRB(
+                  AppPageMetrics.horizontal,
+                  0,
+                  AppPageMetrics.horizontal,
+                  8,
+                ),
                 child: SegmentedControl<bool>(
                   segments: [
                     (
@@ -2957,7 +3285,12 @@ class _FavoritesPageState extends State<FavoritesPage> {
         final localCard =
             (state.isLoggedIn && state.localOnlyFavorites.isNotEmpty)
             ? Padding(
-                padding: const EdgeInsets.fromLTRB(12, 4, 16, 12),
+                padding: const EdgeInsets.fromLTRB(
+                  AppPageMetrics.horizontal,
+                  4,
+                  AppPageMetrics.horizontal,
+                  12,
+                ),
                 child: Card(
                   padding: const EdgeInsets.all(12),
                   child: Row(
@@ -3008,6 +3341,13 @@ class _FavoritesPageState extends State<FavoritesPage> {
                 ),
               )
             : null;
+        // 列数统一口径（批D）：整页占宽、横屏扣侧栏预留，
+        // 与首页/搜索同一函数（旧版全宽不扣栏挤窄卡）。
+        final columns = gridColumnsForPage(
+          context,
+          setting: state.settings.gridColumns,
+          sidebarReserve: state.settings.landscapeDockMode != 'bottom',
+        );
         final list = RefreshScrollView(
           controller: _scroll,
           padding: EdgeInsets.only(bottom: 24 + context.bottomInset),
@@ -3035,13 +3375,7 @@ class _FavoritesPageState extends State<FavoritesPage> {
                 ),
               repoMasonrySliver(
                 itemCount: items.length,
-                columns: gridColumnsFor(
-                  MediaQuery.sizeOf(context).width,
-                  setting: state.settings.gridColumns,
-                  landscape:
-                      MediaQuery.sizeOf(context).width >
-                      MediaQuery.sizeOf(context).height,
-                ),
+                columns: columns,
                 itemBuilder: (i) {
                   final repo = items[i];
                   return SwipeRevealActions(
@@ -3069,15 +3403,7 @@ class _FavoritesPageState extends State<FavoritesPage> {
                       key: ValueKey(repo.fullName),
                       repo: repo,
                       state: state,
-                      compact:
-                          gridColumnsFor(
-                            MediaQuery.sizeOf(context).width,
-                            setting: state.settings.gridColumns,
-                            landscape:
-                                MediaQuery.sizeOf(context).width >
-                                MediaQuery.sizeOf(context).height,
-                          ) >
-                          1,
+                      compact: columns > 1,
                       onPressed: () => pushPage(
                         context,
                         () => DetailPage(state: state, repo: repo),

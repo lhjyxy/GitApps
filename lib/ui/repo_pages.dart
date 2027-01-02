@@ -44,7 +44,57 @@ String _repoWebUrl(Repo repo, [String suffix = '']) {
   return '$base$suffix';
 }
 
-String _date10(String raw) => raw.length >= 10 ? raw.substring(0, 10) : raw;
+/// 日期显示（批C）：GitHub 时间戳是 UTC，裸截前 10 位
+/// 在本地时区会差一天；解析后转本地时区再取日期。
+/// 解析不了的原样截断兜底，不造假日期。详情页与
+/// 仓库子页面共用，勿各写一份裸截日期。
+String localDate10(String raw) {
+  final parsed = DateTime.tryParse(raw.trim());
+  if (parsed == null) return raw.length >= 10 ? raw.substring(0, 10) : raw;
+  final local = parsed.toLocal();
+  String two(int v) => v.toString().padLeft(2, '0');
+  return '${local.year}-${two(local.month)}-${two(local.day)}';
+}
+
+/// 资产信任信号（批C，零新请求，只用已加载数据）：
+/// [updatedAfterRelease] 资产 updated_at 晚于版本发布
+/// 超过 24 小时（发布后被替换/重传的迹象，只陈述
+/// 时间不下结论；正常上传在发布前后数小时内不报）；
+/// [sizeChangeRatio] 与已加载更旧版本同名资产的体积
+/// 变化率，无同名旧资产/体积未知为 null 不冒充。
+@visibleForTesting
+({bool updatedAfterRelease, double? sizeChangeRatio, int? sizeDiffBytes})
+assetTrustSignals({
+  required Release release,
+  required ReleaseAsset asset,
+  required List<Release> releases,
+}) {
+  final updated = DateTime.tryParse(asset.updatedAt.trim());
+  final published = DateTime.tryParse(release.publishedAt.trim());
+  final replaced =
+      updated != null &&
+      published != null &&
+      updated.isAfter(published.add(const Duration(hours: 24)));
+  double? ratio;
+  int? diff;
+  final selfIndex = releases.indexOf(release);
+  if (asset.size > 0 && selfIndex >= 0) {
+    for (final older in releases.skip(selfIndex + 1)) {
+      final prev = older.assets.where((a) => a.name == asset.name).firstOrNull;
+      if (prev == null) continue;
+      if (prev.size > 0) {
+        ratio = (asset.size - prev.size) / prev.size;
+        diff = asset.size - prev.size;
+      }
+      break;
+    }
+  }
+  return (
+    updatedAfterRelease: replaced,
+    sizeChangeRatio: ratio,
+    sizeDiffBytes: diff,
+  );
+}
 
 /// 稳定排序：Dart [List.sort] 不保证稳定，同键条目顺序
 /// 可能被打乱；带原始下标作次序键，同键保持原序
@@ -79,7 +129,7 @@ class _SubPage extends StatelessWidget {
         context,
         AppBar(
           leading: const GlassBackButton(),
-          title: Text(title, maxLines: 3, softWrap: true),
+          title: ShrinkingTitle(title, maxWrapLines: 2),
           actions: [
             if (webUrl.isNotEmpty)
               IconButton(
@@ -102,7 +152,12 @@ class _SubPage extends StatelessWidget {
 Widget _skeletonRows(BuildContext context) {
   return ListView(
     physics: const NeverScrollableScrollPhysics(),
-    padding: EdgeInsets.fromLTRB(12, context.contentTopPadding, 16, 24),
+    padding: EdgeInsets.fromLTRB(
+      AppPageMetrics.horizontal,
+      context.contentTopPadding,
+      AppPageMetrics.horizontal,
+      24,
+    ),
     children: [
       for (var i = 0; i < 8; i++) ...[
         const SkeletonPill(width: double.infinity, height: 56),
@@ -343,13 +398,23 @@ class _PagedListState<T> extends State<_PagedList<T>> {
     final scheme = context.colorScheme;
     if (_loadingMore) {
       return const Padding(
-        padding: EdgeInsets.fromLTRB(12, 12, 16, 24),
+        padding: EdgeInsets.fromLTRB(
+          AppPageMetrics.horizontal,
+          12,
+          AppPageMetrics.horizontal,
+          24,
+        ),
         child: SkeletonPill(width: double.infinity, height: 48),
       );
     }
     if (_moreError != null) {
       return Padding(
-        padding: const EdgeInsets.fromLTRB(12, 12, 16, 24),
+        padding: const EdgeInsets.fromLTRB(
+          AppPageMetrics.horizontal,
+          12,
+          AppPageMetrics.horizontal,
+          24,
+        ),
         child: Column(
           children: [
             Text(
@@ -386,7 +451,12 @@ class _PagedListState<T> extends State<_PagedList<T>> {
     }
     if (_hasMore) {
       return Padding(
-        padding: const EdgeInsets.fromLTRB(12, 12, 16, 24),
+        padding: const EdgeInsets.fromLTRB(
+          AppPageMetrics.horizontal,
+          12,
+          AppPageMetrics.horizontal,
+          24,
+        ),
         child: OutlinedButton(
           onPressed: () {
             tapHaptic();
@@ -403,7 +473,12 @@ class _PagedListState<T> extends State<_PagedList<T>> {
     }
     if (_items.isEmpty) return const SizedBox(height: AppSpace.xxl);
     return Padding(
-      padding: const EdgeInsets.fromLTRB(12, 12, 16, 24),
+      padding: const EdgeInsets.fromLTRB(
+        AppPageMetrics.horizontal,
+        12,
+        AppPageMetrics.horizontal,
+        24,
+      ),
       child: Text(
         tr('已加载全部 ${_items.length} 条', 'All ${_items.length} loaded'),
         textAlign: TextAlign.center,
@@ -433,7 +508,12 @@ class _PagedListState<T> extends State<_PagedList<T>> {
                 children: [
                   widget.listHeader!,
                   Padding(
-                    padding: const EdgeInsets.fromLTRB(12, 12, 16, 24),
+                    padding: const EdgeInsets.fromLTRB(
+                      AppPageMetrics.horizontal,
+                      12,
+                      AppPageMetrics.horizontal,
+                      24,
+                    ),
                     child: Column(
                       children: [
                         for (var i = 0; i < 3; i++) ...[
@@ -474,7 +554,12 @@ class _PagedListState<T> extends State<_PagedList<T>> {
                 children: [
                   widget.listHeader!,
                   Padding(
-                    padding: const EdgeInsets.fromLTRB(12, 16, 16, 24),
+                    padding: const EdgeInsets.fromLTRB(
+                      AppPageMetrics.horizontal,
+                      16,
+                      AppPageMetrics.horizontal,
+                      24,
+                    ),
                     child: Column(
                       children: [
                         Text(
@@ -542,7 +627,12 @@ class _PagedListState<T> extends State<_PagedList<T>> {
           ),
         if (searching)
           Padding(
-            padding: const EdgeInsets.fromLTRB(12, 4, 16, 0),
+            padding: const EdgeInsets.fromLTRB(
+              AppPageMetrics.horizontal,
+              4,
+              AppPageMetrics.horizontal,
+              0,
+            ),
             child: Text(
               tr(
                 '仅过滤已加载的 ${_items.length} 条，匹配 ${visible.length} 条；加载更多后范围扩大',
@@ -585,7 +675,12 @@ class _PagedListState<T> extends State<_PagedList<T>> {
                 if (visible.isEmpty) {
                   if (searching) {
                     return Padding(
-                      padding: const EdgeInsets.fromLTRB(12, 24, 16, 8),
+                      padding: const EdgeInsets.fromLTRB(
+                        AppPageMetrics.horizontal,
+                        24,
+                        AppPageMetrics.horizontal,
+                        8,
+                      ),
                       child: Column(
                         children: [
                           Text(
@@ -607,7 +702,12 @@ class _PagedListState<T> extends State<_PagedList<T>> {
                     // PR 被过滤）：如实说明并给手动续页，
                     // 不显示「没有内容」的空状态误判。
                     return Padding(
-                      padding: const EdgeInsets.fromLTRB(12, 24, 16, 8),
+                      padding: const EdgeInsets.fromLTRB(
+                        AppPageMetrics.horizontal,
+                        24,
+                        AppPageMetrics.horizontal,
+                        8,
+                      ),
                       child: Column(
                         children: [
                           Text(
@@ -627,7 +727,12 @@ class _PagedListState<T> extends State<_PagedList<T>> {
                   }
                   if (widget.emptyInline) {
                     return Padding(
-                      padding: const EdgeInsets.fromLTRB(12, 16, 16, 24),
+                      padding: const EdgeInsets.fromLTRB(
+                        AppPageMetrics.horizontal,
+                        16,
+                        AppPageMetrics.horizontal,
+                        24,
+                      ),
                       child: Text(
                         widget.emptyTitle,
                         style: AppTextStyle.footnote
@@ -1053,7 +1158,12 @@ class _RepoIssuesPageState extends State<RepoIssuesPage> {
           'GitHub returned no issues in this state',
         ),
         fixedHeader: Padding(
-          padding: EdgeInsets.fromLTRB(12, context.contentTopPadding, 16, 4),
+          padding: EdgeInsets.fromLTRB(
+            AppPageMetrics.horizontal,
+            context.contentTopPadding,
+            AppPageMetrics.horizontal,
+            4,
+          ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
@@ -1109,7 +1219,7 @@ class _RepoIssuesPageState extends State<RepoIssuesPage> {
                         if (issue.authorLogin.isNotEmpty)
                           MetaChip(label: issue.authorLogin),
                         if (issue.createdAt.isNotEmpty)
-                          MetaChip(label: _date10(issue.createdAt)),
+                          MetaChip(label: localDate10(issue.createdAt)),
                         if (issue.comments > 0)
                           MetaChip(
                             label: tr(
@@ -1170,7 +1280,12 @@ class RepoIssueDetailPage extends StatelessWidget {
     final scheme = context.colorScheme;
     final labels = _issueLabelNames(issue);
     return Padding(
-      padding: const EdgeInsets.fromLTRB(12, 8, 16, 4),
+      padding: const EdgeInsets.fromLTRB(
+        AppPageMetrics.horizontal,
+        8,
+        AppPageMetrics.horizontal,
+        4,
+      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -1208,15 +1323,15 @@ class RepoIssueDetailPage extends StatelessWidget {
                         '#${issue.number}',
                         if (issue.createdAt.isNotEmpty)
                           tr(
-                            '创建于 ${_date10(issue.createdAt)}',
-                            'Opened ${_date10(issue.createdAt)}',
+                            '创建于 ${localDate10(issue.createdAt)}',
+                            'Opened ${localDate10(issue.createdAt)}',
                           ),
                         if (issue.updatedAt.isNotEmpty &&
-                            _date10(issue.updatedAt) !=
-                                _date10(issue.createdAt))
+                            localDate10(issue.updatedAt) !=
+                                localDate10(issue.createdAt))
                           tr(
-                            '更新于 ${_date10(issue.updatedAt)}',
-                            'Updated ${_date10(issue.updatedAt)}',
+                            '更新于 ${localDate10(issue.updatedAt)}',
+                            'Updated ${localDate10(issue.updatedAt)}',
                           ),
                       ].join(' · '),
                       style: AppTextStyle.footnote
@@ -1290,7 +1405,12 @@ class RepoIssueDetailPage extends StatelessWidget {
         itemBuilder: (context, comment) {
           final scheme = context.colorScheme;
           return Padding(
-            padding: const EdgeInsets.fromLTRB(12, 12, 16, 12),
+            padding: const EdgeInsets.fromLTRB(
+              AppPageMetrics.horizontal,
+              12,
+              AppPageMetrics.horizontal,
+              12,
+            ),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
@@ -1318,7 +1438,7 @@ class RepoIssueDetailPage extends StatelessWidget {
                     ),
                     if (comment.createdAt.isNotEmpty)
                       Text(
-                        _date10(comment.createdAt),
+                        localDate10(comment.createdAt),
                         style: AppTextStyle.footnote
                             .of(context)
                             .copyWith(color: scheme.onSurfaceVariant),
@@ -1448,7 +1568,7 @@ class RepoAdvisoriesPage extends StatelessWidget {
                     if (advisory.cveId.isNotEmpty)
                       MetaChip(label: advisory.cveId),
                     if (advisory.publishedAt.isNotEmpty)
-                      MetaChip(label: _date10(advisory.publishedAt)),
+                      MetaChip(label: localDate10(advisory.publishedAt)),
                   ],
                 ),
               ),
@@ -1522,8 +1642,8 @@ class RepoAdvisoryDetailPage extends StatelessWidget {
               if (advisory.publishedAt.isNotEmpty)
                 MetaChip(
                   label: tr(
-                    '发布于 ${_date10(advisory.publishedAt)}',
-                    'Published ${_date10(advisory.publishedAt)}',
+                    '发布于 ${localDate10(advisory.publishedAt)}',
+                    'Published ${localDate10(advisory.publishedAt)}',
                   ),
                 ),
             ],
@@ -1923,7 +2043,12 @@ class RepoDownloadsPage extends StatelessWidget {
     // 扁平化行：0=汇总头，其后每版本 1 行版本头 + 资产行。
     final rows = <Widget Function(BuildContext)>[
       (context) => Padding(
-        padding: const EdgeInsets.fromLTRB(12, 8, 16, 12),
+        padding: const EdgeInsets.fromLTRB(
+          AppPageMetrics.horizontal,
+          8,
+          AppPageMetrics.horizontal,
+          12,
+        ),
         child: Container(
           padding: const EdgeInsets.all(12),
           decoration: ShapeDecoration(
@@ -1933,6 +2058,31 @@ class RepoDownloadsPage extends StatelessWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
+              // 归档仓提示（批C）：archived 已解析此前 UI
+              // 零引用；下载决策处显眼标注，未知（null）
+              // 不显示不冒充。用现成 MetaChip（prism
+              // TonalChip），不自绘。
+              if (repo.archived == true) ...[
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.center,
+                  children: [
+                    MetaChip(label: tr('已归档', 'Archived'), emphasized: true),
+                    const SizedBox(width: AppSpace.sm),
+                    Expanded(
+                      child: Text(
+                        tr(
+                          '此仓库已被作者归档，不再维护更新，下载前请留意',
+                          'This repository is archived and no longer maintained; keep that in mind before downloading',
+                        ),
+                        style: AppTextStyle.footnote
+                            .of(context)
+                            .copyWith(color: scheme.onSurfaceVariant),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: AppSpace.sm),
+              ],
               Text(
                 isAndroid
                     ? tr('下载量', 'Downloads')
@@ -1986,7 +2136,12 @@ class RepoDownloadsPage extends StatelessWidget {
       final releaseSum = assets.fold<int>(0, (sum, a) => sum + a.downloadCount);
       rows.add(
         (context) => Padding(
-          padding: const EdgeInsets.fromLTRB(12, 16, 16, 8),
+          padding: const EdgeInsets.fromLTRB(
+            AppPageMetrics.horizontal,
+            16,
+            AppPageMetrics.horizontal,
+            8,
+          ),
           child: Row(
             crossAxisAlignment: CrossAxisAlignment.center,
             children: [
@@ -2007,7 +2162,7 @@ class RepoDownloadsPage extends StatelessWidget {
               Text(
                 [
                   if (release.publishedAt.isNotEmpty)
-                    _date10(release.publishedAt),
+                    localDate10(release.publishedAt),
                   tr(
                     '共 ${formatCount(releaseSum)} 次',
                     '${formatCount(releaseSum)} downloads',
@@ -2024,7 +2179,12 @@ class RepoDownloadsPage extends StatelessWidget {
       if (assets.isEmpty) {
         rows.add(
           (context) => Padding(
-            padding: const EdgeInsets.fromLTRB(12, 4, 16, 8),
+            padding: const EdgeInsets.fromLTRB(
+              AppPageMetrics.horizontal,
+              4,
+              AppPageMetrics.horizontal,
+              8,
+            ),
             child: Text(
               tr('这个版本没有资产文件', 'This release has no asset files'),
               style: AppTextStyle.footnote
@@ -2035,11 +2195,36 @@ class RepoDownloadsPage extends StatelessWidget {
         );
       }
       for (final asset in assets) {
+        // 资产替换时间/体积突变外显（批C）：只用已加载
+        // 的 updatedAt 与更旧版本同名资产体积，零新
+        // 请求；无数据不显示。体积变化 ≥30% 且差
+        // ≥100KB 才标注，防小文件噪声。
+        final trust = assetTrustSignals(
+          release: release,
+          asset: asset,
+          releases: releases,
+        );
+        final sizeRatio = trust.sizeChangeRatio;
+        final sizeNote =
+            (sizeRatio != null &&
+                sizeRatio.abs() >= 0.3 &&
+                (trust.sizeDiffBytes?.abs() ?? 0) >= 100 * 1024)
+            ? tr(
+                '体积较上一版同名资产 ${sizeRatio >= 0 ? '+' : ''}${(sizeRatio * 100).round()}%',
+                'Size ${sizeRatio >= 0 ? '+' : ''}${(sizeRatio * 100).round()}% vs same-name asset in previous release',
+              )
+            : null;
+        final updatedNote = trust.updatedAfterRelease
+            ? tr(
+                '资产更新于 ${localDate10(asset.updatedAt)}（晚于版本发布）',
+                'Asset updated ${localDate10(asset.updatedAt)} (after this release was published)',
+              )
+            : null;
         rows.add(
           (context) => Semantics(
             label: tr(
-              '${asset.name}，下载 ${asset.downloadCount} 次，${formatBytes(asset.size)}',
-              '${asset.name}, ${asset.downloadCount} downloads, ${formatBytes(asset.size)}',
+              '${asset.name}，下载 ${asset.downloadCount} 次，${formatBytes(asset.size)}${updatedNote == null ? '' : '，$updatedNote'}${sizeNote == null ? '' : '，$sizeNote'}',
+              '${asset.name}, ${asset.downloadCount} downloads, ${formatBytes(asset.size)}${updatedNote == null ? '' : ', $updatedNote'}${sizeNote == null ? '' : ', $sizeNote'}',
             ),
             child: DecorationListItem(
               leading: GlyphIcon(
@@ -2057,6 +2242,8 @@ class RepoDownloadsPage extends StatelessWidget {
                       '${platform.shortLabel} package',
                     ),
                   if (asset.isApk && !isAndroid) 'APK',
+                  ?updatedNote,
+                  ?sizeNote,
                 ].join(' · '),
                 style: TextStyle(color: scheme.onSurfaceVariant),
               ),
@@ -2188,7 +2375,12 @@ class RepoTopicsPage extends StatelessWidget {
               itemBuilder: (context, index) {
                 if (index == 0) {
                   return Padding(
-                    padding: const EdgeInsets.fromLTRB(12, 8, 16, 12),
+                    padding: const EdgeInsets.fromLTRB(
+                      AppPageMetrics.horizontal,
+                      8,
+                      AppPageMetrics.horizontal,
+                      12,
+                    ),
                     child: Text(
                       tr(
                         '点话题搜索带该话题的仓库',
@@ -2260,24 +2452,57 @@ class _DeveloperPageState extends State<DeveloperPage> {
       _loading = true;
       _error = null;
     });
+    // 资料与仓库独立取：任一路成功就不死页。资料全线
+    // 失败（含镜像 410 换线后仍失败）时用登录名+仓库
+    // 头像降级展示旗下仓库，不把 HTTP410 糊脸。
+    GhDeveloper? dev;
     try {
-      final dev = await GithubRead.instance.developer(widget.login);
-      var repos = const <Repo>[];
-      try {
-        repos = await Api.instance.ownerRepos(widget.login);
-      } catch (_) {}
-      if (!mounted) return;
+      dev = await GithubRead.instance.developer(widget.login);
+    } catch (_) {
+      // 原始状态码（如镜像 410）不展示，走下方降级/友好报错。
+    }
+    var repos = const <Repo>[];
+    try {
+      repos = await Api.instance.ownerRepos(widget.login);
+    } catch (_) {}
+    if (!mounted) return;
+    if (dev == null && repos.isEmpty) {
       setState(() {
-        _dev = dev;
-        _repos = repos;
+        _error = tr(
+          '作者主页暂时无法获取（已自动换线与网页端重试仍失败），请稍后重试',
+          'Author page is temporarily unavailable (route and web retries failed); try again later',
+        );
         _loading = false;
       });
-    } catch (e) {
-      if (!mounted) return;
-      setState(() {
-        _error = e.toString();
-        _loading = false;
-      });
+      return;
+    }
+    setState(() {
+      _dev =
+          dev ??
+          GhDeveloper(
+            login: widget.login,
+            avatarUrl: repos.first.ownerAvatar,
+            htmlUrl: 'https://github.com/${widget.login}',
+            fromWeb: true,
+          );
+      _repos = repos;
+      _loading = false;
+    });
+    // 仅显示有安卓包：核实中旗下仓库先隐藏，确认后上屏。
+    if (widget.state.settings.onlyAndroidApk) {
+      Api.instance.verifyInstallersProgressive(
+        repos,
+        shouldContinue: () => mounted,
+        onResolved: (resolved) {
+          if (!mounted) return;
+          setState(() {
+            _repos = [
+              for (final r in _repos)
+                if (r.fullName == resolved.fullName) resolved else r,
+            ];
+          });
+        },
+      );
     }
   }
 
@@ -2359,8 +2584,8 @@ class _DeveloperPageState extends State<DeveloperPage> {
                       (tr('网站', 'Blog'), dev.blog),
                       (tr('邮箱', 'Email'), dev.email),
                       ('Twitter', dev.twitter),
-                      (tr('加入', 'Joined'), _date10(dev.createdAt)),
-                      (tr('更新', 'Updated'), _date10(dev.updatedAt)),
+                      (tr('加入', 'Joined'), localDate10(dev.createdAt)),
+                      (tr('更新', 'Updated'), localDate10(dev.updatedAt)),
                     ])
                       if (value.isNotEmpty)
                         DecorationListItem(
@@ -2383,7 +2608,11 @@ class _DeveloperPageState extends State<DeveloperPage> {
                   style: AppTextStyle.headline.of(context),
                 ),
                 const SizedBox(height: AppSpace.sm),
-                for (final repo in _repos)
+                for (final repo in _repos.where(
+                  (r) =>
+                      !widget.state.settings.onlyAndroidApk ||
+                      r.hasAndroidInstaller,
+                ))
                   RepoRow(
                     repo: repo,
                     state: widget.state,

@@ -59,7 +59,12 @@ class PromoCopyPage extends StatelessWidget {
         ),
       ),
       body: ListView(
-        padding: const EdgeInsets.fromLTRB(12, 8, 16, 24),
+        padding: EdgeInsets.fromLTRB(
+          AppPageMetrics.horizontal,
+          8,
+          AppPageMetrics.horizontal,
+          24,
+        ),
         children: [
           Text(
             tr(
@@ -1425,7 +1430,12 @@ class _OnboardingPageState extends State<OnboardingPage> {
                   itemBuilder: (context, vi) {
                     final i = pages[vi];
                     return ListView(
-                      padding: const EdgeInsets.fromLTRB(12, 8, 16, 12),
+                      padding: EdgeInsets.fromLTRB(
+                        AppPageMetrics.horizontal,
+                        8,
+                        AppPageMetrics.horizontal,
+                        12,
+                      ),
                       children: [
                         Center(child: _pageHeader(i)),
                         const SizedBox(height: AppSpace.lg),

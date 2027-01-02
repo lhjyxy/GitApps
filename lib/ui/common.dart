@@ -38,6 +38,8 @@ import 'glyphs.dart';
 import 'l10n.dart';
 import 'link_open.dart';
 import 'metrics.dart';
+import 'motion.dart';
+export 'motion.dart';
 
 export 'metrics.dart';
 
@@ -139,7 +141,6 @@ class ShrinkingTitle extends StatelessWidget {
     );
   }
 }
-
 
 class LinkedScrollGroup {
   LinkedScrollGroup({this.sync = false});
@@ -334,10 +335,29 @@ Future<bool?> showConfirmDialog(
             onPressed: () => Navigator.of(context).pop(false),
             child: Text(cancelLabel ?? tr('取消', 'Cancel')),
           ),
-          TextButton(
-            onPressed: () => Navigator.of(context).pop(true),
-            child: Text(confirmLabel ?? tr('确定', 'OK')),
-          ),
+          if (destructive &&
+              motionConfig.enabled &&
+              motionConfig.longPressConfirm)
+            LongPressConfirm(
+              onConfirmed: () => Navigator.of(context).pop(true),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 16,
+                  vertical: 10,
+                ),
+                child: Text(
+                  tr(
+                    '长按${confirmLabel ?? '确定'}',
+                    'Hold to ${confirmLabel ?? 'confirm'}',
+                  ),
+                ),
+              ),
+            )
+          else
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(true),
+              child: Text(confirmLabel ?? tr('确定', 'OK')),
+            ),
         ],
         // 长文规范：正文换行、可选中复制，弹窗膨胀到屏幕
         // 80% 后正文区内部滚动（prism AlertDialog），关键
@@ -1031,6 +1051,22 @@ class AppGlassChip extends StatelessWidget {
   }
 }
 
+/// 最小热区 48×48（鼠标/触控都好点，视觉件不变）。
+const double kMinTouchTarget = 48;
+
+class MinTouchTarget extends StatelessWidget {
+  const MinTouchTarget({super.key, required this.child});
+  final Widget child;
+  @override
+  Widget build(BuildContext context) => ConstrainedBox(
+    constraints: const BoxConstraints(
+      minWidth: kMinTouchTarget,
+      minHeight: kMinTouchTarget,
+    ),
+    child: Center(widthFactor: 1, heightFactor: 1, child: child),
+  );
+}
+
 /// Windows 行动作：禁用左滑，右键菜单承载动作（类名保留兼容调用方）。
 class SwipeRevealAction {
   const SwipeRevealAction({
@@ -1083,7 +1119,12 @@ class SwipeHintText extends StatelessWidget {
   const SwipeHintText({super.key});
   @override
   Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.fromLTRB(12, 0, 16, 6),
+    padding: EdgeInsets.fromLTRB(
+      AppPageMetrics.horizontal,
+      0,
+      AppPageMetrics.horizontal,
+      6,
+    ),
     child: Text(
       tr('右键打开菜单', 'Right-click for actions'),
       style: AppTextStyle.footnote
@@ -1668,7 +1709,12 @@ class SectionTitle extends StatelessWidget {
   Widget build(BuildContext context) {
     final scheme = context.colorScheme;
     return Padding(
-      padding: const EdgeInsets.fromLTRB(12, 20, 16, 12),
+      padding: EdgeInsets.fromLTRB(
+        AppPageMetrics.horizontal,
+        20,
+        AppPageMetrics.horizontal,
+        12,
+      ),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.end,
         children: [
@@ -1889,15 +1935,52 @@ class _AutoTranslatedLabelState extends State<AutoTranslatedLabel> {
 int repoPairRowCount(int itemCount, [int columns = 2]) =>
     (itemCount + columns - 1) ~/ columns;
 
-/// 列数唯一口径（186 并排开关已合并进来）：设置
-/// gridColumns 手动覆盖（1 列即原并排关闭）；自动挡
-/// 按比例宽度决定，每列约 190dp，横屏至少 4 列、
-/// 上限 8 列；竖屏手机 2 列、平板随宽增。
 int gridColumnsFor(double width, {int setting = 0, bool landscape = false}) {
   if (setting > 0) return setting.clamp(1, 8);
-  final byWidth = (width / 190).floor();
-  if (landscape) return byWidth.clamp(4, 8);
-  return byWidth.clamp(2, 8);
+  return (width / 190).floor().clamp(2, 8);
+}
+
+/// 横屏侧边栏展开宽（组件库 NavigationSidebar 写死
+/// 220，收起 48）；列数按展开宽预留，收起时卡更宽
+/// 不挤压（首页旧口径，批D推广到搜索/收藏统一）。
+const double kSidebarReserveWidth = 220;
+
+/// 全页统一列数入口（批D）：首页/搜索/收藏都走此
+/// 函数，不再各算各的（旧：首页扣 220、搜索全屏宽
+/// ×0.6 不扣栏、收藏全宽不扣栏）。内容宽 =
+/// （屏宽 − 横屏侧栏预留）× 本页占宽比（整页 1、
+/// 横屏两页右页 0.6，与 TwoPaneSyncRow 4:6 一致）；
+/// 手动列数 setting>0 原样保留。
+int gridColumnsForPane({
+  required double screenWidth,
+  required double screenHeight,
+  int setting = 0,
+  double paneFraction = 1,
+  bool sidebarReserve = false,
+}) {
+  final landscape = screenWidth > screenHeight;
+  final contentWidth =
+      (screenWidth - (landscape && sidebarReserve ? kSidebarReserveWidth : 0)) *
+      paneFraction;
+  return gridColumnsFor(contentWidth, setting: setting, landscape: landscape);
+}
+
+/// [gridColumnsForPane] 的 context 版：屏尺寸与横屏
+/// 两页判定只读一次，调用方只报占宽与侧栏预留。
+int gridColumnsForPage(
+  BuildContext context, {
+  required int setting,
+  double paneFraction = 1,
+  bool sidebarReserve = false,
+}) {
+  final size = MediaQuery.sizeOf(context);
+  return gridColumnsForPane(
+    screenWidth: size.width,
+    screenHeight: size.height,
+    setting: setting,
+    paneFraction: paneFraction,
+    sidebarReserve: sidebarReserve,
+  );
 }
 
 /// 并排显示一行：左右两张卡等宽，懒构建由外层列表 builder
@@ -2197,7 +2280,12 @@ class RepoRow extends StatelessWidget {
     final padded = Padding(
       padding: compact
           ? EdgeInsets.zero
-          : const EdgeInsets.fromLTRB(12, 4, 12, 4),
+          : EdgeInsets.fromLTRB(
+              AppPageMetrics.horizontal,
+              4,
+              AppPageMetrics.horizontal,
+              4,
+            ),
       child: globalGlass
           ? GlassSurface(
               radius: AppCorner.md,
@@ -2440,6 +2528,159 @@ class _CardOpenButton extends StatelessWidget {
   }
 }
 
+/// 卡片/刷项目共用真下载（1.8.0.19）：挑最新稳定版目标
+/// 系统包走 downloadAsset 全链路（复用已下载、镜像重试、
+/// 非安卓只下载）。同仓库在途防重复发起。
+final _latestDownloadInFlight = <String>{};
+
+Future<void> downloadLatestRepoAsset(
+  BuildContext context,
+  AppState state,
+  Repo repo, {
+  bool isUpdate = false,
+  String line = 'auto',
+}) async {
+  final key = repo.fullName.toLowerCase();
+  if (!_latestDownloadInFlight.add(key)) return;
+  tapHaptic();
+  try {
+    final releases = await Api.instance.releases(repo.owner, repo.repoName);
+    final stable = releases.where((r) => !r.prerelease).toList();
+    // 与应用库检查同口径取最高正式版，不假设列表顺序
+    // （维护版排在新版前时不误下旧版触发降级停装）。
+    stable.sort((a, b) {
+      final cmp = compareVersionTags(a.tag, b.tag);
+      if (cmp == null) {
+        return compareVersionTags(a.tag, a.tag) == null ? 1 : -1;
+      }
+      return -cmp;
+    });
+    // 更新动作始终挑 APK 真更新，不被所选下载包系统污染；
+    // 非安卓下载只走「下载」按钮（未装/无更新时，P1-2）。
+    final platform = cardDownloadPlan(
+      hasUpdate: isUpdate,
+      selectedPlatform: state.settings.downloadPlatform,
+      hostIsWindows: Platform.isWindows,
+    ).platform;
+    // 卡片下载与详情页同口径：优先带目标系统包的最新稳定版。
+    final stableWithPackage = stable
+        .where((r) => platformAssets(r.assets, platform).isNotEmpty)
+        .toList();
+    final latest = stableWithPackage.isNotEmpty
+        ? stableWithPackage.first
+        : stable.isNotEmpty
+        ? stable.first
+        : (releases.isEmpty ? null : releases.first);
+    if (latest == null) {
+      throw ApiException(tr('该仓库暂无发布版', 'This repository has no releases yet'));
+    }
+    final pick = pickPlatformAsset(
+      latest.assets,
+      platform,
+      state.settings.targetArch,
+      order: state.settings.pickOrder,
+      identityHints: [repo.repoName],
+    );
+    final asset = pick.asset;
+    if (asset == null) {
+      throw ApiException(
+        tr(
+          '没有 ${platform.shortLabel} 包，进仓库页查看其他资产',
+          'No ${platform.shortLabel} package; open the repository page for other assets',
+        ),
+      );
+    }
+    final reused = state.isDownloaded(asset);
+    state.installNotice = null;
+    final savedPath = await state.downloadAsset(
+      asset,
+      repoFullName: repo.fullName,
+      tag: latest.tag,
+      line: line,
+      // 本机可装包（APK / Windows 资产）走安装链，
+      // 其他系统包只下载保存，绝不走安装链路。
+      autoInstall:
+          (asset.isApk ||
+              (Platform.isWindows && isWindowsInstallable(asset.name)))
+          ? null
+          : false,
+      installMethod:
+          (asset.isApk ||
+              (Platform.isWindows && isWindowsInstallable(asset.name)))
+          ? 'installer'
+          : 'downloadOnly',
+      // 卡片是自动挑最新版入口（找茬 P1-8）：已装更新
+      // 时下载包不高于已装停装明示；未装时防线无-op。
+      forUpdate: asset.isApk,
+    );
+    if (context.mounted &&
+        state.installNotice == null &&
+        (!asset.isApk || !state.settings.autoInstall)) {
+      await showDownloadSavedDialog(
+        context,
+        state: state,
+        fileName: asset.name,
+        path: savedPath,
+        canInstall:
+            asset.isApk ||
+            (Platform.isWindows && isWindowsInstallable(asset.name)),
+      );
+    } else if (context.mounted) {
+      showBanner(
+        context,
+        state.installNotice ??
+            (!asset.isApk
+                ? tr(
+                    '${platform.shortLabel} 包下载完成，已保存到下载目录',
+                    '${platform.shortLabel} package downloaded to Downloads',
+                  )
+                : !state.settings.autoInstall
+                ? tr(
+                    '下载完成，自动安装已关，手动安装即可',
+                    'Download complete. Auto-install is off; install it manually.',
+                  )
+                : reused
+                ? tr(
+                    '已下载包直接复用，已拉起安装',
+                    'Reusing the downloaded package; installation started.',
+                  )
+                : tr(
+                    '下载完成，已拉起安装，装好后自动收录到应用库',
+                    'Download complete; installation started. It will appear in your library once installed.',
+                  )),
+      );
+    }
+  } on ApiException catch (e) {
+    if (!context.mounted) return;
+    final canMirrorRetry =
+        e.connectionFailure && line == 'auto' && !state.settings.mirrorEnabled;
+    showBanner(
+      context,
+      e.message,
+      error: true,
+      actionLabel: canMirrorRetry ? tr('镜像重试', 'Retry via mirror') : null,
+      onAction: canMirrorRetry
+          ? () => downloadLatestRepoAsset(
+              context,
+              state,
+              repo,
+              isUpdate: isUpdate,
+              line: 'mirror',
+            )
+          : null,
+    );
+  } catch (_) {
+    if (!context.mounted) return;
+    showBanner(
+      context,
+      tr('下载失败，请稍后重试', 'Download failed, please try again later'),
+      error: true,
+    );
+  } finally {
+    _latestDownloadInFlight.remove(key);
+  }
+}
+
 /// 卡片下载按钮：与卡片点击区域分离防误触，走自动挑包下载安装链路
 /// （进度条全局显示、已下载复用、装好自动收录应用库）。
 /// [isUpdate] 为真时按钮标「更新」，动作始终挑 Android APK
@@ -2658,6 +2899,7 @@ class _CardDownloadButtonState extends State<_CardDownloadButton> {
               context,
               Row(
                 mainAxisSize: MainAxisSize.min,
+                mainAxisAlignment: MainAxisAlignment.center,
                 children: [
                   GlyphIcon(
                     AppGlyphs.download,
@@ -2757,13 +2999,15 @@ class EmptyState extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return NullStatus(
-      illustration: _GlyphIllustration(glyph),
-      label: title,
-      description: subtitle,
-      action: actionLabel != null && onAction != null
-          ? FilledButton(onPressed: onAction, child: Text(actionLabel ?? ''))
-          : null,
+    return EmptyGuideEntrance(
+      child: NullStatus(
+        illustration: _GlyphIllustration(glyph),
+        label: title,
+        description: subtitle,
+        action: actionLabel != null && onAction != null
+            ? FilledButton(onPressed: onAction, child: Text(actionLabel ?? ''))
+            : null,
+      ),
     );
   }
 }
@@ -3081,8 +3325,11 @@ class _DownloadProgressBarState extends State<DownloadProgressBar> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              LinearProgressIndicator(
-                value: stagePhase ? null : download.fraction,
+              JellyOnce(
+                trigger: percent == 100 || stagePhase,
+                child: LinearProgressIndicator(
+                  value: stagePhase ? null : download.fraction,
+                ),
               ),
               const SizedBox(height: AppSpace.xs),
               // 固定两行高防抽搐：数值变化只换字不增减行高。
@@ -3095,11 +3342,25 @@ class _DownloadProgressBarState extends State<DownloadProgressBar> {
                         mainAxisAlignment: MainAxisAlignment.center,
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Text(
-                            mainParts.join(' · '),
-                            maxLines: 2,
-                            softWrap: true,
-                            style: AppTextStyle.footnote.of(context),
+                          Row(
+                            children: [
+                              if (percent != null)
+                                FlipCounterText(
+                                  '$percent%',
+                                  style: AppTextStyle.footnote.of(context),
+                                ),
+                              Flexible(
+                                child: Text(
+                                  (percent != null
+                                          ? [' · ', ...mainParts.skip(1)]
+                                          : mainParts)
+                                      .join(' · '),
+                                  maxLines: 2,
+                                  softWrap: true,
+                                  style: AppTextStyle.footnote.of(context),
+                                ),
+                              ),
+                            ],
                           ),
                           if (subParts.isNotEmpty)
                             Text(
@@ -3551,9 +3812,10 @@ Future<int?> showChoiceSheet(
 /// 骨架屏卡片：与真实 RepoRow 卡片同尺寸同位置（头像 44 + 标题/作者/
 /// 简介/标签骨架），内容到达原地填充不跳动。宽度按下标轮换。
 class RepoSkeletonRow extends StatelessWidget {
-  const RepoSkeletonRow({super.key, this.index = 0});
+  const RepoSkeletonRow({super.key, this.index = 0, this.compact = false});
 
   final int index;
+  final bool compact;
 
   @override
   Widget build(BuildContext context) {
@@ -3561,7 +3823,14 @@ class RepoSkeletonRow extends StatelessWidget {
     const lineWidths = [210.0, 176.0, 232.0, 150.0];
     final i = index % titleWidths.length;
     return Padding(
-      padding: const EdgeInsets.fromLTRB(12, 4, 12, 4),
+      padding: compact
+          ? const EdgeInsets.fromLTRB(0, 4, 0, 4)
+          : const EdgeInsets.fromLTRB(
+              AppPageMetrics.horizontal,
+              4,
+              AppPageMetrics.horizontal,
+              4,
+            ),
       child: Card(
         padding: const EdgeInsets.all(12),
         inert: true,
@@ -3603,19 +3872,45 @@ class RepoSkeletonRow extends StatelessWidget {
 }
 
 /// 骨架屏列表：发现/搜索/收藏/应用库首次加载先出框，内容后填。
+/// 批D骨架同列：[columns] 与内容实际列数一致时走与
+/// 真实列表同一 repoMasonrySliver 瀑布流，内容到达
+/// 不跳版；单列（应用库分组列表等）保持原单列。
+/// [count] 为每列行数，总骨架卡 = count×columns。
 class SkeletonList extends StatelessWidget {
-  const SkeletonList({super.key, this.count = 8, this.topPadding = 0});
+  const SkeletonList({
+    super.key,
+    this.count = 8,
+    this.topPadding = 0,
+    this.columns = 1,
+  });
 
   final int count;
   final double topPadding;
+  final int columns;
 
   @override
   Widget build(BuildContext context) {
-    return ListView.builder(
+    if (columns <= 1) {
+      return ListView.builder(
+        physics: const NeverScrollableScrollPhysics(),
+        padding: EdgeInsets.only(top: topPadding, bottom: 24),
+        itemCount: count,
+        itemBuilder: (context, index) => RepoSkeletonRow(index: index),
+      );
+    }
+    return CustomScrollView(
       physics: const NeverScrollableScrollPhysics(),
-      padding: EdgeInsets.only(top: topPadding, bottom: 24),
-      itemCount: count,
-      itemBuilder: (context, index) => RepoSkeletonRow(index: index),
+      slivers: [
+        SliverPadding(
+          padding: EdgeInsets.only(top: topPadding, bottom: 24),
+          sliver: repoMasonrySliver(
+            itemCount: count * columns,
+            columns: columns,
+            itemBuilder: (index) =>
+                RepoSkeletonRow(index: index, compact: true),
+          ),
+        ),
+      ],
     );
   }
 }
@@ -3860,9 +4155,18 @@ class RepoSideActions extends StatelessWidget {
     // 横屏 compact 紧凑档，竖屏 bar 档好点按。
     final size = MediaQuery.sizeOf(context);
     final landscape = size.width > size.height;
-    Widget btn(Glyph glyph, String label, VoidCallback onTap, {bool? filled}) =>
-        Padding(
-          padding: const EdgeInsets.symmetric(vertical: 1),
+    Widget btn(
+      Glyph glyph,
+      String label,
+      VoidCallback onTap, {
+      bool? filled,
+      int level = 1,
+    }) => Padding(
+      padding: const EdgeInsets.symmetric(vertical: 1),
+      child: BounceOnFilled(
+        filled: filled ?? false,
+        level: level,
+        child: PressBounce(
           child: AppTonalButton(
             size: landscape ? TonalButtonSize.compact : TonalButtonSize.bar,
             glyph: glyph,
@@ -3871,7 +4175,9 @@ class RepoSideActions extends StatelessWidget {
             filled: filled,
             onPressed: onTap,
           ),
-        );
+        ),
+      ),
+    );
     final column = Column(
       mainAxisSize: MainAxisSize.min,
       children: [

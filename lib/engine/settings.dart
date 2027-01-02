@@ -24,10 +24,139 @@ import 'mirrors.dart';
 import 'models.dart' show safeBool, safeDouble, safeInt, safeStr;
 import 'tiers.dart';
 import 'translate.dart'
-    show defaultTranslateEngineOrder, translateTargetOptions;
+    show
+        allTranslateEngines,
+        defaultTranslateEngineOrder,
+        isLegacyDefaultTranslateOrder,
+        translateTargetOptions;
 import 'update_logic.dart';
 
-const defaultSwipeBlockOrder = ['stats', 'chart', 'detail', 'topics'];
+/// 刷项目板块全集（1.8.0.21 拆分）：原 chart 数据板块
+/// 内部 7 路拆为 activity/downloads/languages/
+/// contributors/health（+notes 独立），补 reason/author/
+/// assets/watchers，共 15 块可添加（相关推荐迷你行与
+/// 翻页手势冲突，首批不做）。默认序前段与旧卡面视觉
+/// 一致（标签、关键数字、原数据板块展开、详细格），
+/// 新增块排在后面且默认关，老用户视觉不变。
+const allSwipeBlockIds = [
+  'topics',
+  'stats',
+  'activity',
+  'downloads',
+  'languages',
+  'contributors',
+  'health',
+  'detail',
+  'notes',
+  'reason',
+  'author',
+  'assets',
+  'watchers',
+  'webstats',
+  'community',
+];
+const defaultSwipeBlockOrder = allSwipeBlockIds;
+
+/// 原 chart 展开的默认开子块（旧视觉：曲线+各版本下载+
+/// 语言+贡献者+完整度同在数据板块内）。
+const swipeChartExpandedBlocks = [
+  'activity',
+  'downloads',
+  'languages',
+  'contributors',
+  'health',
+];
+
+/// 默认启用集：原四板块展开，新增块默认关。
+const defaultSwipeShownBlocks = {
+  'topics',
+  'stats',
+  'activity',
+  'downloads',
+  'languages',
+  'contributors',
+  'health',
+  'detail',
+};
+const legacyDefaultSwipeBlockOrder = ['stats', 'chart', 'detail', 'topics'];
+const legacySwipeBlockOrderV20 = ['topics', 'stats', 'chart', 'detail'];
+
+List<String> normalizeSwipeBlockOrder(List<String>? order) {
+  if (order == null || order.isEmpty) return List.of(defaultSwipeBlockOrder);
+  bool sameAs(List<String> a) =>
+      order.length == a.length &&
+      List.generate(a.length, (i) => order[i] == a[i]).every((e) => e);
+  // 旧默认序（1.8.0.19 前 / 1.8.0.20）迁移到新默认序保视觉。
+  if (sameAs(legacyDefaultSwipeBlockOrder) ||
+      sameAs(legacySwipeBlockOrderV20)) {
+    return List.of(defaultSwipeBlockOrder);
+  }
+  // 自定义序：chart 原地展开为 5 子块，其余原样，缺项补尾。
+  final expanded = <String>[];
+  for (final id in order) {
+    if (id == 'chart') {
+      expanded.addAll(swipeChartExpandedBlocks);
+    } else if (allSwipeBlockIds.contains(id)) {
+      expanded.add(id);
+    }
+  }
+  final valid = [
+    ...{...expanded},
+    ...defaultSwipeBlockOrder.where((c) => !expanded.contains(c)),
+  ];
+  return valid;
+}
+
+/// 旧 bool 显隐迁移到 shown set：chart 开且模式 notes 时
+/// 只开 notes（旧视觉整块换公告），curve 时展开 5 子块；
+/// 新增块默认关。旧字段保留落盘供降级读取，不丢。
+Set<String> migrateSwipeShownBlocks({
+  required bool stats,
+  required bool chart,
+  required bool detail,
+  required bool topics,
+  required String chartMode,
+}) => {
+  if (topics) 'topics',
+  if (stats) 'stats',
+  if (chart && chartMode == 'notes') 'notes',
+  if (chart && chartMode != 'notes') ...swipeChartExpandedBlocks,
+  if (detail) 'detail',
+};
+
+/// 设置存档 schema 版本：toJson 落盘，fromJson 读入后原样
+/// 回写（更高版本存档降级打开再保存不丢版本标记）。
+const settingsSchemaVersion = 1;
+
+/// 已删除设置键：未知键保留回写时排除，删掉的功能不因
+/// 旧存档键残留而复活（签名直通开关、处理器分档）。
+const removedSettingsKeys = <String>{
+  'signatureUnverifiedAllowFirstInstall',
+  'perfTierOverride',
+  // 全屏背景已删除（用户定版）：旧存档背景键忽略不回写。
+  'backgroundPath',
+  'backgroundKind',
+  'backgroundBlur',
+  'backgroundDim',
+  'backgroundEnabled',
+  // Windows 无标签栏/再按返回桌面：旧存档键忽略不回写。
+  'doubleBackToHome',
+  'tabBarAnimation',
+};
+
+/// recoAssetHints 上限（LRU）：插入序即最近使用序，超限
+/// 丢最旧。旧实现无上限，长期刷项目提示表无限膨胀进
+/// settings.json 拖慢每次落盘。
+const recoAssetHintsCap = 300;
+
+Map<String, String> capRecoAssetHints(Map<String, String>? hints) {
+  if (hints == null || hints.isEmpty) return {};
+  final entries = hints.entries.toList();
+  final kept = entries.length > recoAssetHintsCap
+      ? entries.sublist(entries.length - recoAssetHintsCap)
+      : entries;
+  return {for (final e in kept) e.key: e.value};
+}
 
 class AppSettings {
   AppSettings({
@@ -42,6 +171,21 @@ class AppSettings {
     this.haptics = true,
     this.hapticIntensity = 2, // 振动强度 1轻/2中/3强
     this.hapticsExplicit = false, // 用户显式开关过（转子马达默认关靠它区分）
+    this.motionFlipCounter = true,
+    this.motionJellyDone = true,
+    this.motionPressBounce = true,
+    this.motionLikeBounce = true,
+    this.motionDockTiming = true,
+    this.motionSkeletonFade = true,
+    this.motionSwipeThreshold = true,
+    this.motionLongPressConfirm = false, // 危险长按确认默认关（1.8.0.19 新装）；老用户存量尊重
+    this.motionGlassWave = false,
+    this.motionRadarLoading = false,
+    this.motionInkIndicator = false,
+    this.motionJellyRefresh = false,
+    this.motionEmptyGuide = false,
+    this.motionGravityLevel = 0, // 0关/1轻/2强，默认关
+    this.motionLoadingStyle = 0, // 0默认/1流光圆环/2弹跳三点，默认关
     this.separateSearchButton = false, // 搜索独立圆形按钮在 Dock 旁
     this.separateSearchSide = 'right', // 独立搜索按钮位置 left/right，默认右
     this.defaultTab = 0, // 0发现 1搜索 2已装 3收藏 4设置
@@ -60,6 +204,9 @@ class AppSettings {
     this.autoCheckUpdates = true,
     this.allowPrereleaseUpdates = false, // 预发布更新默认不推送（宁漏不误升旧版），设置可开
     Map<String, String>? ignoredUpdateTags,
+    Map<String, String>? repoTagRegex,
+    Map<String, bool>? repoForcePrerelease,
+    this.parallelDownloads = 3,
     this.hideUpdateHints = false, // 关闭所有更新提示（只在应用库显示可更新），默认关
     this.autoInstall = true,
     this.installMethod = 'auto', // auto/system/root/shizuku/dhizuku/thirdParty
@@ -115,25 +262,30 @@ class AppSettings {
     this.loginCodePrefill = true, // 授权页预填 user_code，默认开
     this.loginQrCode = true, // 登录半屏显示跨设备授权二维码，默认开
     this.loginPatImport = true, // 令牌粘贴导入入口，默认开
-    int? preloadTier, // 预加载四档 0关闭/1省流/2均衡(默认)/3极速
+    int? preloadTier, // 预加载六档 0关闭/1省流/2均衡(默认)/3极速/4超速/5全速
     bool? preloadEnabled, // 旧开关(兼容构造/旧备份):与 preloadPages 一起迁移
     int? preloadPages,
     this.downloadThreads = 16, // 下载连接数 1~128，默认 16（lhj 定版，上限 128）
     this.backgroundAutoUpdate = false, // 后台自动下载安装，默认关
+    this.updateNotifications = false, // 后台更新通知，默认关，设置手动开才请求通知权限
     this.useBuiltInBrowser = true, // 内置浏览器默认开，关则跳系统浏览器
     this.translationSearch = true, // 翻译搜索（自动翻译分项，默认开）
     this.browserTranslate = true, // 浏览器网页自动翻译（默认开，菜单可关）
     this.twoColumnLayout = true, // 并排显示一行两个（默认开，设置可关）
     bool? onlyAndroidApk, // 仅显示有安卓 APK（安卓默认开；Windows 默认关，否则发现页全被过滤）
+    this.searchThesaurus = true, // 词库近义词扩展（默认开）
+    this.searchMultilingual = true, // 多语种扩展搜索（默认开）
+    this.searchFuzzy = true, // 模糊/纠错变体召回（默认开）
     this.personalizedRecommend = true,
     this.fullReleaseNotesInReco = false, // 更新公告完全显示，默认省略
     this.swipeChartMode = 'curve',
-    this.swipeShowStats = true,
-    this.swipeShowChart = true,
-    this.swipeShowDetail = true,
-    this.swipeShowTopics = true,
-    List<String>? swipeBlockOrder, // 刷项目数据板块 curve曲线/notes更新公告，用户可选
-    this.sidebarExpanded = true,
+    bool? swipeShowStats,
+    bool? swipeShowChart,
+    bool? swipeShowDetail,
+    bool? swipeShowTopics,
+    List<String>? swipeShownBlocks,
+    List<String>? swipeBlockOrder, // 刷项目板块顺序（15 块全序）
+    this.sidebarExpanded = true, // Windows 固定侧边栏展开态
     this.showFloatingTopButtons = false, // 横屏悬浮个性化/翻译按钮显示，默认关（用户定版），设置可开
     this.floatingTopButtonsDefaultOffApplied =
         true, // 默认关一次性迁移标记，防旧存档 true 继续显示、手动开后不顶回
@@ -170,16 +322,21 @@ class AppSettings {
     this.downloadCustomTreeUri = '', // 自定义文件夹 SAF tree Uri（持久授权）
     this.downloadCustomLabel = '', // 自定义文件夹显示名
     this.deletePackageAfterInstall = true, // 安装完成后删除安装包，默认开，数据管理可关；分享临时包同此选项
-    this.tabBarTranslate = false, // 顶栏翻译按钮状态：标签页卡片简介翻译，默认关
+    this.tabBarTranslate = true, // 卡片简介翻译：默认开（1.8.0.19）；老用户存量值尊重，手动关保留
     List<String>? translateEngineOrder,
     List<String>? translateEngineDisabled,
     this.language = 'system', // system + uiLanguageSettingValues 全部语种
     this.translateTarget =
         'auto', // auto=跟随母语/系统；zh-CN/en/ja/… 见 translateTargetOptions
+    this.aiTranslateEnabled = false, // 自定义AI翻译默认关，需密钥（Issue #9）
+    this.aiBaseUrl = '',
+    this.aiModel = '',
     this.onboardingDone = false, // 启动引导5页完成标记
     this.iconFrameMode = 1, // 图标框 0关闭 1默认 2极其明显
     this.iconFrameColor = 0, // 0跟随主题，其余 ARGB
     List<String>? pickOrder,
+    Map<String, Object?>? unknownKeys,
+    this.schemaVersion = settingsSchemaVersion,
   }) : glass = glass ?? (Platform.isWindows ? 0 : 1),
        downloadPlatform =
            downloadPlatform ??
@@ -187,18 +344,25 @@ class AppSettings {
                ? DownloadPlatform.windows
                : DownloadPlatform.android),
        onlyAndroidApk = onlyAndroidApk ?? !Platform.isWindows,
-       swipeBlockOrder = (swipeBlockOrder == null || swipeBlockOrder.isEmpty)
-           ? List.of(defaultSwipeBlockOrder)
-           : [
-               ...{...swipeBlockOrder.where(defaultSwipeBlockOrder.contains)},
-               ...defaultSwipeBlockOrder.where(
-                 (c) => !swipeBlockOrder.contains(c),
-               ),
-             ],
+       unknownKeys = {...?unknownKeys},
+       // shown set 为唯一状态源：新存档直读；旧存档只有
+       // 四个 bool+模式时迁移展开，新增块默认关。
+       _swipeShownBlocks = swipeShownBlocks != null
+           ? {...swipeShownBlocks.where(allSwipeBlockIds.contains)}
+           : migrateSwipeShownBlocks(
+               stats: swipeShowStats ?? true,
+               chart: swipeShowChart ?? true,
+               detail: swipeShowDetail ?? true,
+               topics: swipeShowTopics ?? true,
+               chartMode: swipeChartMode,
+             ),
+       swipeBlockOrder = normalizeSwipeBlockOrder(swipeBlockOrder),
        recommendProfileV2 = {...?recommendProfileV2},
        recoRepoCache = {...?recoRepoCache},
-       recoAssetHints = {...?recoAssetHints},
+       recoAssetHints = capRecoAssetHints(recoAssetHints),
        ignoredUpdateTags = {...?ignoredUpdateTags},
+       repoTagRegex = {...?repoTagRegex},
+       repoForcePrerelease = {...?repoForcePrerelease},
        recommendTopicWeights = {...?recommendTopicWeights},
        recommendSeen = [
          ...{...?recommendSeen},
@@ -232,15 +396,16 @@ class AppSettings {
                  (c) => !installPriority.contains(c),
                ),
              ],
+       // 旧默认顺序（含已失效有道/微软）视为未手动调过，
+       // 迁到新默认链；手动排过的顺序原样保留（含死线，
+       // 用户显式排了才尝试），只补齐默认链缺项。
        translateEngineOrder =
-           (translateEngineOrder == null || translateEngineOrder.isEmpty)
+           (translateEngineOrder == null ||
+               translateEngineOrder.isEmpty ||
+               isLegacyDefaultTranslateOrder(translateEngineOrder))
            ? List.of(defaultTranslateEngineOrder)
            : [
-               ...{
-                 ...translateEngineOrder.where(
-                   defaultTranslateEngineOrder.contains,
-                 ),
-               },
+               ...{...translateEngineOrder.where(allTranslateEngines.contains)},
                ...defaultTranslateEngineOrder.where(
                  (c) => !translateEngineOrder.contains(c),
                ),
@@ -248,7 +413,7 @@ class AppSettings {
        translateEngineDisabled = [
          ...{
            ...(translateEngineDisabled ?? const <String>[]).where(
-             defaultTranslateEngineOrder.contains,
+             allTranslateEngines.contains,
            ),
          },
        ],
@@ -286,6 +451,21 @@ class AppSettings {
   bool haptics;
   int hapticIntensity;
   bool hapticsExplicit;
+  bool motionFlipCounter;
+  bool motionJellyDone;
+  bool motionPressBounce;
+  bool motionLikeBounce;
+  bool motionDockTiming;
+  bool motionSkeletonFade;
+  bool motionSwipeThreshold;
+  bool motionLongPressConfirm;
+  bool motionGlassWave;
+  bool motionRadarLoading;
+  bool motionInkIndicator;
+  bool motionJellyRefresh;
+  bool motionEmptyGuide;
+  int motionGravityLevel;
+  int motionLoadingStyle;
   bool separateSearchButton;
   String separateSearchSide; // left / right
   int defaultTab;
@@ -306,6 +486,9 @@ class AppSettings {
   bool autoCheckUpdates;
   bool allowPrereleaseUpdates; // 预发布版也推送更新，默认关
   Map<String, String> ignoredUpdateTags; // 包名->忽略的 tag，该版不再提示
+  Map<String, String> repoTagRegex; // 包名->tag/名称正则，只认匹配的发布分支
+  Map<String, bool> repoForcePrerelease; // 包名->强制只走预发布通道
+  int parallelDownloads; // 同时下载应用数 1~5，默认 3
   bool hideUpdateHints;
   bool autoInstall;
 
@@ -435,7 +618,7 @@ class AppSettings {
   bool loginQrCode;
   bool loginPatImport;
 
-  /// 预加载四档（tiers.dart）：0关闭/1省流/2均衡默认/3极速。
+  /// 预加载六档（tiers.dart）：0关闭/1省流/2均衡默认/3极速/4超速/5全速。
   int preloadTier;
 
   /// 旧口径兼容读：开关=档位非关闭。写入走档位（开→均衡、
@@ -450,20 +633,43 @@ class AppSettings {
       preloadTier = migratePreloadTier(enabled: preloadEnabled, pages: v);
   int downloadThreads;
   bool backgroundAutoUpdate;
+  bool updateNotifications;
   bool useBuiltInBrowser;
   bool translationSearch;
   bool browserTranslate;
   bool twoColumnLayout;
   bool onlyAndroidApk;
+  bool searchThesaurus;
+  bool searchMultilingual;
+  bool searchFuzzy;
   bool personalizedRecommend;
   bool fullReleaseNotesInReco;
   String swipeChartMode;
-  bool swipeShowStats;
-  bool swipeShowChart;
-  bool swipeShowDetail;
-  bool swipeShowTopics;
+  Set<String> _swipeShownBlocks;
+
+  /// 已启用板块集合（唯一状态源，仪表盘编辑增删只走这里）。
+  Set<String> get swipeShownBlocks => _swipeShownBlocks;
+  set swipeShownBlocks(Set<String> v) =>
+      _swipeShownBlocks = {...v.where(allSwipeBlockIds.contains)};
+
+  // 旧四个 bool 保留为镜像访问器：落盘双写供旧版降级
+  // 读取，读写都映射到 shown set，不再有第二状态源。
+  bool get swipeShowStats => _swipeShownBlocks.contains('stats');
+  set swipeShowStats(bool v) =>
+      v ? _swipeShownBlocks.add('stats') : _swipeShownBlocks.remove('stats');
+  bool get swipeShowChart =>
+      swipeChartExpandedBlocks.any(_swipeShownBlocks.contains);
+  set swipeShowChart(bool v) => v
+      ? _swipeShownBlocks.addAll(swipeChartExpandedBlocks)
+      : _swipeShownBlocks.removeAll(swipeChartExpandedBlocks);
+  bool get swipeShowDetail => _swipeShownBlocks.contains('detail');
+  set swipeShowDetail(bool v) =>
+      v ? _swipeShownBlocks.add('detail') : _swipeShownBlocks.remove('detail');
+  bool get swipeShowTopics => _swipeShownBlocks.contains('topics');
+  set swipeShowTopics(bool v) =>
+      v ? _swipeShownBlocks.add('topics') : _swipeShownBlocks.remove('topics');
   List<String> swipeBlockOrder;
-  bool sidebarExpanded;
+  bool sidebarExpanded; // Windows 专属：侧边栏展开/收起
   bool showFloatingTopButtons;
   bool floatingTopButtonsDefaultOffApplied;
   bool recommendV2Enabled;
@@ -538,10 +744,22 @@ class AppSettings {
   List<String> translateEngineDisabled; // 已关闭的翻译引擎
   String language;
   String translateTarget; // 翻译目标语种，auto=跟随母语/系统（不译母语）
+  bool aiTranslateEnabled;
+  String aiBaseUrl; // 密钥只存Keystore不进设置/备份
+  String aiModel;
   bool onboardingDone;
   int iconFrameMode;
   int iconFrameColor;
   List<String> pickOrder; // 安装选择顺序，默认自动
+
+  /// 未知键保留回写：新版存档/备份被旧版打开再保存时，
+  /// 本版不认识的键原样保留不丢（降级不丢数据）。已知键
+  /// 以本版字段为准，unknownKeys 里同名键不覆盖。
+  Map<String, Object?> unknownKeys;
+
+  /// 存档 schema 版本（见 [settingsSchemaVersion]）：读入
+  /// 更高版本时原样回写，不冒充已降级迁移。
+  int schemaVersion;
 
   static List<String> _normalizeAccelOrder(List<String>? order) {
     final defaults = defaultAccelRouteOrder(const []);
@@ -581,6 +799,21 @@ class AppSettings {
     haptics = fresh.haptics;
     hapticIntensity = fresh.hapticIntensity;
     hapticsExplicit = fresh.hapticsExplicit;
+    motionFlipCounter = fresh.motionFlipCounter;
+    motionJellyDone = fresh.motionJellyDone;
+    motionPressBounce = fresh.motionPressBounce;
+    motionLikeBounce = fresh.motionLikeBounce;
+    motionDockTiming = fresh.motionDockTiming;
+    motionSkeletonFade = fresh.motionSkeletonFade;
+    motionSwipeThreshold = fresh.motionSwipeThreshold;
+    motionLongPressConfirm = fresh.motionLongPressConfirm;
+    motionGlassWave = fresh.motionGlassWave;
+    motionRadarLoading = fresh.motionRadarLoading;
+    motionInkIndicator = fresh.motionInkIndicator;
+    motionJellyRefresh = fresh.motionJellyRefresh;
+    motionEmptyGuide = fresh.motionEmptyGuide;
+    motionGravityLevel = fresh.motionGravityLevel;
+    motionLoadingStyle = fresh.motionLoadingStyle;
     separateSearchButton = fresh.separateSearchButton;
     separateSearchSide = fresh.separateSearchSide;
     showSearchTab = fresh.showSearchTab;
@@ -600,7 +833,38 @@ class AppSettings {
     preloadTier = fresh.preloadTier;
   }
 
+  /// 动效板块恢复默认：只动动效项（含减动画/转场/振动刻度），
+  /// 玻璃档位等质感项不动。
+  void resetMotion() {
+    final fresh = AppSettings();
+    reduceMotion = fresh.reduceMotion;
+    pageTransition = fresh.pageTransition;
+    haptics = fresh.haptics;
+    hapticIntensity = fresh.hapticIntensity;
+    motionFlipCounter = fresh.motionFlipCounter;
+    motionJellyDone = fresh.motionJellyDone;
+    motionPressBounce = fresh.motionPressBounce;
+    motionLikeBounce = fresh.motionLikeBounce;
+    motionDockTiming = fresh.motionDockTiming;
+    motionSkeletonFade = fresh.motionSkeletonFade;
+    motionSwipeThreshold = fresh.motionSwipeThreshold;
+    motionLongPressConfirm = fresh.motionLongPressConfirm;
+    motionGlassWave = fresh.motionGlassWave;
+    motionRadarLoading = fresh.motionRadarLoading;
+    motionInkIndicator = fresh.motionInkIndicator;
+    motionJellyRefresh = fresh.motionJellyRefresh;
+    motionEmptyGuide = fresh.motionEmptyGuide;
+    motionGravityLevel = fresh.motionGravityLevel;
+    motionLoadingStyle = fresh.motionLoadingStyle;
+  }
+
   Map<String, Object?> toJson() => {
+    ...unknownKeys,
+    ..._knownToJson(),
+    'schemaVersion': schemaVersion,
+  };
+
+  Map<String, Object?> _knownToJson() => {
     'themeMode': themeMode,
     'seedColor': seedColor,
     'colorStyle': colorStyle,
@@ -612,6 +876,21 @@ class AppSettings {
     'haptics': haptics,
     'hapticIntensity': hapticIntensity,
     'hapticsExplicit': hapticsExplicit,
+    'motionFlipCounter': motionFlipCounter,
+    'motionJellyDone': motionJellyDone,
+    'motionPressBounce': motionPressBounce,
+    'motionLikeBounce': motionLikeBounce,
+    'motionDockTiming': motionDockTiming,
+    'motionSkeletonFade': motionSkeletonFade,
+    'motionSwipeThreshold': motionSwipeThreshold,
+    'motionLongPressConfirm': motionLongPressConfirm,
+    'motionGlassWave': motionGlassWave,
+    'motionRadarLoading': motionRadarLoading,
+    'motionInkIndicator': motionInkIndicator,
+    'motionJellyRefresh': motionJellyRefresh,
+    'motionEmptyGuide': motionEmptyGuide,
+    'motionGravityLevel': motionGravityLevel,
+    'motionLoadingStyle': motionLoadingStyle,
     'separateSearchButton': separateSearchButton,
     'separateSearchSide': separateSearchSide,
     'defaultTab': defaultTab,
@@ -629,6 +908,9 @@ class AppSettings {
     'autoCheckUpdates': autoCheckUpdates,
     'allowPrereleaseUpdates': allowPrereleaseUpdates,
     'ignoredUpdateTags': Map.of(ignoredUpdateTags),
+    'repoTagRegex': Map.of(repoTagRegex),
+    'repoForcePrerelease': Map.of(repoForcePrerelease),
+    'parallelDownloads': parallelDownloads,
     'hideUpdateHints': hideUpdateHints,
     'autoInstall': autoInstall,
     'installMethod': installMethod,
@@ -690,11 +972,15 @@ class AppSettings {
     'preloadPages': preloadPages,
     'downloadThreads': downloadThreads,
     'backgroundAutoUpdate': backgroundAutoUpdate,
+    'updateNotifications': updateNotifications,
     'useBuiltInBrowser': useBuiltInBrowser,
     'translationSearch': translationSearch,
     'browserTranslate': browserTranslate,
     'twoColumnLayout': twoColumnLayout,
     'onlyAndroidApk': onlyAndroidApk,
+    'searchThesaurus': searchThesaurus,
+    'searchMultilingual': searchMultilingual,
+    'searchFuzzy': searchFuzzy,
     'personalizedRecommend': personalizedRecommend,
     'fullReleaseNotesInReco': fullReleaseNotesInReco,
     'swipeChartMode': swipeChartMode,
@@ -702,6 +988,11 @@ class AppSettings {
     'swipeShowChart': swipeShowChart,
     'swipeShowDetail': swipeShowDetail,
     'swipeShowTopics': swipeShowTopics,
+    // 新状态源落盘（按全序排列）；旧 bool 上面双写保留。
+    'swipeShownBlocks': [
+      for (final id in swipeBlockOrder)
+        if (swipeShownBlocks.contains(id)) id,
+    ],
     'swipeBlockOrder': swipeBlockOrder,
     'sidebarExpanded': sidebarExpanded,
     'showFloatingTopButtons': showFloatingTopButtons,
@@ -743,6 +1034,9 @@ class AppSettings {
     'translateEngineDisabled': translateEngineDisabled,
     'language': language,
     'translateTarget': translateTarget,
+    'aiTranslateEnabled': aiTranslateEnabled,
+    'aiBaseUrl': aiBaseUrl,
+    'aiModel': aiModel,
     'onboardingDone': onboardingDone,
     'iconFrameMode': iconFrameMode,
     'iconFrameColor': iconFrameColor,
@@ -835,6 +1129,55 @@ class AppSettings {
                   : 2)
               .clamp(1, 3),
       hapticsExplicit: safeBool(j['hapticsExplicit']),
+      motionFlipCounter: j['motionFlipCounter'] is bool
+          ? safeBool(j['motionFlipCounter'])
+          : true,
+      motionJellyDone: j['motionJellyDone'] is bool
+          ? safeBool(j['motionJellyDone'])
+          : true,
+      motionPressBounce: j['motionPressBounce'] is bool
+          ? safeBool(j['motionPressBounce'])
+          : true,
+      motionLikeBounce: j['motionLikeBounce'] is bool
+          ? safeBool(j['motionLikeBounce'])
+          : true,
+      motionDockTiming: j['motionDockTiming'] is bool
+          ? safeBool(j['motionDockTiming'])
+          : true,
+      motionSkeletonFade: j['motionSkeletonFade'] is bool
+          ? safeBool(j['motionSkeletonFade'])
+          : true,
+      motionSwipeThreshold: j['motionSwipeThreshold'] is bool
+          ? safeBool(j['motionSwipeThreshold'])
+          : true,
+      motionLongPressConfirm: j['motionLongPressConfirm'] is bool
+          ? safeBool(j['motionLongPressConfirm'])
+          : false,
+      motionGlassWave: j['motionGlassWave'] is bool
+          ? safeBool(j['motionGlassWave'])
+          : false,
+      motionRadarLoading: j['motionRadarLoading'] is bool
+          ? safeBool(j['motionRadarLoading'])
+          : false,
+      motionInkIndicator: j['motionInkIndicator'] is bool
+          ? safeBool(j['motionInkIndicator'])
+          : false,
+      motionJellyRefresh: j['motionJellyRefresh'] is bool
+          ? safeBool(j['motionJellyRefresh'])
+          : false,
+      motionEmptyGuide: j['motionEmptyGuide'] is bool
+          ? safeBool(j['motionEmptyGuide'])
+          : false,
+      motionGravityLevel:
+          (j['motionGravityLevel'] is num
+                  ? (j['motionGravityLevel'] as num).toInt()
+                  : 0)
+              .clamp(0, 2),
+      motionLoadingStyle:
+          (j['motionLoadingStyle'] is num
+                  ? (j['motionLoadingStyle'] as num).toInt()
+                  : 0)
+              .clamp(0, 2),
       separateSearchButton: safeBool(j['separateSearchButton']),
       // 旧数据无字段/坏值一律默认右侧（原固定位置），不丢原布局。
       separateSearchSide: enumOr('separateSearchSide', const [
@@ -882,6 +1225,22 @@ class AppSettings {
                 '${e.key}': '${e.value}',
             }
           : const {},
+      repoTagRegex: j['repoTagRegex'] is Map
+          ? {
+              for (final e in (j['repoTagRegex'] as Map).entries)
+                if ('${e.value}'.trim().isNotEmpty)
+                  '${e.key}': '${e.value}'.trim(),
+            }
+          : const {},
+      repoForcePrerelease: j['repoForcePrerelease'] is Map
+          ? {
+              for (final e in (j['repoForcePrerelease'] as Map).entries)
+                if (e.value == true) '${e.key}': true,
+            }
+          : const {},
+      parallelDownloads: safeInt(j['parallelDownloads']) == 0
+          ? 3
+          : safeInt(j['parallelDownloads']).clamp(1, 5),
       hideUpdateHints: safeBool(j['hideUpdateHints']),
       autoInstall: j['autoInstall'] is bool ? safeBool(j['autoInstall']) : true,
       // 旧字段 signatureUnverifiedAllowFirstInstall 已删除：首装无法验证直接放行是默认功能，无开关，旧值忽略。
@@ -1055,7 +1414,7 @@ class AppSettings {
       loginPatImport: j['loginPatImport'] is bool
           ? safeBool(j['loginPatImport'])
           : true,
-      // 预加载四档：新字段优先；旧存档/旧备份只有开关+页数
+      // 预加载六档：新字段优先；旧存档/旧备份只有开关+页数
       // 时按 关→关闭、开+1→均衡、开+2/3→极速 迁移，不丢
       // 用户选择；全缺字段（全新/更旧）默认均衡。
       preloadTier: j['preloadTier'] is num
@@ -1078,6 +1437,7 @@ class AppSettings {
           (j['downloadThreads'] is num ? safeInt(j['downloadThreads']) : 16)
               .clamp(1, 128),
       backgroundAutoUpdate: safeBool(j['backgroundAutoUpdate']),
+      updateNotifications: safeBool(j['updateNotifications']),
       useBuiltInBrowser: j['useBuiltInBrowser'] is bool
           ? safeBool(j['useBuiltInBrowser'])
           : true,
@@ -1099,7 +1459,14 @@ class AppSettings {
       twoColumnDefaultApplied: true,
       onlyAndroidApk: j['onlyAndroidApk'] is bool
           ? safeBool(j['onlyAndroidApk'])
+          : !Platform.isWindows,
+      searchThesaurus: j['searchThesaurus'] is bool
+          ? safeBool(j['searchThesaurus'])
           : true,
+      searchMultilingual: j['searchMultilingual'] is bool
+          ? safeBool(j['searchMultilingual'])
+          : true,
+      searchFuzzy: j['searchFuzzy'] is bool ? safeBool(j['searchFuzzy']) : true,
       lockPortrait: j['lockPortrait'] is bool
           ? safeBool(j['lockPortrait'])
           : false,
@@ -1167,13 +1534,18 @@ class AppSettings {
       swipeShowTopics: j['swipeShowTopics'] is bool
           ? safeBool(j['swipeShowTopics'])
           : true,
+      // 新存档有 shown set 直读为准；旧存档缺失走上面
+      // 四 bool+模式迁移（构造器内），旧字段不丢。
+      swipeShownBlocks: j['swipeShownBlocks'] is List
+          ? storedIds('swipeShownBlocks')
+          : null,
       swipeBlockOrder: storedIds('swipeBlockOrder'),
-      // 默认关一次性迁移：旧存档无标记时强制关（旧默认 true
-      // 已落盘、只改构造默认值对老用户不生效）；标记落盘后
-      // 用户在设置手动开以显式值持久化，永不顶回。
       sidebarExpanded: j['sidebarExpanded'] is bool
           ? safeBool(j['sidebarExpanded'])
           : true,
+      // 默认关一次性迁移：旧存档无标记时强制关（旧默认 true
+      // 已落盘、只改构造默认值对老用户不生效）；标记落盘后
+      // 用户在设置手动开以显式值持久化，永不顶回。
       showFloatingTopButtons:
           safeBool(j['floatingTopButtonsDefaultOffApplied']) &&
               j['showFloatingTopButtons'] is bool
@@ -1279,20 +1651,22 @@ class AppSettings {
       deletePackageAfterInstall: j['deletePackageAfterInstall'] is bool
           ? safeBool(j['deletePackageAfterInstall'])
           : true,
-      tabBarTranslate: safeBool(j['tabBarTranslate']),
+      tabBarTranslate: j['tabBarTranslate'] is bool
+          ? safeBool(j['tabBarTranslate'])
+          : true, // 缺字段默认开；存量显式值（含手动关）原样尊重
       translateEngineOrder:
           (j['translateEngineOrder'] is List
                   ? j['translateEngineOrder'] as List
                   : const [])
               .whereType<String>()
-              .where(defaultTranslateEngineOrder.contains)
+              .where(allTranslateEngines.contains)
               .toList(),
       translateEngineDisabled:
           (j['translateEngineDisabled'] is List
                   ? j['translateEngineDisabled'] as List
                   : const [])
               .whereType<String>()
-              .where(defaultTranslateEngineOrder.contains)
+              .where(allTranslateEngines.contains)
               .toList(),
       language: enumOr('language', uiLanguageSettingValues, 'system'),
       translateTarget: enumOr(
@@ -1302,6 +1676,9 @@ class AppSettings {
       ),
       // 缺字段不跳过引导（审计 P0）：只有显式完成标记才算
       // 看过；全新/旧数据/导入缺字段都走引导页明示风险。
+      aiTranslateEnabled: j['aiTranslateEnabled'] == true,
+      aiBaseUrl: safeStr(j['aiBaseUrl']),
+      aiModel: safeStr(j['aiModel']),
       onboardingDone: j['onboardingDone'] == true,
       iconFrameMode:
           (j['iconFrameMode'] is num ? safeInt(j['iconFrameMode']) : 1).clamp(
@@ -1314,6 +1691,25 @@ class AppSettings {
           .where(pickCriteria.containsKey)
           .toList(),
     );
+    // 未知键保留：本版不认识的键（新版新增设置）原样存下
+    // 回写，降级打开再保存不丢；上限 128 键防坏备份塞爆。
+    final knownKeys = settings._knownToJson().keys.toSet();
+    settings.unknownKeys = {
+      for (final e in j.entries.take(512))
+        if (!knownKeys.contains(e.key) &&
+            e.key != 'schemaVersion' &&
+            !removedSettingsKeys.contains(e.key))
+          e.key: e.value,
+    };
+    if (settings.unknownKeys.length > 128) {
+      settings.unknownKeys = Map.fromEntries(
+        settings.unknownKeys.entries.take(128),
+      );
+    }
+    final storedSchema = j['schemaVersion'];
+    settings.schemaVersion = storedSchema is num && storedSchema > 0
+        ? storedSchema.toInt()
+        : settingsSchemaVersion;
     // 存档载入/备份导入即同步镜像总开关到加速选线层：
     // 总开关关时加速不得漏用内置镜像（真直连）。
     Accelerator.instance.setMirrorMasterEnabled(settings.mirrorEnabled);

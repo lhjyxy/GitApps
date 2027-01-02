@@ -31,6 +31,7 @@ import 'glyphs.dart';
 import 'installed.dart';
 import 'link_open.dart';
 import 'onboarding.dart';
+import 'panel_edit.dart';
 import 'pages.dart';
 import 'profile.dart';
 import 'swipe_feed.dart';
@@ -3241,6 +3242,91 @@ class _SettingsPageState extends State<SettingsPage> {
           value: settings.reduceMotion,
           onChanged: (v) => _update((s) => s.reduceMotion = v),
         ),
+        // 动效低风险子集（与安卓同源）：只列 Windows 已
+        // 接线项，未接线的波浪/雷达/墨滴不放假开关。
+        _switchRow(
+          glyph: AppGlyphs.refresh,
+          title: tr('下载百分比翻牌计数', 'Flip download percent'),
+          subtitle: tr('百分比数字翻牌过渡，默认开', 'Percent digits flip, on by default'),
+          value: settings.motionFlipCounter,
+          onChanged: (v) => _update((s) => s.motionFlipCounter = v),
+        ),
+        _switchRow(
+          glyph: AppGlyphs.download,
+          title: tr('下载完成果冻颤动', 'Jelly on download done'),
+          subtitle: tr(
+            '完成/校验阶段进度条弹性颤动一次，默认开',
+            'Progress bar jelly once on done, on by default',
+          ),
+          value: settings.motionJellyDone,
+          onChanged: (v) => _update((s) => s.motionJellyDone = v),
+        ),
+        _switchRow(
+          glyph: AppGlyphs.compass,
+          title: tr('按钮按压回弹', 'Press bounce'),
+          subtitle: tr(
+            '侧边操作按钮按压缩放回弹，默认开',
+            'Side action press bounce, on by default',
+          ),
+          value: settings.motionPressBounce,
+          onChanged: (v) => _update((s) => s.motionPressBounce = v),
+        ),
+        _switchRow(
+          glyph: AppGlyphs.star,
+          title: tr('点赞/收藏/星标弹跳', 'Like/favorite/star bounce'),
+          subtitle: tr(
+            '选中时分层弹跳，默认开',
+            'Layered bounce when filled, on by default',
+          ),
+          value: settings.motionLikeBounce,
+          onChanged: (v) => _update((s) => s.motionLikeBounce = v),
+        ),
+        _switchRow(
+          glyph: AppGlyphs.refresh,
+          title: tr('骨架交叉淡化', 'Skeleton cross-fade'),
+          subtitle: tr(
+            '加载骨架到真内容淡化过渡，默认开',
+            'Skeleton to content cross-fade, on by default',
+          ),
+          value: settings.motionSkeletonFade,
+          onChanged: (v) => _update((s) => s.motionSkeletonFade = v),
+        ),
+        _switchRow(
+          glyph: AppGlyphs.compass,
+          title: tr('刷项目灵敏阈值', 'Swipe sensitive threshold'),
+          subtitle: tr(
+            '拖过 10% 页高换卡；关为 18%',
+            'Commit at 10% page height; off is 18%',
+          ),
+          value: settings.motionSwipeThreshold,
+          onChanged: (v) => _update((s) => s.motionSwipeThreshold = v),
+        ),
+        _switchRow(
+          glyph: AppGlyphs.info,
+          title: tr('长按确认防误触', 'Hold to confirm'),
+          subtitle: tr(
+            '危险确认改长按，默认关',
+            'Destructive confirms need hold, off by default',
+          ),
+          value: settings.motionLongPressConfirm,
+          onChanged: (v) => _update((s) => s.motionLongPressConfirm = v),
+        ),
+        _switchRow(
+          glyph: AppGlyphs.info,
+          title: tr('空态入场引导', 'Empty-state entrance'),
+          subtitle: tr('空状态轻入场动画，默认关', 'Empty state entrance, off by default'),
+          value: settings.motionEmptyGuide,
+          onChanged: (v) => _update((s) => s.motionEmptyGuide = v),
+        ),
+        DecorationListItem(
+          leading: const GlyphIcon(AppGlyphs.refresh),
+          title: Text(tr('恢复动效默认', 'Restore motion defaults')),
+          subtitle: Text(
+            tr('只恢复动效项，不动其他设置', 'Motion only, other settings untouched'),
+          ),
+          trailing: const GlassChevron(),
+          onPressed: () => _update((s) => s.resetMotion()),
+        ),
         DecorationListItem(
           leading: const GlyphIcon(AppGlyphs.info),
           title: Text(tr('大字号封顶', 'Large font size cap')),
@@ -5079,7 +5165,12 @@ class AboutPage extends StatelessWidget {
     return SyncedTwoPaneSections(
       children: [
         Padding(
-          padding: const EdgeInsets.fromLTRB(12, 8, 16, 4),
+          padding: EdgeInsets.fromLTRB(
+            AppPageMetrics.horizontal,
+            8,
+            AppPageMetrics.horizontal,
+            4,
+          ),
           child: GlassSurface(
             radius: AppCorner.xl,
             padding: const EdgeInsets.all(12),
@@ -5218,7 +5309,12 @@ class AboutPage extends StatelessWidget {
                     ? ' ${(download.downloaded * 100 ~/ download.total).clamp(0, 100)}%'
                     : '';
                 return Padding(
-                  padding: const EdgeInsets.fromLTRB(12, 4, 16, 8),
+                  padding: EdgeInsets.fromLTRB(
+                    AppPageMetrics.horizontal,
+                    4,
+                    AppPageMetrics.horizontal,
+                    8,
+                  ),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
@@ -5370,117 +5466,352 @@ class AboutPage extends StatelessWidget {
   }
 }
 
-/// 刷项目板块仪表盘编辑（组件库 PrismReorderableListView +
-/// SortModeScope/SortableItem 拖动排序，开关增删板块）。
-/// 刷项目顶部「修改」入口（淡入层）。
+/// 刷项目板块仪表盘编辑（15 块）：通用 PanelEditPage
+/// （真实预览卡长按拖排序、右上减号移除、下方「可
+/// 添加」加号加回、右上对勾完成、抖动）。预览用刷
+/// 项目卡同款件与示例数据，所见形态与实际渲染一致；
+/// 顺序/显隐即时落盘，增删只走这里（设置冗余开关
+/// 已删）。刷项目顶部「修改」入口同此页。
 Widget swipeBlockEditPage(AppState state) => _SwipeBlockEditPage(state: state);
 
-class _SwipeBlockEditPage extends StatefulWidget {
+class _SwipeBlockEditPage extends StatelessWidget {
   const _SwipeBlockEditPage({required this.state});
   final AppState state;
-  @override
-  State<_SwipeBlockEditPage> createState() => _SwipeBlockEditPageState();
-}
-
-class _SwipeBlockEditPageState extends State<_SwipeBlockEditPage>
-    with SingleTickerProviderStateMixin {
-  late final _jitter = AnimationController(
-    vsync: this,
-    duration: const Duration(milliseconds: 140),
-  )..repeat(reverse: true);
-  @override
-  void dispose() {
-    _jitter.dispose();
-    super.dispose();
-  }
-
-  AppState get state => widget.state;
-  String _name(String id) => switch (id) {
-    'stats' => tr('关键数字', 'Key stats'),
-    'chart' => tr('数据板块', 'Data panel'),
-    'detail' => tr('详细格', 'Detail grid'),
-    _ => tr('标签', 'Topics'),
-  };
-  bool _shown(String id) => switch (id) {
-    'stats' => state.settings.swipeShowStats,
-    'chart' => state.settings.swipeShowChart,
-    'detail' => state.settings.swipeShowDetail,
-    _ => true,
-  };
-  void _setShown(String id, bool v) {
-    state.updateSettings((s) {
-      switch (id) {
-        case 'stats':
-          s.swipeShowStats = v;
-        case 'chart':
-          s.swipeShowChart = v;
-        case 'detail':
-          s.swipeShowDetail = v;
-      }
-    });
-    setState(() {});
-  }
 
   @override
   Widget build(BuildContext context) {
-    final order = state.settings.swipeBlockOrder;
-    return PrismScaffold(
-      showTopButton: false,
-      bar: prismBar(
-        context,
-        AppBar(
-          leading: const GlassBackButton(),
-          title: Text(tr('刷项目板块编辑', 'Edit swipe panels')),
-        ),
-      ),
-      body: SortModeScope(
-        sorting: true,
-        child: PrismReorderableListView(
-          padding: EdgeInsets.fromLTRB(
-            16,
-            context.contentTopPadding,
-            16,
-            32 + context.bottomInset,
+    final s = state.settings;
+    Widget statPreview(List<(String, String)> cells, int columns) =>
+        RepoStatGrid(cells: cells, columns: columns);
+    int cols(BuildContext context) =>
+        MediaQuery.sizeOf(context).width > 520 ? 4 : 2;
+    TextStyle label(BuildContext context) => AppTextStyle.footnote
+        .of(context)
+        .copyWith(color: context.colorScheme.onSurfaceVariant);
+    Widget chips(BuildContext context, List<String> labels) => Wrap(
+      spacing: 10,
+      runSpacing: 6,
+      children: [
+        for (final t in labels)
+          GlassSurface(
+            layer: GlassLayer.control,
+            radius: 999,
+            color: context.colorScheme.surfaceContainerHighest,
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+            child: Text(
+              t,
+              style: AppTextStyle.caption2
+                  .of(context)
+                  .copyWith(color: context.colorScheme.onSurfaceVariant),
+            ),
           ),
-          itemCount: order.length,
-          proxyDecorator: (child, index, animation) => child,
-          onReorderItem: (oldIndex, newIndex) {
-            state.updateSettings((s) {
-              final list = List.of(s.swipeBlockOrder);
-              final item = list.removeAt(oldIndex);
-              list.insert(newIndex.clamp(0, list.length), item);
-              s.swipeBlockOrder = list;
-            });
-            setState(() {});
-          },
-          itemBuilder: (context, index) {
-            final id = order[index];
-            return SortableItem(
-              key: ValueKey(id),
-              index: index,
-              child: AnimatedBuilder(
-                animation: _jitter,
-                builder: (_, child) => Transform.rotate(
-                  angle:
-                      (_jitter.value - 0.5) * 0.012 * (index.isEven ? 1 : -1),
-                  child: child,
+      ],
+    );
+    Widget usersPreview(BuildContext context, String name) => Row(
+      children: [
+        Text(name, style: label(context)),
+        const SizedBox(width: AppSpace.sm),
+        for (var i = 0; i < 5; i++)
+          Padding(
+            padding: const EdgeInsets.only(right: 4),
+            child: GlassSurface(
+              layer: GlassLayer.control,
+              radius: AppCorner.sm,
+              color: context.colorScheme.surfaceContainerHighest,
+              padding: const EdgeInsets.all(4),
+              child: const GlyphIcon(AppGlyphs.person, size: 16),
+            ),
+          ),
+      ],
+    );
+    PanelEditItem item(
+      String id,
+      String zh,
+      String en,
+      WidgetBuilder preview,
+    ) => PanelEditItem(
+      id: id,
+      name: tr(zh, en),
+      glyph: AppGlyphs.compass,
+      preview: preview,
+    );
+    return PanelEditPage(
+      title: tr('刷项目板块编辑', 'Edit swipe panels'),
+      reduceMotion: s.reduceMotion,
+      order: s.swipeBlockOrder,
+      shown: s.swipeShownBlocks,
+      onChanged: (order, shown) {
+        state.updateSettings((s) {
+          s.swipeBlockOrder = order;
+          s.swipeShownBlocks = shown;
+        });
+      },
+      items: [
+        item(
+          'topics',
+          '标签',
+          'Topics',
+          (context) =>
+              chips(context, const ['flutter', 'android', 'open-source']),
+        ),
+        item(
+          'stats',
+          '关键数字',
+          'Key stats',
+          (context) => statPreview([
+            (tr('下载', 'Downloads'), '12.3k'),
+            ('★ ${tr('星标', 'Stars')}', '1,234'),
+            (tr('最新', 'Latest'), 'v1.8.0'),
+            (tr('更新', 'Updated'), '2027-01-01'),
+          ], cols(context)),
+        ),
+        item(
+          'activity',
+          '活跃曲线',
+          'Activity chart',
+          (context) => SizedBox(
+            height: 96,
+            child: LineChart.monotone(
+              values: const [12, 18, 16, 26, 34, 31, 45, 58, 72, 96],
+              revision: 0,
+              capacity: 5,
+              minScale: 96,
+              color: context.colorScheme.primary,
+            ),
+          ),
+        ),
+        item(
+          'downloads',
+          '各版本下载',
+          'Downloads by version',
+          (context) => Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(tr('各版本下载量', 'Downloads by version'), style: label(context)),
+              const SizedBox(height: AppSpace.xs),
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  for (final h in const [14.0, 22.0, 30.0, 44.0])
+                    Padding(
+                      padding: const EdgeInsets.only(right: 10),
+                      child: GlassSurface(
+                        layer: GlassLayer.control,
+                        radius: 3,
+                        color: context.colorScheme.primary,
+                        padding: EdgeInsets.zero,
+                        child: SizedBox(width: 18, height: h),
+                      ),
+                    ),
+                ],
+              ),
+              Text(
+                'v1.6 1.2k · v1.7 3.4k · v1.8 8.9k',
+                style: AppTextStyle.caption1
+                    .of(context)
+                    .copyWith(color: context.colorScheme.onSurfaceVariant),
+              ),
+            ],
+          ),
+        ),
+        item(
+          'languages',
+          '语言占比',
+          'Languages',
+          (context) => Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              ProportionBar(
+                segments: [
+                  (value: 720, color: context.colorScheme.primary),
+                  (value: 180, color: context.colorScheme.tertiary),
+                  (value: 100, color: context.colorScheme.secondary),
+                ],
+              ),
+              const SizedBox(height: AppSpace.xs),
+              Text(
+                'Dart 72% · Kotlin 18% · ${tr('其他', 'Other')} 10%',
+                style: AppTextStyle.caption1
+                    .of(context)
+                    .copyWith(color: context.colorScheme.onSurfaceVariant),
+              ),
+            ],
+          ),
+        ),
+        item(
+          'contributors',
+          '贡献者',
+          'Contributors',
+          (context) => usersPreview(context, tr('贡献者', 'Contributors')),
+        ),
+        item(
+          'health',
+          '资料完整度',
+          'Profile completeness',
+          (context) => Text(
+            tr('资料完整度 86%', 'Profile completeness 86%'),
+            style: label(context),
+          ),
+        ),
+        item(
+          'detail',
+          '详细格',
+          'Detail grid',
+          (context) => statPreview([
+            (tr('许可证', 'License'), 'GPL-3.0'),
+            (tr('语言', 'Language'), 'Dart'),
+            (tr('安装包大小', 'Package size'), '24 MB'),
+            (tr('仓库类型', 'Type'), tr('主仓库', 'Original')),
+          ], cols(context)),
+        ),
+        item(
+          'notes',
+          '更新公告',
+          'Release notes',
+          (context) => Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                tr('最新更新公告 v1.8.0', 'Latest release notes v1.8.0'),
+                style: label(context),
+              ),
+              const SizedBox(height: AppSpace.xs),
+              Text(
+                tr(
+                  '本版修复与改进说明，公告按排版渲染显示……',
+                  'Fixes and improvements, rendered with formatting…',
                 ),
-                child: DecorationListItem(
-                  leading: const GlyphIcon(AppGlyphs.compass),
-                  title: Text(_name(id)),
-                  subtitle: Text(
-                    tr('拖动排序，开关增删', 'Drag to reorder, toggle to add/remove'),
-                  ),
-                  trailing: Switch(
-                    value: _shown(id),
-                    onChanged: id == 'topics' ? null : (v) => _setShown(id, v),
-                  ),
+                style: AppTextStyle.footnote.of(context),
+                maxLines: 3,
+              ),
+            ],
+          ),
+        ),
+        item(
+          'reason',
+          '推荐理由',
+          'Why recommended',
+          (context) => Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(tr('推荐理由', 'Why recommended'), style: label(context)),
+              const SizedBox(height: AppSpace.xs),
+              Text(
+                tr('有安卓安装包，可直接下载安装；热门软件', 'Android package available; popular'),
+                style: AppTextStyle.footnote.of(context),
+                maxLines: 2,
+              ),
+            ],
+          ),
+        ),
+        item(
+          'author',
+          '作者信息',
+          'Author',
+          (context) => Row(
+            children: [
+              GlassSurface(
+                layer: GlassLayer.control,
+                radius: AppCorner.md,
+                color: context.colorScheme.surfaceContainerHighest,
+                padding: const EdgeInsets.all(10),
+                child: const GlyphIcon(AppGlyphs.person, size: 20),
+              ),
+              const SizedBox(width: AppSpace.sm),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('lhjyxy', style: AppTextStyle.body.of(context)),
+                    Text(
+                      tr('仓库 12 · 关注者 345', '12 repos · 345 followers'),
+                      style: label(context),
+                    ),
+                  ],
                 ),
               ),
-            );
-          },
+            ],
+          ),
         ),
-      ),
+        item(
+          'assets',
+          '最新版资产',
+          'Latest release assets',
+          (context) => Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(tr('最新版资产', 'Latest release assets'), style: label(context)),
+              const SizedBox(height: AppSpace.xs),
+              for (final name in const [
+                'app-arm64-v8a-release.apk',
+                'app-universal-release.apk',
+              ])
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 2),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          name,
+                          style: AppTextStyle.footnote.of(context),
+                          maxLines: 2,
+                          softWrap: true,
+                        ),
+                      ),
+                      Text('24 MB · ↓1.2k', style: label(context)),
+                    ],
+                  ),
+                ),
+            ],
+          ),
+        ),
+        item(
+          'watchers',
+          '关注者',
+          'Watchers',
+          (context) => usersPreview(context, tr('关注者', 'Watchers')),
+        ),
+        item(
+          'webstats',
+          '仓库统计',
+          'Repository stats',
+          (context) => Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(tr('仓库统计', 'Repository stats'), style: label(context)),
+              Text(
+                tr(
+                  '提交 1,234 · 分支 12 · 发布 30',
+                  '1,234 commits · 12 branches · 30 releases',
+                ),
+                style: AppTextStyle.footnote.of(context),
+                maxLines: 2,
+                softWrap: true,
+              ),
+            ],
+          ),
+        ),
+        item(
+          'community',
+          '合并请求与讨论',
+          'Pull requests & discussions',
+          (context) => Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                tr('合并请求与讨论', 'Pull requests & discussions'),
+                style: label(context),
+              ),
+              Text(
+                'PR #12 Fix search recall',
+                style: AppTextStyle.footnote.of(context),
+                maxLines: 2,
+                softWrap: true,
+              ),
+            ],
+          ),
+        ),
+      ],
     );
   }
 }

@@ -9,7 +9,7 @@ library;
 import 'api.dart';
 import 'models.dart';
 
-/// 仅安卓 APK 过滤：已知有包或未知保留，已知无包隐藏。
+/// 仅安卓 APK 过滤：只留已确认有包，核实中不误放行。
 /// 过滤后为空不等于加载失败，调用方显示空态。
 List<Repo> filterSwipeItems(List<Repo> items, {required bool onlyAndroidApk}) {
   // 去重保序（大小写不敏感）：种子来自多分类发现缓存，
@@ -18,7 +18,7 @@ List<Repo> filterSwipeItems(List<Repo> items, {required bool onlyAndroidApk}) {
   return [
     for (final e in items)
       if (seen.add(e.fullName.toLowerCase()) &&
-          (!onlyAndroidApk || e.hasAndroidInstaller || e.installerUnknown))
+          (!onlyAndroidApk || e.hasAndroidInstaller))
         e,
   ];
 }

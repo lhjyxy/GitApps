@@ -66,7 +66,7 @@ bool shouldTranslateBrowserPage(String url, {required bool translateOn}) =>
 bool browserToolbarVisibleForKeyboard(double keyboardInset) =>
     keyboardInset <= 80;
 
-const browserWatchdogStallAfter = Duration(seconds: 15);
+const browserWatchdogStallAfter = Duration(seconds: 8);
 const browserWatchdogUsableProgress = 80;
 
 bool browserWatchdogShouldShow({
@@ -226,9 +226,41 @@ const browserLoginDictJs = r'''
     'Incorrect username or password.':'用户名或密码不正确。',
     'Device code':'设备代码','Enter code':'输入代码',
     'Congratulations, you are all set!':'恭喜，授权完成！',
-    'Your device is now connected.':'设备已连接。'
+    'Your device is now connected.':'设备已连接。',
+    'Enter the code displayed on your device':'输入设备上显示的代码',
+    'Enter the code shown on your device':'输入设备上显示的代码',
+    'GitApps by lhjyxy':'lhjyxy 的 GitApps',
+    'wants to access your GitHub account':'想访问你的 GitHub 账号',
+    'Authorize application':'授权应用',
+    'This application will be able to':'此应用将能够',
+    'Read your public information':'读取你的公开信息',
+    'Access public repositories':'访问公开仓库',
+    'You are being redirected':'正在跳转',
+    'Please wait':'请稍候',
+    'Something went wrong':'出了点问题',
+    'Please try again':'请重试',
+    'The code you entered is incorrect':'你输入的代码不正确',
+    'This code has expired':'此代码已过期',
+    'Rate limit exceeded':'请求过于频繁',
+    'Verify your identity':'验证你的身份',
+    'Confirm your password':'确认密码',
+    'Sign in':'登录','Next':'下一步','Back':'返回','Done':'完成',
+    'Email address':'邮箱地址','Or':'或','and':'和',
+    'By continuing, you agree to':'继续即表示你同意',
+    'Terms of Service':'服务条款','Privacy Policy':'隐私政策',
+    'Forgot your password?':'忘记密码？',
+    'Need help?':'需要帮助？','Contact support':'联系支持'
   };
-  function tr(t){var k=t.trim();return dict[k]?t.replace(k,dict[k]):null;}
+  // 最长键优先子串替换：提示文案常与其它词同节点，
+  // 整段精确匹配会漏译（提示没翻译根因）。
+  var keys=Object.keys(dict).sort(function(a,b){return b.length-a.length;});
+  function tr(t){
+    var out=t,hit=false;
+    for(var i=0;i<keys.length;i++){
+      if(out.indexOf(keys[i])>=0){out=out.split(keys[i]).join(dict[keys[i]]);hit=true;}
+    }
+    return hit?out:null;
+  }
   var walker=document.createTreeWalker(document.body,NodeFilter.SHOW_TEXT);
   var n;while(n=walker.nextNode()){
     var p=n.parentElement;
@@ -669,6 +701,16 @@ class _BrowserPageState extends State<BrowserPage> {
           _loadFinished = true;
           _loadFailed = false;
           _syncWatchdog();
+          // 首帧译文兜底：进度 100 事件可能不发（拦截
+          // 转发/缓存页），加载完成即触发翻译/登录词典，
+          // 不等轮询。
+          if (_onCredentialPage && _translateOn) {
+            _evalJs(browserLoginDictJs);
+          } else if (_translateAllowedHere &&
+              _url.isNotEmpty &&
+              _translatedUrl != _url) {
+            _translatePage(auto: true);
+          }
         case 'loadError':
           // 主框架失败：凭据页立即出三出口，非凭据页不打扰
           // （判定在 browserWatchdogShouldShow 内收口）。
@@ -2210,49 +2252,51 @@ class _BrowserPageState extends State<BrowserPage> {
                 if (compact)
                   btn(Glyphs.more, tr('更多', 'More'), _showBottomMenu)
                 else ...[
-                btn(
-                  Glyphs.chevronBack,
-                  tr('后退', 'Back'),
-                  _canBack ? () => _channel?.invokeMethod('back') : null,
-                ),
-                btn(
-                  Glyphs.chevronForward,
-                  tr('前进', 'Move forward'),
-                  _canForward ? () => _channel?.invokeMethod('forward') : null,
-                ),
-                btn(
-                  loading ? AppGlyphs.pause : AppGlyphs.refresh,
-                  loading ? tr('停止加载', 'Stop loading') : tr('刷新', 'Refresh'),
-                  () {
-                    if (!loading) {
-                      _translatedUrl = '';
-                      _resetWatchdog();
-                    }
-                    _channel?.invokeMethod(loading ? 'stop' : 'reload');
-                  },
-                ),
-                btn(
-                  Glyphs.search,
-                  tr('查找页内文字', 'Find text on page'),
-                  _findInPage,
-                ),
-                // 可见翻译按钮：不是开关——未开启点按开启并翻译
-                // 本页，已开启点按刷新翻译（补译新界面/失败段落），
-                // 高亮表示已开启；恢复原文在菜单里。
-                btn(
-                  AppGlyphs.translate,
-                  _translating
-                      ? tr('翻译中…', 'Translating…')
-                      : _translateOn
-                      ? tr('刷新翻译', 'Refresh translation')
-                      : tr(
-                          '翻译本页为${Translator.instance.targetLabel}',
-                          'Translate page to ${Translator.instance.targetLabel}',
-                        ),
-                  _refreshTranslate,
-                  active: _translateOn,
-                ),
-                btn(Glyphs.more, tr('页面工具', 'Page tools'), _showBottomMenu),
+                  btn(
+                    Glyphs.chevronBack,
+                    tr('后退', 'Back'),
+                    _canBack ? () => _channel?.invokeMethod('back') : null,
+                  ),
+                  btn(
+                    Glyphs.chevronForward,
+                    tr('前进', 'Move forward'),
+                    _canForward
+                        ? () => _channel?.invokeMethod('forward')
+                        : null,
+                  ),
+                  btn(
+                    loading ? AppGlyphs.pause : AppGlyphs.refresh,
+                    loading ? tr('停止加载', 'Stop loading') : tr('刷新', 'Refresh'),
+                    () {
+                      if (!loading) {
+                        _translatedUrl = '';
+                        _resetWatchdog();
+                      }
+                      _channel?.invokeMethod(loading ? 'stop' : 'reload');
+                    },
+                  ),
+                  btn(
+                    Glyphs.search,
+                    tr('查找页内文字', 'Find text on page'),
+                    _findInPage,
+                  ),
+                  // 可见翻译按钮：不是开关——未开启点按开启并翻译
+                  // 本页，已开启点按刷新翻译（补译新界面/失败段落），
+                  // 高亮表示已开启；恢复原文在菜单里。
+                  btn(
+                    AppGlyphs.translate,
+                    _translating
+                        ? tr('翻译中…', 'Translating…')
+                        : _translateOn
+                        ? tr('刷新翻译', 'Refresh translation')
+                        : tr(
+                            '翻译本页为${Translator.instance.targetLabel}',
+                            'Translate page to ${Translator.instance.targetLabel}',
+                          ),
+                    _refreshTranslate,
+                    active: _translateOn,
+                  ),
+                  btn(Glyphs.more, tr('页面工具', 'Page tools'), _showBottomMenu),
                 ],
               ],
             ),
@@ -2364,7 +2408,12 @@ class _BrowserPageState extends State<BrowserPage> {
             SizedBox(height: context.contentTopPadding),
             // 地址胶囊：点按用统一输入弹窗改网址。
             Padding(
-              padding: const EdgeInsets.fromLTRB(12, 2, 12, 6),
+              padding: EdgeInsets.fromLTRB(
+                AppPageMetrics.horizontal,
+                2,
+                AppPageMetrics.horizontal,
+                6,
+              ),
               child: Row(
                 children: [
                   Expanded(
@@ -2381,7 +2430,12 @@ class _BrowserPageState extends State<BrowserPage> {
                         child: GlassSurface(
                           layer: GlassLayer.floating,
                           radius: AppCorner.lg,
-                          padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+                          padding: EdgeInsets.fromLTRB(
+                            AppPageMetrics.horizontal,
+                            8,
+                            AppPageMetrics.horizontal,
+                            8,
+                          ),
                           color: context.colorScheme.surfaceContainerHighest,
                           alignment: Alignment.centerLeft,
                           child: Text(
@@ -2435,21 +2489,21 @@ class _BrowserPageState extends State<BrowserPage> {
                             ),
                           )
                         : AndroidView(
-                      viewType: 'com.lhjyxy99.gitapps/webview',
-                      creationParams: {
-                        'url': widget.url,
-                        // 已知加速镜像域名+前缀：原生层据此拦截
-                        // 页内相对跳转到凭据路径并改回官方直连，
-                        // 无关站点同名路径不误拦（P1-3）。
-                        'mirrorSpecs': [
-                          for (final spec
-                              in Accelerator.instance.webMirrorSpecs())
-                            spec.encoded,
-                        ],
-                      },
-                      creationParamsCodec: const StandardMessageCodec(),
-                      onPlatformViewCreated: _onCreated,
-                    ),
+                            viewType: 'com.lhjyxy99.gitapps/webview',
+                            creationParams: {
+                              'url': widget.url,
+                              // 已知加速镜像域名+前缀：原生层据此拦截
+                              // 页内相对跳转到凭据路径并改回官方直连，
+                              // 无关站点同名路径不误拦（P1-3）。
+                              'mirrorSpecs': [
+                                for (final spec
+                                    in Accelerator.instance.webMirrorSpecs())
+                                  spec.encoded,
+                              ],
+                            },
+                            creationParamsCodec: const StandardMessageCodec(),
+                            onPlatformViewCreated: _onCreated,
+                          ),
                   ),
                   // 登录页看门狗三出口遮罩（卡死/失败才出）。
                   if (_watchdogShown) _watchdogOverlay(context),

@@ -36,10 +36,33 @@ class ChangelogEntry {
 /// 不写内部重构、不夸大未验证的功能。
 const changelogEntries = <ChangelogEntry>[
   ChangelogEntry(
+    version: '0.5.0',
+    versionCode: 116,
+    items: [
+      ('自 v0.4.0 以来的更新（Windows 版）', 'Since v0.4.0 (Windows)'),
+      (
+        '账号不再老掉：登录凭据完整保存并在过期前自动刷新，401 时自动刷新重试一次，刷新失败保留账号与凭据；旧登录需重新登录一次后才自动刷新',
+        'Sign-in no longer expires silently: the full credential is saved and refreshed before expiry, a 401 triggers one refresh-and-retry, and failures keep your account and credential; older sign-ins need one fresh sign-in before auto-refresh applies',
+      ),
+      (
+        '刷项目 15 个板块仪表盘编辑：长按拖排序、增删板块即时生效；动效设置（翻牌计数、果冻颤动、按压回弹、骨架淡化、长按确认等）统一在外观设置',
+        'Swipe feed 15-panel dashboard editing with drag reorder and instant add/remove; motion settings (flip counter, jelly, press bounce, skeleton fade, hold-to-confirm) live in Appearance',
+      ),
+      (
+        '渐进加载：发现、搜索、详情、相关推荐与刷项目加载多少显示多少，先到的先上屏、后到的追加不跳版；搜索词库/多语种/模糊纠错三开关、每应用更新规则（tag 正则与强制预览版）、自定义 AI 翻译（默认关，密钥只存本机）',
+        'Progressive loading across Discover, Search, details, Related and swipe feed: whatever arrives first shows first and later results append without jumping; thesaurus/multilingual/fuzzy search toggles, per-app update rules (tag regex and force pre-release), and optional custom AI translation (off by default, key stays on-device)',
+      ),
+      (
+        '设置存档升级不丢数据：新设置项自动迁移，侧边栏展开状态保留；安装程序与软件内版本号统一为 0.5.0',
+        'Settings upgrade without data loss: new options migrate automatically and sidebar state is kept; installer and in-app version are unified at 0.5.0',
+      ),
+    ],
+  ),
+  ChangelogEntry(
     version: '1.8.0.7',
     versionCode: 115,
     items: [
-      ('自 v1.8.0.6 以来的更新', 'Since v1.8.0.6'),
+      ('自 v0.4.0 以来的更新', 'Since v0.4.0'),
       (
         '下载排队：同时点多个下载自动按先后排队（FIFO），显示排在第几个，可取消排队；同一安装包不重复排队，详情页下载按钮不再禁用',
         'Download queue: starting several downloads queues them FIFO with your position shown and cancellation; the same package never queues twice and the detail-page download button stays enabled',
@@ -1747,8 +1770,8 @@ const changelogEntries = <ChangelogEntry>[
 /// - 当前版本忘了写条目时退回最近一条（测试会先拦下发版）。
 /// 上次正式版 versionCode（v1.8.0.6=114）：更新版配置页对比基准，
 /// 只讲本版相对上个正式版的增量，不重复已发布内容。
-const lastFormalVersionCode = 114;
-const lastFormalVersion = '1.8.0.6';
+const lastFormalVersionCode = 115;
+const lastFormalVersion = '0.4.0';
 
 /// 与上次正式版对比的汇总分组：(分组名, 条目)，条目与分组名
 /// 均为 (中文, English)。只写现在版本相对正式版的最终状态：
@@ -1757,8 +1780,16 @@ const lastFormalVersion = '1.8.0.6';
 /// 那一条，不要往下堆历史。
 const formalComparisonSummary = <((String, String), List<(String, String)>)>[
   (
-    ('自 v1.8.0.6 以来的更新', 'Since v1.8.0.6'),
+    ('自 v0.4.0 以来的更新', 'Since v0.4.0'),
     [
+      (
+        '账号保持登录：凭据完整保存、过期前自动刷新、401 自动刷新重试一次，失败保留账号',
+        'Sign-in kept: full credential saved, refreshed before expiry, one refresh-and-retry on 401, account kept on failure',
+      ),
+      (
+        '应用库与刷项目：15 板块仪表盘编辑、每应用更新规则；发现/搜索/详情渐进加载不跳版',
+        'Library and swipe feed: 15-panel dashboard editing and per-app update rules; progressive loading without layout jumps',
+      ),
       (
         '下载排队：同时点多个下载自动按先后排队，显示排在第几个，可取消；一键全部更新串行加队列，逐个更新不打架',
         'Download queue: several downloads queue FIFO with position shown and cancellation; update-all runs serially through the queue',

@@ -1,10 +1,18 @@
 // GitApps · 作者 lhjyxy99（雪鉴憬潜）· github.com/lhjyxy
 /// 刷项目（标签栏版）与相关推荐共用同一张卡代码
 /// （用户定版：两界面代码相同，以外面标签栏版为准；
-/// 组装厂模式只组装 prism 现成件）。排版收紧：
-/// 板块内边距/间距压缩，详细格补安装包大小/仓库类型
-/// （不显示主页），标签小玻璃胶囊一行至多 8 个。
-/// 字段口径两边一致：有就都显示、没有不占位不写「—」。
+/// 组装厂模式只组装 prism 现成件）。
+///
+/// 1.8.0.21 板块拆分：原 chart 数据板块内部 7 路拆为
+/// 独立板块（活跃曲线/各版本下载/语言占比/贡献者/
+/// 资料完整度/更新公告），补推荐理由/作者信息/最新版
+/// 资产/关注者，共 15 块可添加；默认启用=原四板块
+/// 展开，老用户视觉不变，新增默认关。按启用板块门控
+/// 取数（关掉的块不发请求不占配额），高度预算折叠
+/// 低优先块、弹性块唯一撑满、空块塌陷不占位。
+/// 更新公告走现有 MarkdownView 真渲染（不露 #/- 符号）
+/// 并按自动翻译设置翻译；曲线无数据自动换公告/其他
+/// 数据填满，不留大片空白骨架。
 library;
 
 import 'package:flutter/widgets.dart';
@@ -15,9 +23,11 @@ import '../engine/github_read.dart';
 import '../engine/models.dart';
 import '../engine/state.dart';
 import '../engine/swipe_layout.dart';
+import '../engine/translate.dart';
 import 'common.dart';
 import 'glyphs.dart';
 import 'l10n.dart';
+import 'markdown.dart';
 
 class RepoSwipeCard extends StatelessWidget {
   const RepoSwipeCard({
@@ -48,39 +58,26 @@ class RepoSwipeCard extends StatelessWidget {
   );
 
   @override
-  Widget build(BuildContext context) => _card(context);
-
-  Widget _card(BuildContext context) {
-    // 按卡可用尺寸分档（非整屏高）：矮屏/平板比例都对。
-    return LayoutBuilder(
-      builder: (context, constraints) => _cardSized(context, constraints),
-    );
-  }
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, constraints) => _cardSized(context, constraints),
+  );
 
   Widget _cardSized(BuildContext context, BoxConstraints constraints) {
     final scheme = context.colorScheme;
     final state = this.state;
     void openDetail() => onTap();
-    // 与相关推荐卡同一统计格排版（用户定版以第2种为准）。
-    Widget statGrid(List<(String, String)> cells, int columns) =>
-        RepoStatGrid(cells: cells, columns: columns);
-
     String date10(String v) => v.length >= 10 ? v.substring(0, 10) : v;
     final latest = item.latestTag.isEmpty
         ? date10(item.latestDate)
         : item.latestTag;
     final updated = date10(item.pushedAt);
-    // 字段统一口径（刷项目与相关推荐同一套卡）：有就都
-    // 显示、没有不占位不写「—」，两边排版间距一致。
     final heroCells = <(String, String)>[
       (tr('下载', 'Downloads'), formatCount(item.downloadCount)),
       ('★ ${tr('星标', 'Stars')}', formatCount(item.stars)),
       if (latest.isNotEmpty) (tr('最新', 'Latest'), latest),
       if (updated.isNotEmpty) (tr('更新', 'Updated'), updated),
     ];
-    // 派生/开放问题/安卓包/创建已删（用户定版不恢复）；
-    // 主页两边都不显示（用户定版）。详细格只留许可证/
-    // 语言/安装包大小/仓库类型，有才显示。
+    // 派生/开放问题/安卓包/创建/主页已删（用户定版不恢复）。
     final hint = state.settings.recoAssetHints[item.fullName.toLowerCase()];
     final sizeBytes = hint == null
         ? 0
@@ -88,8 +85,6 @@ class RepoSwipeCard extends StatelessWidget {
     final detailCells = <(String, String)>[
       if (item.licenseName.isNotEmpty) (tr('许可证', 'License'), item.licenseName),
       if (item.language.isNotEmpty) (tr('语言', 'Language'), item.language),
-      // 要下载的安装包大小（系统架构包优先，预取资产
-      // 提示；未知不占位，预取到达后卡片原地刷新补上）。
       if (sizeBytes > 0) (tr('安装包大小', 'Package size'), formatBytes(sizeBytes)),
       if (item.isFork != null)
         (
@@ -97,10 +92,6 @@ class RepoSwipeCard extends StatelessWidget {
           item.isFork! ? tr('派生仓库', 'Fork') : tr('主仓库', 'Original'),
         ),
     ];
-
-    // 三部分排版（用户定版）：顶部头部区铺满往旁边展开、
-    // 下部数据区（中间标签区改曲线图）、下部侧边操作栏；
-    // 横屏直接两部分左右分栏。
     final landscape = constraints.maxWidth > constraints.maxHeight;
     final header = Row(
       children: [
@@ -115,21 +106,16 @@ class RepoSwipeCard extends StatelessWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text(
+              ShrinkingTitle(
                 item.repoName,
                 style: AppTextStyle.title1.of(context),
-                maxLines: landscape ? 2 : 3,
-                softWrap: true,
+                maxWrapLines: 2,
               ),
-              // 仓库全名与作者分行显示，不挤一排（用户定版；
-              // 刷项目与相关推荐共用此卡，改一处两界面同改）。
-              Text(
+              ShrinkingTitle(
                 item.fullName,
                 style: AppTextStyle.footnote
                     .of(context)
                     .copyWith(color: scheme.primary),
-                maxLines: 3,
-                softWrap: true,
               ),
               Text(
                 '${tr('作者', 'by')} ${item.owner}',
@@ -144,11 +130,12 @@ class RepoSwipeCard extends StatelessWidget {
         ),
       ],
     );
-    // 4板块只排版：不加玻璃不加底（用户定版）。
+    var compactBlocks = false;
     Widget block(Widget child) => Padding(
       padding: EdgeInsets.symmetric(
         horizontal: 10,
-        vertical: landscape ? 4 : 7,
+        // 板块多时压缩块间距保一屏完整（高度预算同口径）。
+        vertical: landscape || compactBlocks ? 4 : 7,
       ),
       child: child,
     );
@@ -157,6 +144,13 @@ class RepoSwipeCard extends StatelessWidget {
       mainAxisSize: MainAxisSize.min,
       children: [
         header,
+        if (item.archived == true) ...[
+          const SizedBox(height: AppSpace.sm),
+          MetaChip(
+            label: tr('已归档 · 不再维护更新', 'Archived · no longer maintained'),
+            emphasized: true,
+          ),
+        ],
         const SizedBox(height: AppSpace.sm),
         AutoTranslatedText(
           text: item.description.isEmpty
@@ -164,99 +158,123 @@ class RepoSwipeCard extends StatelessWidget {
               : item.description,
           enabled: state.settings.autoTranslate,
           style: AppTextStyle.title3.of(context),
-          maxLines: landscape ? 2 : 5,
+          maxLines: landscape
+              ? 2
+              : swipeLayoutForAvailable(
+                  constraints.maxHeight,
+                  textScale: MediaQuery.textScalerOf(context).scale(1),
+                ).introLines,
         ),
-        if (item.topics.isNotEmpty && state.settings.swipeShowTopics) ...[
-          const SizedBox(height: AppSpace.sm),
-          // 标签自动换行显示全，空间大不溢出不缩字。
-          Wrap(
-            spacing: 10,
-            runSpacing: 6,
-            children: [
-              for (final t in item.topics.take(8))
-                AutoTranslatedLabel(
-                  text: t,
-                  enabled:
-                      state.settings.autoTranslate &&
-                      state.settings.autoTranslateTopics,
-                  // 中间标签加玻璃小胶囊，跟随设置玻璃档位
-                  // （GlassSurface 按档位判定，关档退实色）。
-                  builder: (label) => GlassSurface(
-                    layer: GlassLayer.control,
-                    radius: 999,
-                    color: scheme.surfaceContainerHighest,
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 8,
-                      vertical: 3,
-                    ),
-                    child: Text(
-                      label,
-                      style: AppTextStyle.caption2
-                          .of(context)
-                          .copyWith(color: scheme.onSurfaceVariant),
-                      maxLines: 2,
-                      softWrap: true,
-                    ),
+      ],
+    );
+
+    Widget dataPart(double width, double height) {
+      final settings = state.settings;
+      final orderedShown = [
+        for (final id in settings.swipeBlockOrder)
+          if (settings.swipeShownBlocks.contains(id)) id,
+      ];
+      final plan = planSwipeBlocks(
+        orderedShown,
+        availableHeight: height,
+        textScale: MediaQuery.textScalerOf(context).scale(1),
+      );
+      compactBlocks = plan.visible.length > 8;
+      final sideLeft = settings.recoActionSide == 'left';
+      Widget blockWidget(String id) {
+        final elastic = plan.elastic == id;
+        final Widget inner = switch (id) {
+          'stats' => RepoStatGrid(
+            cells: heroCells,
+            columns: landscape ? 4 : heroStatColumns(width),
+          ),
+          'topics' =>
+            item.topics.isEmpty
+                ? Text(
+                    tr('标签：暂无数据', 'Topics: no data yet'),
+                    style: AppTextStyle.footnote
+                        .of(context)
+                        .copyWith(color: scheme.onSurfaceVariant),
+                    maxLines: 2,
+                  )
+                : Wrap(
+                    spacing: 10,
+                    runSpacing: 6,
+                    children: [
+                      for (final t in item.topics.take(12))
+                        AutoTranslatedLabel(
+                          text: t,
+                          enabled:
+                              settings.autoTranslate &&
+                              settings.autoTranslateTopics,
+                          builder: (label) => GlassSurface(
+                            layer: GlassLayer.control,
+                            radius: 999,
+                            color: scheme.surfaceContainerHighest,
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 3,
+                            ),
+                            child: Text(
+                              label,
+                              style: AppTextStyle.caption2
+                                  .of(context)
+                                  .copyWith(color: scheme.onSurfaceVariant),
+                              maxLines: 2,
+                              softWrap: true,
+                            ),
+                          ),
+                        ),
+                    ],
                   ),
-                ),
+          'detail' => Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              RepoStatGrid(
+                cells: detailCells,
+                columns: detailStatColumns(width),
+              ),
+              Text(
+                tr('上下滑连续刷，点卡片进详情', 'Swipe up/down, tap card for details'),
+                style: AppTextStyle.caption1
+                    .of(context)
+                    .copyWith(color: scheme.onSurfaceVariant),
+              ),
             ],
           ),
-        ],
-      ],
-    );
-    // 4板块：1头部 2关键数字 3曲线 4详细，整块玻璃无小底。
-    Widget topBlocks(double width) => Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        block(topPart(width)),
-        const SizedBox(height: AppSpace.xs),
-        // 横屏左栏宽足够一行 4 格，省一整行高防下半截断。
-        if (state.settings.swipeShowStats)
-          block(statGrid(heroCells, landscape ? 4 : heroStatColumns(width))),
-      ],
-    );
-    Widget dataPart(double width, double height) {
-      final fit = swipeLayoutForAvailable(height);
-      final sideLeft = state.settings.recoActionSide == 'left';
-      // 4板块比例：头部/关键数字自然高，曲线板块撑满
-      // 剩余空白（不再 spaceBetween 留大片空），详细
-      // 板块贴底；按钮做进数据板块内侧边中下，随卡走。
-      final chartBlock = Expanded(
-        child: block(
-          RepoDataCharts(
+          'reason' => _ReasonBlock(item: item),
+          _ => SwipeDataBlock(
+            state: state,
             item: item,
-            layout: fit,
-            fullNotes: state.settings.fullReleaseNotesInReco,
-            mode: state.settings.swipeChartMode,
+            blockId: id,
+            elastic: elastic,
+            shown: settings.swipeShownBlocks,
           ),
-        ),
-      );
-      final detailBlock = block(
-        Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            statGrid(detailCells, detailStatColumns(width)),
-            Text(
-              tr('上下滑连续刷，点卡片进详情', 'Swipe up/down, tap card for details'),
-              style: AppTextStyle.caption1
-                  .of(context)
-                  .copyWith(color: scheme.onSurfaceVariant),
-            ),
-          ],
-        ),
-      );
-      final blocks = <String, Widget>{
-        if (state.settings.swipeShowChart) 'chart': chartBlock,
-        if (state.settings.swipeShowDetail) 'detail': detailBlock,
-      };
-      final content = Column(
+        };
+        final wrapped = block(inner);
+        return elastic ? Expanded(child: wrapped) : wrapped;
+      }
+
+      final column = Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          for (final id in state.settings.swipeBlockOrder)
-            if (blocks[id] != null) blocks[id]!,
+          for (final id in plan.visible) blockWidget(id),
+          if (plan.elastic == null) const Spacer(),
         ],
       );
+      // 板块编辑真生效：启用块全渲染，超高整体等比压缩
+      // 一屏完整，不静默折叠用户加的块。
+      final content = plan.scale >= 1
+          ? column
+          : FittedBox(
+              fit: BoxFit.scaleDown,
+              alignment: Alignment.topLeft,
+              child: SizedBox(
+                width: width / plan.scale,
+                height: height / plan.scale,
+                child: column,
+              ),
+            );
       return Row(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -275,16 +293,12 @@ class RepoSwipeCard extends StatelessWidget {
 
     final Widget body;
     if (landscape) {
-      // 横屏两部分：左头部信息、右数据+侧边操作栏。
       body = Row(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Expanded(
             flex: 5,
             child: LayoutBuilder(
-              // 矮横屏左栏内容超高时等比适配完整显示，
-              // 不再 SingleChildScrollView 静默截断下半
-              // （用户截图统计行被卡底切掉）。
               builder: (context, inner) => SizedBox(
                 height: inner.maxHeight,
                 child: FittedBox(
@@ -292,7 +306,7 @@ class RepoSwipeCard extends StatelessWidget {
                   alignment: Alignment.topLeft,
                   child: SizedBox(
                     width: inner.maxWidth,
-                    child: topBlocks(inner.maxWidth),
+                    child: block(topPart(inner.maxWidth)),
                   ),
                 ),
               ),
@@ -309,11 +323,12 @@ class RepoSwipeCard extends StatelessWidget {
         ],
       );
     } else {
-      // 竖屏三部分：顶部铺满、下部数据、下部侧边栏。
       body = Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          LayoutBuilder(builder: (context, inner) => topBlocks(inner.maxWidth)),
+          LayoutBuilder(
+            builder: (context, inner) => block(topPart(inner.maxWidth)),
+          ),
           const SizedBox(height: AppSpace.sm),
           Expanded(
             child: LayoutBuilder(
@@ -328,22 +343,33 @@ class RepoSwipeCard extends StatelessWidget {
     return Padding(
       padding: landscape
           ? const EdgeInsets.fromLTRB(8, 2, 8, 2)
-          : const EdgeInsets.fromLTRB(12, 6, 12, 6),
+          : const EdgeInsets.fromLTRB(
+              AppPageMetrics.horizontal,
+              6,
+              AppPageMetrics.horizontal,
+              6,
+            ),
       child: Center(
         child: ConstrainedBox(
           constraints: BoxConstraints(
             maxWidth: swipeCardMaxWidth(constraints.maxWidth),
           ),
-          child: GestureDetector(
+          child: Semantics(
+            button: true,
+            label: tr(
+              '打开 ${item.repoName} 详情',
+              'Open ${item.repoName} details',
+            ),
             onTap: openDetail,
-            // 每个做成一个卡片：每张单独玻璃卡，按钮
-            // 在卡片板块内，横竖屏同理。
-            child: GlassSurface(
-              radius: AppCorner.lg,
-              color: scheme.surfaceContainer,
-              child: Padding(
-                padding: EdgeInsets.all(landscape ? 8 : 12),
-                child: body,
+            child: GestureDetector(
+              onTap: openDetail,
+              child: GlassSurface(
+                radius: AppCorner.lg,
+                color: scheme.surfaceContainer,
+                child: Padding(
+                  padding: EdgeInsets.all(landscape ? 8 : 12),
+                  child: body,
+                ),
               ),
             ),
           ),
@@ -353,35 +379,843 @@ class RepoSwipeCard extends StatelessWidget {
   }
 }
 
-class _RepoChartData {
-  const _RepoChartData({
-    required this.stars,
-    required this.commits,
-    required this.releases,
-    required this.languages,
-    required this.contributors,
-    required this.health,
+/// 推荐理由（本地派生，不发请求）：只陈述可核实事实，
+/// 无事实时塌陷不占位、不编套话。
+class _ReasonBlock extends StatelessWidget {
+  const _ReasonBlock({required this.item});
+  final Repo item;
+
+  @override
+  Widget build(BuildContext context) {
+    final reasons = <String>[
+      if (item.hasAndroidInstaller)
+        tr('有安卓安装包，可直接下载安装', 'Android package available'),
+      if (item.stars >= 1000)
+        tr(
+          '热门软件，星标 ${formatCount(item.stars)}',
+          'Popular, ${formatCount(item.stars)} stars',
+        ),
+      if (item.downloadCount >= 10000)
+        tr(
+          '下载量 ${formatCount(item.downloadCount)}',
+          '${formatCount(item.downloadCount)} downloads',
+        ),
+      if (item.topics.isNotEmpty)
+        tr(
+          '话题：${item.topics.take(3).join(' · ')}',
+          'Topics: ${item.topics.take(3).join(' · ')}',
+        ),
+    ];
+    if (reasons.isEmpty) {
+      return Text(
+        tr('推荐理由：暂无数据', 'Why recommended: no data yet'),
+        style: AppTextStyle.footnote
+            .of(context)
+            .copyWith(color: context.colorScheme.onSurfaceVariant),
+        maxLines: 2,
+      );
+    }
+    final scheme = context.colorScheme;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          tr('推荐理由', 'Why recommended'),
+          style: AppTextStyle.footnote
+              .of(context)
+              .copyWith(color: scheme.onSurfaceVariant),
+        ),
+        const SizedBox(height: AppSpace.xs),
+        Text(
+          reasons.take(3).join('；'),
+          style: AppTextStyle.footnote.of(context),
+          maxLines: 3,
+          softWrap: true,
+        ),
+      ],
+    );
+  }
+}
+
+/// 板块数据快照：7 路原数据 + 作者/资产/关注者，
+/// 按启用板块门控取数，逐路到达逐块填（渐进加载）。
+class _BlockData {
+  const _BlockData({
+    this.stars = const [],
+    this.commits = const [],
+    this.releases = const [],
+    this.languages = const [],
+    this.contributors = const [],
+    this.health = -1,
     this.notesTag = '',
     this.notesBody = '',
+    this.author,
+    this.assets = const [],
+    this.watchers = const [],
+    this.webStatsText = '',
+    this.communityTitles = const [],
+    this.doneRoutes = const {},
   });
   final List<int> stars;
   final List<int> commits;
   final List<({String tag, int downloads})> releases;
   final List<({String name, double pct})> languages;
-  final List contributors;
+  final List<GhUser> contributors;
   final int health;
   final String notesTag;
   final String notesBody;
-  bool get isEmpty =>
-      stars.length < 2 &&
-      commits.length < 2 &&
-      !releases.any((e) => e.downloads > 0) &&
-      languages.isEmpty &&
-      contributors.isEmpty &&
-      health < 0;
+  final GhDeveloper? author;
+  final List<({String name, int size, int downloads})> assets;
+  final List<GhUser> watchers;
+  final String webStatsText;
+  final List<String> communityTitles;
+  final Set<String> doneRoutes;
+
+  _BlockData copyWith({
+    List<int>? stars,
+    List<int>? commits,
+    List<({String tag, int downloads})>? releases,
+    List<({String name, double pct})>? languages,
+    List<GhUser>? contributors,
+    int? health,
+    String? notesTag,
+    String? notesBody,
+    GhDeveloper? author,
+    List<({String name, int size, int downloads})>? assets,
+    List<GhUser>? watchers,
+    String? webStatsText,
+    List<String>? communityTitles,
+    Set<String>? doneRoutes,
+  }) => _BlockData(
+    stars: stars ?? this.stars,
+    commits: commits ?? this.commits,
+    releases: releases ?? this.releases,
+    languages: languages ?? this.languages,
+    contributors: contributors ?? this.contributors,
+    health: health ?? this.health,
+    notesTag: notesTag ?? this.notesTag,
+    notesBody: notesBody ?? this.notesBody,
+    author: author ?? this.author,
+    assets: assets ?? this.assets,
+    watchers: watchers ?? this.watchers,
+    webStatsText: webStatsText ?? this.webStatsText,
+    communityTitles: communityTitles ?? this.communityTitles,
+    doneRoutes: doneRoutes ?? this.doneRoutes,
+  );
 }
 
-/// 各版本下载量柱状（最小自绘，官方累计下载真实数据）。
+/// 板块 -> 取数路：activity 含 notes 路（曲线无数据
+/// 自动换公告兜底，公告与资产同 path 共享缓存）。
+const swipeBlockRoutes = <String, Set<String>>{
+  'activity': {'stars', 'commits', 'notes'},
+  'downloads': {'releases'},
+  'languages': {'languages'},
+  'contributors': {'contributors'},
+  'health': {'health'},
+  'notes': {'notes'},
+  'author': {'author'},
+  'assets': {'assets'},
+  'watchers': {'watchers'},
+  'webstats': {'webstats'},
+  'community': {'community'},
+};
+
+Set<String> swipeRoutesForShown(Set<String> shown) => {
+  for (final id in shown) ...?swipeBlockRoutes[id],
+};
+
+class SwipeDataBlock extends StatefulWidget {
+  const SwipeDataBlock({
+    super.key,
+    required this.state,
+    required this.item,
+    required this.blockId,
+    required this.elastic,
+    required this.shown,
+  });
+  final AppState state;
+  final Repo item;
+  final String blockId;
+  final bool elastic;
+  final Set<String> shown;
+
+  static final _snapshots = <String, ValueNotifier<_BlockData>>{};
+  static final _startedRoutes = <String, Set<String>>{};
+  static final _cacheAtMs = <String, int>{};
+  static const cacheTtl = Duration(minutes: 30);
+
+  static void _capCache() {
+    while (_snapshots.length > 24) {
+      final k = _snapshots.keys.first;
+      _snapshots.remove(k);
+      _startedRoutes.remove(k);
+      _cacheAtMs.remove(k);
+    }
+  }
+
+  static void evict(Repo item) {
+    final key = item.fullName.toLowerCase();
+    _snapshots.remove(key);
+    _startedRoutes.remove(key);
+    _cacheAtMs.remove(key);
+  }
+
+  /// 预取下一张卡（只取启用板块的路，不增配额）。
+  static void prefetch(Repo item, Set<String> shown) =>
+      _ensureLoad(item, shown);
+
+  static ValueNotifier<_BlockData> _ensureLoad(Repo item, Set<String> shown) {
+    final key = item.fullName.toLowerCase();
+    final cachedAt = _cacheAtMs[key] ?? 0;
+    if (cachedAt > 0 &&
+        DateTime.now().millisecondsSinceEpoch - cachedAt >
+            cacheTtl.inMilliseconds) {
+      evict(item);
+    }
+    final notifier = _snapshots.putIfAbsent(
+      key,
+      () => ValueNotifier<_BlockData>(const _BlockData()),
+    );
+    _cacheAtMs.putIfAbsent(key, () => DateTime.now().millisecondsSinceEpoch);
+    _capCache();
+    final started = _startedRoutes.putIfAbsent(key, () => <String>{});
+    final needed = swipeRoutesForShown(shown).difference(started);
+    if (needed.isEmpty) return notifier;
+    started.addAll(needed);
+    final read = GithubRead.instance;
+    void emit(_BlockData Function(_BlockData) update) {
+      if (identical(_snapshots[key], notifier)) {
+        notifier.value = update(notifier.value);
+      }
+    }
+
+    Future<void> route<T>(
+      String name,
+      Future<T> future,
+      _BlockData Function(_BlockData, T) apply,
+    ) async {
+      try {
+        final value = await future;
+        emit(
+          (c) => apply(c, value).copyWith(doneRoutes: {...c.doneRoutes, name}),
+        );
+      } catch (_) {
+        // 单路失败该块塌陷/兜底，不拖其余块；标记完成
+        // 使兜底判定（曲线换公告）能落定不无限骨架。
+        emit((c) => c.copyWith(doneRoutes: {...c.doneRoutes, name}));
+      }
+    }
+
+    for (final name in needed) {
+      switch (name) {
+        case 'stars':
+          route(
+            name,
+            read
+                .starHistory(item.owner, item.repoName)
+                .timeout(const Duration(seconds: 8), onTimeout: () => const []),
+            (c, v) => c.copyWith(stars: v),
+          );
+        case 'commits':
+          route(
+            name,
+            read
+                .commitActivity(item.owner, item.repoName)
+                .timeout(const Duration(seconds: 8), onTimeout: () => const []),
+            (c, v) => c.copyWith(commits: v),
+          );
+        case 'releases':
+          route(
+            name,
+            read
+                .releaseDownloads(item.owner, item.repoName)
+                .timeout(const Duration(seconds: 6), onTimeout: () => const []),
+            (c, v) => c.copyWith(releases: v),
+          );
+        case 'languages':
+          route(
+            name,
+            read
+                .languageShares(item.owner, item.repoName)
+                .timeout(const Duration(seconds: 6), onTimeout: () => const []),
+            (c, v) => c.copyWith(languages: v),
+          );
+        case 'contributors':
+          route(
+            name,
+            read
+                .contributors(item.owner, item.repoName, 1)
+                .timeout(const Duration(seconds: 6))
+                .then((p) => p.items.take(8).toList()),
+            (c, v) => c.copyWith(contributors: v),
+          );
+        case 'notes':
+          route(
+            name,
+            read
+                .latestReleaseNotes(item.owner, item.repoName)
+                .timeout(
+                  const Duration(seconds: 6),
+                  onTimeout: () => (tag: '', body: ''),
+                ),
+            (c, v) => c.copyWith(notesTag: v.tag, notesBody: v.body),
+          );
+        case 'health':
+          route(
+            name,
+            read
+                .communityHealth(item.owner, item.repoName)
+                .timeout(const Duration(seconds: 6), onTimeout: () => -1),
+            (c, v) => c.copyWith(health: v),
+          );
+        case 'author':
+          route(
+            name,
+            read.developer(item.owner).timeout(const Duration(seconds: 8)),
+            (c, v) => c.copyWith(author: v),
+          );
+        case 'assets':
+          route(
+            name,
+            read
+                .latestReleaseAssets(item.owner, item.repoName)
+                .timeout(const Duration(seconds: 6), onTimeout: () => const []),
+            (c, v) => c.copyWith(assets: v),
+          );
+        case 'watchers':
+          route(
+            name,
+            read
+                .subscribers(item.owner, item.repoName, 1)
+                .timeout(const Duration(seconds: 6))
+                .then((p) => p.items.take(8).toList()),
+            (c, v) => c.copyWith(watchers: v),
+          );
+        case 'webstats':
+          route(
+            name,
+            read
+                .repoWebStats(item.owner, item.repoName)
+                .timeout(const Duration(seconds: 8)),
+            (c, v) => c.copyWith(
+              webStatsText: [
+                if (v.commits > 0)
+                  '${tr('提交', 'Commits')} ${formatCount(v.commits)}',
+                if (v.branches > 0) '${tr('分支', 'Branches')} ${v.branches}',
+                if (v.tags > 0) '${tr('标签', 'Tags')} ${v.tags}',
+                if (v.releases > 0) '${tr('发布', 'Releases')} ${v.releases}',
+                if (v.contributors > 0)
+                  '${tr('贡献者', 'Contributors')} ${formatCount(v.contributors)}',
+                if (v.watching > 0)
+                  '${tr('关注', 'Watching')} ${formatCount(v.watching)}',
+              ].join(' · '),
+            ),
+          );
+        case 'community':
+          route(
+            name,
+            Future.wait([
+              read
+                  .pullRequests(item.owner, item.repoName)
+                  .catchError((_) => const <({int number, String title})>[]),
+              read
+                  .discussions(item.owner, item.repoName)
+                  .catchError((_) => const <({int number, String title})>[]),
+            ]).timeout(const Duration(seconds: 8)),
+            (c, v) => c.copyWith(
+              communityTitles: [
+                for (final e in v[0].take(3)) 'PR #${e.number} ${e.title}',
+                for (final e in v[1].take(3))
+                  '${tr('讨论', 'Discussion')} #${e.number} ${e.title}',
+              ],
+            ),
+          );
+      }
+    }
+    return notifier;
+  }
+
+  @override
+  State<SwipeDataBlock> createState() => _SwipeDataBlockState();
+}
+
+class _SwipeDataBlockState extends State<SwipeDataBlock> {
+  @override
+  Widget build(BuildContext context) {
+    final item = widget.item;
+    return ValueListenableBuilder<_BlockData>(
+      key: ValueKey('${item.fullName.toLowerCase()}|${widget.blockId}'),
+      valueListenable: SwipeDataBlock._ensureLoad(item, widget.shown),
+      builder: (context, d, _) => _buildBlock(context, d),
+    );
+  }
+
+  TextStyle _label(BuildContext context) => AppTextStyle.footnote
+      .of(context)
+      .copyWith(color: context.colorScheme.onSurfaceVariant);
+
+  Widget _skeleton(double height) => SizedBox(
+    height: height,
+    child: Column(
+      mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+      children: [
+        SkeletonPill(width: double.infinity, height: height < 32 ? 10 : 14),
+        if (height >= 32)
+          const SkeletonPill(width: double.infinity, height: 14),
+      ],
+    ),
+  );
+
+  Widget _notesWidget(BuildContext context, _BlockData d) {
+    final body = _TranslatedMarkdown(
+      state: widget.state,
+      item: widget.item,
+      tag: d.notesTag,
+      body: d.notesBody,
+    );
+    final content = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          tr('最新更新公告 ${d.notesTag}', 'Latest release notes ${d.notesTag}'),
+          style: _label(context),
+          maxLines: 2,
+          softWrap: true,
+        ),
+        const SizedBox(height: AppSpace.xs),
+        if (widget.elastic)
+          Expanded(child: ClipRect(child: body))
+        else
+          SizedBox(height: 150, child: ClipRect(child: body)),
+      ],
+    );
+    return content;
+  }
+
+  /// 已启用但本仓无数据：显示占位行让用户确认板块已
+  /// 生效，不塌陷成「加了等于没加」。
+  Widget _emptyBlock(BuildContext context, String zh, String en) => Text(
+    tr('$zh：暂无数据', '$en: no data yet'),
+    style: _label(context),
+    maxLines: 2,
+    softWrap: true,
+  );
+
+  Widget _buildBlock(BuildContext context, _BlockData d) {
+    final scheme = context.colorScheme;
+    final done = d.doneRoutes;
+    switch (widget.blockId) {
+      case 'activity':
+        final hasChart = d.stars.length >= 2 || d.commits.length >= 2;
+        if (hasChart) {
+          final weeks = d.stars.length >= 2 && d.commits.length >= 2
+              ? (d.stars.length < d.commits.length
+                    ? d.stars.length
+                    : d.commits.length)
+              : (d.stars.length >= 2 ? d.stars.length : d.commits.length);
+          List<int> window(List<int> v) =>
+              v.length > weeks ? v.sublist(v.length - weeks) : v;
+          final stars = window(d.stars);
+          final commits = window(d.commits);
+          final parts = [
+            if (d.stars.length >= 2)
+              '${tr('近$weeks周星标增长', 'Stars, last $weeks weeks')} '
+                  '${formatCount(stars.fold(0, (a, b) => a + b))}',
+            if (d.commits.length >= 2)
+              '${tr('提交活跃', 'Commits')} '
+                  '${formatCount(commits.fold(0, (a, b) => a + b))}',
+          ];
+          final chart = SizedBox(
+            height: widget.elastic ? double.infinity : 96,
+            width: double.infinity,
+            child: Stack(
+              children: [
+                if (d.stars.length >= 2)
+                  Positioned.fill(child: _activityChart(stars, scheme.primary)),
+                if (d.commits.length >= 2)
+                  Positioned.fill(
+                    child: _activityChart(commits, scheme.tertiary),
+                  ),
+              ],
+            ),
+          );
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(parts.join(' · '), style: _label(context), maxLines: 2),
+              const SizedBox(height: AppSpace.xs),
+              if (widget.elastic) Expanded(child: chart) else chart,
+            ],
+          );
+        }
+        final activityDone = done.contains('stars') && done.contains('commits');
+        if (!activityDone || (!done.contains('notes') && d.notesBody.isEmpty)) {
+          // 加载中骨架只占曲线槽位，不撑大片空白。
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                tr('星标与提交曲线加载中…', 'Loading star & commit charts…'),
+                style: _label(context),
+                maxLines: 2,
+              ),
+              const SizedBox(height: AppSpace.xs),
+              _skeleton(72),
+            ],
+          );
+        }
+        // 曲线无数据/失败：自动换更新公告真渲染填满；
+        // 公告也无则换其他已到数据，仍无则塌陷+重试行，
+        // 绝不留「暂无数据」大片空白骨架。
+        if (d.notesBody.isNotEmpty) return _notesWidget(context, d);
+        if (d.releases.any((e) => e.downloads > 0)) {
+          return _downloadsWidget(context, d);
+        }
+        if (d.languages.isNotEmpty) return _languagesWidget(context, d);
+        return GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: () => setState(() => SwipeDataBlock.evict(widget.item)),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 4),
+            child: Text(
+              tr('曲线暂无数据，点按重试', 'No chart data yet, tap to retry'),
+              style: AppTextStyle.footnote
+                  .of(context)
+                  .copyWith(color: scheme.primary),
+            ),
+          ),
+        );
+      case 'notes':
+        if (d.notesBody.isNotEmpty) return _notesWidget(context, d);
+        if (!done.contains('notes')) return _skeleton(72);
+        return _emptyBlock(context, '更新公告', 'Release notes');
+      case 'downloads':
+        if (d.releases.any((e) => e.downloads > 0)) {
+          return _downloadsWidget(context, d);
+        }
+        if (!done.contains('releases')) return _skeleton(48);
+        return _emptyBlock(context, '各版本下载量', 'Downloads by version');
+      case 'languages':
+        if (d.languages.isNotEmpty) return _languagesWidget(context, d);
+        if (!done.contains('languages')) return _skeleton(36);
+        return _emptyBlock(context, '语言占比', 'Languages');
+      case 'contributors':
+        if (d.contributors.isNotEmpty) {
+          return _usersRow(context, tr('贡献者', 'Contributors'), d.contributors);
+        }
+        if (!done.contains('contributors')) return _skeleton(32);
+        return _emptyBlock(context, '贡献者', 'Contributors');
+      case 'watchers':
+        if (d.watchers.isNotEmpty) {
+          return _usersRow(context, tr('关注者', 'Watchers'), d.watchers);
+        }
+        if (!done.contains('watchers')) return _skeleton(32);
+        return _emptyBlock(context, '关注者', 'Watchers');
+      case 'webstats':
+        if (d.webStatsText.isNotEmpty) {
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(tr('仓库统计', 'Repository stats'), style: _label(context)),
+              const SizedBox(height: AppSpace.xs),
+              Text(
+                d.webStatsText,
+                style: AppTextStyle.footnote.of(context),
+                maxLines: 3,
+                softWrap: true,
+              ),
+            ],
+          );
+        }
+        if (!done.contains('webstats')) return _skeleton(36);
+        return _emptyBlock(context, '仓库统计', 'Repository stats');
+      case 'community':
+        if (d.communityTitles.isNotEmpty) {
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                tr('合并请求与讨论', 'Pull requests & discussions'),
+                style: _label(context),
+              ),
+              const SizedBox(height: AppSpace.xs),
+              for (final t in d.communityTitles.take(4))
+                Text(
+                  t,
+                  style: AppTextStyle.footnote.of(context),
+                  maxLines: 2,
+                  softWrap: true,
+                ),
+            ],
+          );
+        }
+        if (!done.contains('community')) return _skeleton(48);
+        return _emptyBlock(context, '合并请求与讨论', 'Pull requests & discussions');
+      case 'health':
+        if (d.health >= 0) {
+          return Text(
+            tr('资料完整度 ${d.health}%', 'Profile completeness ${d.health}%'),
+            style: _label(context),
+            maxLines: 2,
+          );
+        }
+        if (!done.contains('health')) return _skeleton(24);
+        return _emptyBlock(context, '资料完整度', 'Profile completeness');
+      case 'author':
+        final author = d.author;
+        if (author != null) {
+          return Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Avatar(
+                url: author.avatarUrl,
+                size: 40,
+                radius: AppCorner.md,
+                fallbackGlyph: AppGlyphs.person,
+                cacheable: true,
+              ),
+              const SizedBox(width: AppSpace.sm),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      author.name.isEmpty ? author.login : author.name,
+                      style: AppTextStyle.body.of(context),
+                      maxLines: 2,
+                      softWrap: true,
+                    ),
+                    Text(
+                      tr(
+                        '仓库 ${author.publicRepos} · 关注者 ${formatCount(author.followers)}',
+                        '${author.publicRepos} repos · ${formatCount(author.followers)} followers',
+                      ),
+                      style: _label(context),
+                      maxLines: 2,
+                      softWrap: true,
+                    ),
+                    if (author.bio.isNotEmpty)
+                      AutoTranslatedText(
+                        text: author.bio,
+                        enabled: widget.state.settings.autoTranslate,
+                        style: AppTextStyle.footnote.of(context),
+                        maxLines: 2,
+                      ),
+                  ],
+                ),
+              ),
+            ],
+          );
+        }
+        if (!done.contains('author')) return _skeleton(44);
+        return _emptyBlock(context, '作者信息', 'Author');
+      case 'assets':
+        if (d.assets.isNotEmpty) {
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                tr('最新版资产', 'Latest release assets'),
+                style: _label(context),
+              ),
+              const SizedBox(height: AppSpace.xs),
+              for (final a in d.assets.take(6))
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 2),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          a.name,
+                          style: AppTextStyle.footnote.of(context),
+                          maxLines: 2,
+                          softWrap: true,
+                        ),
+                      ),
+                      Text(
+                        '${formatBytes(a.size)} · ↓${formatCount(a.downloads)}',
+                        style: _label(context),
+                      ),
+                    ],
+                  ),
+                ),
+            ],
+          );
+        }
+        if (!done.contains('assets')) return _skeleton(48);
+        return _emptyBlock(context, '最新版资产', 'Latest release assets');
+      default:
+        return const SizedBox.shrink();
+    }
+  }
+
+  Widget _downloadsWidget(BuildContext context, _BlockData d) {
+    final bars = SizedBox(
+      height: widget.elastic && widget.blockId == 'downloads'
+          ? double.infinity
+          : 44,
+      width: double.infinity,
+      child: CustomPaint(
+        painter: _BarsPainter([
+          for (final e in d.releases) e.downloads,
+        ], context.colorScheme.primary),
+      ),
+    );
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(tr('各版本下载量', 'Downloads by version'), style: _label(context)),
+        const SizedBox(height: AppSpace.xs),
+        if (widget.elastic && widget.blockId == 'downloads')
+          Expanded(child: bars)
+        else
+          bars,
+        Text(
+          d.releases
+              .map((e) => '${e.tag} ${formatCount(e.downloads)}')
+              .join(' · '),
+          style: AppTextStyle.caption1
+              .of(context)
+              .copyWith(color: context.colorScheme.onSurfaceVariant),
+          maxLines: 2,
+          softWrap: true,
+        ),
+      ],
+    );
+  }
+
+  Widget _languagesWidget(BuildContext context, _BlockData d) {
+    final scheme = context.colorScheme;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        ProportionBar(
+          segments: [
+            for (var i = 0; i < d.languages.length; i++)
+              (
+                value: (d.languages[i].pct * 1000).round().clamp(1, 1000),
+                color: [
+                  scheme.primary,
+                  scheme.tertiary,
+                  scheme.secondary,
+                  scheme.onSurfaceVariant,
+                ][i % 4],
+              ),
+          ],
+        ),
+        const SizedBox(height: AppSpace.xs),
+        Text(
+          d.languages
+              .map((e) => '${e.name} ${(e.pct * 100).toStringAsFixed(0)}%')
+              .join(' · '),
+          style: AppTextStyle.caption1
+              .of(context)
+              .copyWith(color: scheme.onSurfaceVariant),
+          maxLines: 2,
+          softWrap: true,
+        ),
+      ],
+    );
+  }
+
+  Widget _usersRow(BuildContext context, String label, List<GhUser> users) {
+    return Row(
+      children: [
+        Text(label, style: _label(context)),
+        const SizedBox(width: AppSpace.sm),
+        for (final u in users)
+          Padding(
+            padding: const EdgeInsets.only(right: 4),
+            child: Avatar(
+              url: u.avatarUrl,
+              size: 24,
+              radius: AppCorner.sm,
+              fallbackGlyph: AppGlyphs.person,
+              cacheable: true,
+            ),
+          ),
+      ],
+    );
+  }
+}
+
+/// 更新公告 Markdown 真渲染 + 自动翻译：原文先渲染
+/// 上屏（不露 #/##/- 符号），译文到达后原地替换；
+/// 翻译失败保留原文渲染，不冒充译文。
+class _TranslatedMarkdown extends StatefulWidget {
+  const _TranslatedMarkdown({
+    required this.state,
+    required this.item,
+    required this.tag,
+    required this.body,
+  });
+  final AppState state;
+  final Repo item;
+  final String tag;
+  final String body;
+
+  static final _cache = <String, Future<String>>{};
+
+  @override
+  State<_TranslatedMarkdown> createState() => _TranslatedMarkdownState();
+}
+
+class _TranslatedMarkdownState extends State<_TranslatedMarkdown> {
+  String? _translated;
+
+  @override
+  void initState() {
+    super.initState();
+    _maybeTranslate();
+  }
+
+  @override
+  void didUpdateWidget(_TranslatedMarkdown old) {
+    super.didUpdateWidget(old);
+    if (old.body != widget.body || old.tag != widget.tag) {
+      _translated = null;
+      _maybeTranslate();
+    }
+  }
+
+  void _maybeTranslate() {
+    final settings = widget.state.settings;
+    if (!settings.autoTranslate || !settings.autoTranslateNotes) return;
+    final body = widget.body.trim();
+    if (body.isEmpty || isMostlyTarget(body, Translator.instance.target)) {
+      return;
+    }
+    final source = body.length > 6000 ? body.substring(0, 6000) : body;
+    final key =
+        '${widget.item.fullName.toLowerCase()}|${widget.tag}|'
+        '${Translator.instance.target}|${source.length}';
+    if (_TranslatedMarkdown._cache.length > 24) {
+      _TranslatedMarkdown._cache.remove(_TranslatedMarkdown._cache.keys.first);
+    }
+    final future = _TranslatedMarkdown._cache.putIfAbsent(
+      key,
+      () => translateMarkdown(source, scope: 'swipe', priority: 1),
+    );
+    future.then((text) {
+      if (!mounted || text.trim().isEmpty || text == source) return;
+      setState(() => _translated = text);
+    }, onError: (_) {});
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return MarkdownView(
+      markdown: _translated ?? widget.body,
+      state: widget.state,
+      repoFullName: widget.item.fullName,
+      branch: widget.item.defaultBranch.isEmpty
+          ? null
+          : widget.item.defaultBranch,
+    );
+  }
+}
+
+/// 各版本下载量柱状（官方累计下载真实数据）。
 class _BarsPainter extends CustomPainter {
   const _BarsPainter(this.data, this.color);
   final List<int> data;
@@ -414,8 +1248,6 @@ class _BarsPainter extends CustomPainter {
 }
 
 /// 星标/提交曲线：prism LineChart.monotone 现成件。
-/// 容量按数据长度对齐（库内窗口=capacity+5），基线贴底，
-/// revision 恒 0 表示静态整窗替换不做流式追加。
 Widget _activityChart(List<int> data, Color color) {
   final maxV = data.reduce((a, b) => a > b ? a : b).toDouble();
   return LineChart.monotone(
@@ -425,350 +1257,6 @@ Widget _activityChart(List<int> data, Color color) {
     minScale: maxV <= 0 ? 1 : maxV,
     color: color,
   );
-}
-
-/// 刷项目卡数据板块（与相关推荐同口径）：星标/提交曲线、
-/// 各版本下载柱状、语言占比、贡献者、资料完整度。
-/// 官方真实数据，无数据整块隐藏不造假；静态缓存防重复请求。
-class RepoDataCharts extends StatelessWidget {
-  const RepoDataCharts({
-    super.key,
-    required this.item,
-    required this.layout,
-    this.fullNotes = false,
-    this.mode = 'curve',
-  });
-  final Repo item;
-  final SwipeLayoutSpec layout;
-
-  /// 曲线失败换更新公告完全显示（设置个性化，默认省略）。
-  final bool fullNotes;
-  final String mode; // curve/notes 用户可选
-  static final _cache = <String, Future<_RepoChartData>>{};
-
-  static void _capCache() {
-    while (_cache.length > 24) {
-      _cache.remove(_cache.keys.first);
-    }
-  }
-
-  Future<_RepoChartData> _load() async {
-    final read = GithubRead.instance;
-    // 每路单独限时：慢路不拖死整组（旧整组等齐+30 秒
-    // 超时判空，已到数据也丢，折线一直暂无数据）。
-    Future<List<int>> commits() => read
-        .commitActivity(item.owner, item.repoName)
-        .timeout(const Duration(seconds: 18), onTimeout: () => const <int>[])
-        .catchError((_) => const <int>[]);
-
-    final r = await Future.wait<Object>([
-      read
-          .starHistory(item.owner, item.repoName)
-          .timeout(const Duration(seconds: 18), onTimeout: () => const <int>[])
-          .catchError((_) => const <int>[]),
-      commits(),
-      read
-          .releaseDownloads(item.owner, item.repoName)
-          .catchError((_) => const <({String tag, int downloads})>[]),
-      read
-          .languageShares(item.owner, item.repoName)
-          .catchError((_) => const <({String name, double pct})>[]),
-      read
-          .contributors(item.owner, item.repoName, 1)
-          .then((p) => p.items.take(8).toList())
-          .catchError((_) => const <GhUser>[]),
-      read
-          .latestReleaseNotes(item.owner, item.repoName)
-          .timeout(
-            const Duration(seconds: 12),
-            onTimeout: () => (tag: '', body: ''),
-          )
-          .catchError((_) => (tag: '', body: '')),
-      // 健康分单独短超时，不拖死整组曲线（旧根因）。
-      read
-          .communityHealth(item.owner, item.repoName)
-          .timeout(const Duration(seconds: 6), onTimeout: () => -1)
-          .catchError((_) => -1),
-    ]);
-    return _RepoChartData(
-      stars: r[0] as List<int>,
-      commits: r[1] as List<int>,
-      releases: r[2] as List<({String tag, int downloads})>,
-      languages: r[3] as List<({String name, double pct})>,
-      contributors: r[4] as List,
-      health: r[6] as int,
-      notesTag: (r[5] as ({String tag, String body})).tag,
-      notesBody: (r[5] as ({String tag, String body})).body,
-    );
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = context.colorScheme;
-    _capCache();
-    // 按仓库 key 挂载：槽位换仓库时不保留旧 snapshot
-    // 图表顶新标题（同类状态不一致）。
-    return FutureBuilder<_RepoChartData>(
-      key: ValueKey(item.fullName.toLowerCase()),
-      future: _cache.putIfAbsent(
-        item.fullName.toLowerCase(),
-        () => _load().timeout(
-          const Duration(seconds: 20),
-          onTimeout: () => const _RepoChartData(
-            stars: [],
-            commits: [],
-            releases: [],
-            languages: [],
-            contributors: [],
-            health: -1,
-          ),
-        ),
-      ),
-      builder: (context, snap) {
-        final d = snap.data;
-        // Reserve the chart slot up front: charts arriving late
-        // must not grow the block and squeeze/overlap the card.
-        final reserved =
-            24 +
-            layout.chartHeight +
-            layout.spacing +
-            (layout.showDownloadBars
-                ? 24 + layout.chartHeight * 0.4 + layout.spacing
-                : 0) +
-            40;
-        if (d != null &&
-            d.notesBody.isNotEmpty &&
-            (mode == 'notes' || (d.stars.length < 2 && d.commits.length < 2))) {
-          // 用户选更新公告或曲线无数据时显示公告（可选设置，
-          // 非无奈兜底）；旁标一行小字。
-          return Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                tr(
-                  '最新更新公告 ${d.notesTag}',
-                  'Latest release notes ${d.notesTag}',
-                ),
-                style: AppTextStyle.caption1
-                    .of(context)
-                    .copyWith(color: scheme.onSurfaceVariant),
-                maxLines: 3,
-                softWrap: true,
-              ),
-              const SizedBox(height: AppSpace.xs),
-              Expanded(
-                child: ClipRect(
-                  child: Text(
-                    d.notesBody,
-                    style: AppTextStyle.footnote.of(context),
-                    maxLines: fullNotes ? null : 8,
-                    softWrap: true,
-                  ),
-                ),
-              ),
-            ],
-          );
-        }
-        if (d == null || d.isEmpty) {
-          // 折线图板块始终在位：加载/无数据明示，不留空白
-          // 让人以为没了；空结果不缓存，下次进入重试取数。
-          if (d != null) {
-            RepoDataCharts._cache.remove(item.fullName.toLowerCase());
-          }
-          // 曲线板块撑满可用高度填空白（有界时），
-          // 无界时回固定槽位防挤压。
-          return LayoutBuilder(
-            builder: (context, constraints) => SizedBox(
-              height: constraints.maxHeight.isFinite
-                  ? constraints.maxHeight
-                  : layout.chartHeight + 44,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    d == null
-                        ? tr('星标与提交曲线加载中…', 'Loading star & commit charts…')
-                        : tr('星标与提交曲线暂无数据', 'No star/commit chart data yet'),
-                    style: AppTextStyle.footnote
-                        .of(context)
-                        .copyWith(color: scheme.onSurfaceVariant),
-                    maxLines: 3,
-                    softWrap: true,
-                  ),
-                  const SizedBox(height: AppSpace.xs),
-                  // 加载中用组件库现成 SkeletonPill 脉冲占位
-                  // 撑满曲线槽位，不再一条平线加大片空白；
-                  // 无数据同样占位明示，下次进入重试。
-                  const Expanded(
-                    child: Column(
-                      mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-                      children: [
-                        SkeletonPill(width: double.infinity, height: 18),
-                        SkeletonPill(width: double.infinity, height: 18),
-                        SkeletonPill(width: double.infinity, height: 18),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          );
-        }
-        final label = AppTextStyle.footnote
-            .of(context)
-            .copyWith(color: scheme.onSurfaceVariant);
-        return ConstrainedBox(
-          constraints: BoxConstraints(minHeight: reserved),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              if (d.stars.length >= 2 || d.commits.length >= 2) ...[
-                // 窗口口径（218）：双线叠加先对齐共同窗口
-                // （取两者较短的最近 N 周），求和与标签同窗；
-                // 只有一条有数据时只报那条，不报另一条的 0。
-                Builder(
-                  builder: (context) {
-                    final weeks = d.stars.length >= 2 && d.commits.length >= 2
-                        ? (d.stars.length < d.commits.length
-                              ? d.stars.length
-                              : d.commits.length)
-                        : (d.stars.length >= 2
-                              ? d.stars.length
-                              : d.commits.length);
-                    List<int> window(List<int> v) =>
-                        v.length > weeks ? v.sublist(v.length - weeks) : v;
-                    final stars = window(d.stars);
-                    final commits = window(d.commits);
-                    final parts = [
-                      if (d.stars.length >= 2)
-                        '${tr('近$weeks周星标增长', 'Stars, last $weeks weeks')} '
-                            '${formatCount(stars.fold(0, (a, b) => a + b))}',
-                      if (d.commits.length >= 2)
-                        '${tr('提交活跃', 'Commits')} '
-                            '${formatCount(commits.fold(0, (a, b) => a + b))}',
-                    ];
-                    return Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        Text(
-                          parts.join(' · '),
-                          style: label,
-                          maxLines: 3,
-                          softWrap: true,
-                        ),
-                        const SizedBox(height: AppSpace.xs),
-                        SizedBox(
-                          height: layout.chartHeight,
-                          width: double.infinity,
-                          child: Stack(
-                            children: [
-                              // prism LineChart 现成件双线叠加，不自绘曲线。
-                              if (d.stars.length >= 2)
-                                Positioned.fill(
-                                  child: _activityChart(stars, scheme.primary),
-                                ),
-                              if (d.commits.length >= 2)
-                                Positioned.fill(
-                                  child: _activityChart(
-                                    commits,
-                                    scheme.tertiary,
-                                  ),
-                                ),
-                            ],
-                          ),
-                        ),
-                      ],
-                    );
-                  },
-                ),
-                SizedBox(height: layout.spacing),
-              ],
-              if (layout.showDownloadBars &&
-                  d.releases.any((e) => e.downloads > 0)) ...[
-                Text(
-                  tr('各版本下载量', 'Downloads by version'),
-                  style: label,
-                  maxLines: 3,
-                  softWrap: true,
-                ),
-                const SizedBox(height: AppSpace.xs),
-                SizedBox(
-                  height: layout.chartHeight * 0.4,
-                  width: double.infinity,
-                  child: CustomPaint(
-                    painter: _BarsPainter([
-                      for (final e in d.releases) e.downloads,
-                    ], scheme.primary),
-                  ),
-                ),
-                SizedBox(height: layout.spacing),
-              ],
-              if (d.languages.isNotEmpty) ...[
-                // prism ProportionBar 现成件，不手拼色段 Row。
-                ProportionBar(
-                  segments: [
-                    for (var i = 0; i < d.languages.length; i++)
-                      (
-                        value: (d.languages[i].pct * 1000).round().clamp(
-                          1,
-                          1000,
-                        ),
-                        color: [
-                          scheme.primary,
-                          scheme.tertiary,
-                          scheme.secondary,
-                          scheme.onSurfaceVariant,
-                        ][i % 4],
-                      ),
-                  ],
-                ),
-                const SizedBox(height: AppSpace.xs),
-                Text(
-                  d.languages
-                      .map(
-                        (e) => '${e.name} ${(e.pct * 100).toStringAsFixed(0)}%',
-                      )
-                      .join(' · '),
-                  style: AppTextStyle.caption1
-                      .of(context)
-                      .copyWith(color: scheme.onSurfaceVariant),
-                  maxLines: 3,
-                  softWrap: true,
-                ),
-              ],
-              if (layout.showContributors && d.contributors.isNotEmpty) ...[
-                const SizedBox(height: AppSpace.sm),
-                Row(
-                  children: [
-                    Text(tr('贡献者', 'Contributors'), style: label),
-                    const SizedBox(width: AppSpace.sm),
-                    for (final u in d.contributors)
-                      Padding(
-                        padding: const EdgeInsets.only(right: 4),
-                        child: Avatar(
-                          url: u.avatarUrl as String,
-                          size: 24,
-                          radius: AppCorner.sm,
-                          fallbackGlyph: AppGlyphs.person,
-                          cacheable: true,
-                        ),
-                      ),
-                  ],
-                ),
-              ],
-              if (d.health >= 0) ...[
-                const SizedBox(height: AppSpace.sm),
-                Text(
-                  tr('资料完整度 ${d.health}%', 'Profile completeness ${d.health}%'),
-                  style: label,
-                ),
-              ],
-            ],
-          ),
-        );
-      },
-    );
-  }
 }
 
 /// 刷项目/相关推荐骨架卡（共用一套）：加载中先占整卡
@@ -783,7 +1271,12 @@ class RepoSwipeSkeletonCard extends StatelessWidget {
     return Semantics(
       label: tr('加载中', 'Loading'),
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(12, 8, 16, 8),
+        padding: const EdgeInsets.fromLTRB(
+          AppPageMetrics.horizontal,
+          8,
+          AppPageMetrics.horizontal,
+          8,
+        ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
