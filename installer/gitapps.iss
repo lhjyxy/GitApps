@@ -32,7 +32,7 @@ AllowNoIcons=yes
 ; 条款随安装语言切换：见 [Languages] 各行 LicenseFile（中文向导中文条款、英文向导英文 GPL 原文）
 OutputDir=..\dist
 OutputBaseFilename=GitApps-Setup-{#AppVersion}
-SetupIconFile=..\windows\runner\resources\app_icon.ico
+SetupIconFile=..\rewrite\windows\runner\resources\app_icon.ico
 UninstallDisplayIcon={app}\{#AppExeName}
 UninstallDisplayName={#AppName}
 Compression=lzma2/ultra64
