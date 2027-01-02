@@ -14,10 +14,10 @@ void main() {
   });
   test('更高版 Setup 才报更新，apk 混排不选', () {
     final r = evaluateSelfUpdate(
-        [a('GitApps-v1.8.0.17.apk'), a('GitApps-Setup-0.3.0.exe')]);
+        [a('GitApps-v1.8.0.17.apk'), a('GitApps-Setup-9.9.9.exe')]);
     expect(r.hasUpdate, isTrue);
-    expect(r.version, '0.3.0');
-    expect(r.asset!.name, 'GitApps-Setup-0.3.0.exe');
+    expect(r.version, '9.9.9');
+    expect(r.asset!.name, 'GitApps-Setup-9.9.9.exe');
   });
   test('同版/旧版 Setup 不报更新', () {
     expect(evaluateSelfUpdate([a('GitApps-Setup-$appVersion.exe')]).hasUpdate,

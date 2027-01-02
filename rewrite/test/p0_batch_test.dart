@@ -88,12 +88,12 @@ void main() {
     );
   });
 
-  test('版本三处一致 0.2.9', () {
-    expect(File('pubspec.yaml').readAsStringSync(), contains('0.2.9'));
+  test('版本三处一致 0.3.0', () {
+    expect(File('pubspec.yaml').readAsStringSync(), contains('0.3.0'));
     expect(File('lib/engine/self_update.dart').readAsStringSync(),
-        contains("'0.2.9'"));
+        contains("'0.3.0'"));
     expect(File('../installer/gitapps.iss').readAsStringSync(),
-        contains('"0.2.9"'));
+        contains('"0.3.0"'));
   });
 
   test('UI 完整性守卫：纯黑/24语言/收藏/浏览器工具栏/Hero', () {

@@ -309,6 +309,30 @@ class _DesktopShellState extends State<DesktopShell> {
     );
   }
 
+  Future<void> _keyboardMenu() async {
+    final name = _route.kind == RouteKind.detail
+        ? _route.title
+        : (_preview ?? (_repos.isEmpty ? null : _repos.first.fullName));
+    if (name == null) return;
+    await showFloatingDialog<void>(
+      context: context,
+      child: AlertDialog(
+        title: name,
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.of(context).pop(),
+              child: const Text('关闭')),
+        ],
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          TextButton(onPressed: () { Navigator.of(context).pop(); _openDetail(name); }, child: const Text('打开详情')),
+          TextButton(onPressed: () { Navigator.of(context).pop(); _openDetail(name, newTab: true); }, child: const Text('在新标签打开')),
+          TextButton(onPressed: () { appSettings.value.ledger.toggleFavorite(name); saveSettings(); Navigator.of(context).pop(); setState(() {}); }, child: const Text('收藏/取消收藏')),
+          TextButton(onPressed: () { Clipboard.setData(ClipboardData(text: 'https://github.com/$name')); Navigator.of(context).pop(); }, child: const Text('复制链接')),
+        ]),
+      ),
+    );
+  }
+
   void _esc() {
     final action = escAction(
       flyoutOpen: false,
@@ -352,6 +376,9 @@ class _DesktopShellState extends State<DesktopShell> {
             setState(() => _tabs.current.history.forward()),
         const SingleActivator(LogicalKeyboardKey.keyR, control: true):
             _loadDiscover,
+        const SingleActivator(LogicalKeyboardKey.f10, shift: true):
+            _keyboardMenu,
+        const SingleActivator(LogicalKeyboardKey.contextMenu): _keyboardMenu,
         const SingleActivator(LogicalKeyboardKey.escape): _esc,
       },
       child: Focus(
@@ -680,7 +707,14 @@ class _DesktopShellState extends State<DesktopShell> {
         if (favs.isEmpty)
           const Padding(padding: EdgeInsets.all(12), child: Text('暂无收藏，详情页点收藏后在此显示')),
         for (final name in favs)
-          GestureDetector(
+          ContextMenuRegion(
+            menuItems: [
+              PopupMenuItem(label: '打开详情', onPressed: () => _openDetail(name)),
+              PopupMenuItem(label: '在新标签打开', onPressed: () => _openDetail(name, newTab: true)),
+              PopupMenuItem(label: '复制链接', onPressed: () => Clipboard.setData(ClipboardData(text: 'https://github.com/$name'))),
+              PopupMenuItem(label: '取消收藏', onPressed: () { appSettings.value.ledger.toggleFavorite(name); saveSettings(); setState(() {}); }),
+            ],
+            child: GestureDetector(
             behavior: HitTestBehavior.opaque,
             onTap: () => _openDetail(name),
             child: ListRow(
@@ -695,6 +729,7 @@ class _DesktopShellState extends State<DesktopShell> {
                 child: const Text('取消收藏'),
               ),
             ),
+          ),
           ),
       ],
     );
@@ -725,7 +760,13 @@ class _DesktopShellState extends State<DesktopShell> {
     return ListView(
       padding: const EdgeInsets.all(12),
       children: [
-        Row(children: [
+        ContextMenuRegion(
+          menuItems: [
+            PopupMenuItem(label: '复制链接', onPressed: () => Clipboard.setData(ClipboardData(text: 'https://github.com/$name'))),
+            PopupMenuItem(label: '在新标签打开', onPressed: () => _openDetail(name, newTab: true)),
+            PopupMenuItem(label: '收藏/取消收藏', onPressed: () { appSettings.value.ledger.toggleFavorite(name); saveSettings(); setState(() {}); }),
+          ],
+          child: Row(children: [
           RepoAvatar(owner: repo.owner, avatarUrl: repo.avatarUrl, size: 56),
           const SizedBox(width: 12),
           Expanded(
@@ -735,6 +776,7 @@ class _DesktopShellState extends State<DesktopShell> {
             ),
           ),
         ]),
+        ),
         if (repo.description.isNotEmpty) Text(repo.description),
         Row(
           children: [
@@ -1014,7 +1056,16 @@ class _DesktopShellState extends State<DesktopShell> {
       return ListView(
         children: [
           for (final a in apps)
-            ListRow(
+            ContextMenuRegion(
+              menuItems: [
+                PopupMenuItem(label: hidden.contains(a.label) ? '取消隐藏' : '隐藏（不检测更新）', onPressed: () {
+                  if (hidden.contains(a.label)) { hidden.remove(a.label); } else { hidden.add(a.label); }
+                  saveSettings(); setState(() {});
+                }),
+                PopupMenuItem(label: '卸载', onPressed: () => PlatformBridge.instance.uninstallWindowsApp(a.packageName)),
+                PopupMenuItem(label: '复制名称', onPressed: () => Clipboard.setData(ClipboardData(text: a.label))),
+              ],
+              child: ListRow(
               title: Text(a.label),
               subtitle: Text(
                   '${a.versionName} · ${a.installerKind}${hidden.contains(a.label) ? ' · 已隐藏（不检测更新）' : ''}'),
@@ -1037,6 +1088,7 @@ class _DesktopShellState extends State<DesktopShell> {
                   child: const Text('卸载'),
                 ),
               ]),
+            ),
             ),
         ],
       );
