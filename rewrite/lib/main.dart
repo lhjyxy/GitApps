@@ -7,6 +7,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import 'dart:async';
 import 'dart:io';
 
 import 'engine/github_data.dart';
@@ -15,7 +16,49 @@ import 'engine/motion.dart';
 import 'engine/platform_bridge.dart';
 import 'engine/open_interface_logic.dart';
 
-void main() { PlatformBridge.instance.init(); runApp(const GitAppsWindowsApp()); }
+/// 崩溃日志落盘：%APPDATA%\GitApps\crash.log（失败回退临时目录）。
+/// 白屏教训（2027-01-02 模拟机实证）：main 未 ensureInitialized
+/// 就 setMethodCallHandler，首帧前抛错、窗口全白无任何提示。
+/// 此后任何首帧/运行期异常都必须可见（错误页）+可查（日志）。
+void _logCrash(Object error, StackTrace? stack) {
+  try {
+    final base = Platform.environment['APPDATA'] ?? Directory.systemTemp.path;
+    final dir = Directory('$base\\GitApps')..createSync(recursive: true);
+    File('${dir.path}\\crash.log').writeAsStringSync(
+        '[${DateTime.now().toIso8601String()}] $error\n$stack\n',
+        mode: FileMode.append);
+  } catch (_) {
+    // 日志本身失败不再抛，避免掩盖原异常
+  }
+}
+
+void main() {
+  // 必须先于一切通道调用：setMethodCallHandler 依赖 ServicesBinding，
+  // 未初始化直接抛 StateError 且 runApp 永不执行（白屏根因）。
+  WidgetsFlutterBinding.ensureInitialized();
+  FlutterError.onError = (details) {
+    _logCrash(details.exception, details.stack);
+    FlutterError.presentError(details);
+  };
+  // 构建期异常显示可见错误页，不再白屏/白字白底
+  ErrorWidget.builder = (details) => Material(
+        color: const Color(0xFF1B1B1B),
+        child: Center(
+          child: Padding(
+            padding: const EdgeInsets.all(24),
+            child: Text(
+              'GitApps 界面出错\n${details.exception}\n'
+              '日志：%APPDATA%\\GitApps\\crash.log',
+              style: const TextStyle(color: Colors.white, fontSize: 14),
+            ),
+          ),
+        ),
+      );
+  runZonedGuarded(() {
+    PlatformBridge.instance.init();
+    runApp(const GitAppsWindowsApp());
+  }, _logCrash);
+}
 
 class GitAppsWindowsApp extends StatelessWidget {
   const GitAppsWindowsApp({super.key});
@@ -304,6 +347,19 @@ class _DesktopShellState extends State<DesktopShell> {
             onSubmitted: (_) => _doSearch())),
         Padding(padding: const EdgeInsets.symmetric(horizontal: 12),
             child: Text(_status)),
+        // 骨架先显：首帧即有侧栏+骨架行，数据后到只填入不跳版；
+        // 加载阻塞/失败时用户能分清「在加载」与「白屏死了」
+        if (_repos.isEmpty && _status.startsWith('加载'))
+          for (var i = 0; i < 6; i++)
+            const ListTile(
+              leading: SizedBox(
+                  width: 40, height: 40,
+                  child: ColoredBox(color: Color(0x22000000))),
+              title: SizedBox(
+                  height: 14, child: ColoredBox(color: Color(0x22000000))),
+              subtitle: SizedBox(
+                  height: 12, child: ColoredBox(color: Color(0x14000000))),
+            ),
         for (final repo in _repos) ...[ Builder(builder: (_) { final name = repo.fullName; return
           Listener(
             // 中键新标签不切走；Ctrl+单击同理（onTap 内判）

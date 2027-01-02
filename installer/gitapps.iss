@@ -4,7 +4,7 @@
 ; 不签名（用户定版）：首次运行 SmartScreen 点「仍要运行」。
 
 #ifndef AppVersion
-  #define AppVersion "0.2.0"
+  #define AppVersion "0.2.1"
 #endif
 #ifndef SourceDir
   #define SourceDir "..\rewrite\build\windows\x64\runner\Release"
@@ -94,9 +94,9 @@ Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs 
 [Icons]
 ; AppUserModelID 须与 main.cpp 进程 ID、platform_bridge.cpp 跳转列表
 ; 三处一致，否则任务栏右键任务挂不上（改一处三处同改）
-Name: "{group}\{#AppName}"; Filename: "{app}\{#AppExeName}"; WorkingDir: "{app}"; AppUserModelID: "lhjyxy99.GitApps"
+Name: "{group}\{#AppName}"; Filename: "{app}\{#AppExeName}"; WorkingDir: "{app}"; IconFilename: "{app}\{#AppExeName}"; AppUserModelID: "lhjyxy99.GitApps"
 Name: "{group}\卸载 {#AppName}"; Filename: "{uninstallexe}"
-Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExeName}"; WorkingDir: "{app}"; Tasks: desktopicon; AppUserModelID: "lhjyxy99.GitApps"
+Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExeName}"; WorkingDir: "{app}"; IconFilename: "{app}\{#AppExeName}"; Tasks: desktopicon; AppUserModelID: "lhjyxy99.GitApps"
 
 [Registry]
 ; gitapps:// 协议（HKLM 全机；应用启动时另写 HKCU 覆盖为当前路径，卸载删 HKLM 这一份）
@@ -106,6 +106,7 @@ Root: HKLM; Subkey: "Software\Classes\gitapps\DefaultIcon"; ValueType: string; V
 Root: HKLM; Subkey: "Software\Classes\gitapps\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#AppExeName}"" ""%1"""
 
 [Run]
+Filename: "{sys}\ie4uinit.exe"; Parameters: "-show"; Flags: runhidden nowait
 Filename: "{app}\{#AppExeName}"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags: nowait postinstall skipifsilent
 
 ; 覆盖升级与卸载都保留用户数据：%APPDATA%\GitApps（supportDir）与
