@@ -163,6 +163,7 @@ class _InstalledPageState extends State<InstalledPage> {
     InstalledApp app,
     UpdateInfo info, {
     String line = 'auto',
+    bool fromUpdateAll = false,
   }) async {
     if (_updatingPackages.contains(app.packageName)) return;
     tapHaptic();
@@ -198,6 +199,13 @@ class _InstalledPageState extends State<InstalledPage> {
         forUpdate: true,
       );
       if (!mounted) return;
+      if (fromUpdateAll) {
+        showBanner(
+          context,
+          tr('${app.label} 下载完成', '${app.label} download completed'),
+        );
+        return;
+      }
       if (state.installNotice == null && (!asset.isApk || !autoInstall)) {
         await showDownloadSavedDialog(
           context,
@@ -283,8 +291,9 @@ class _InstalledPageState extends State<InstalledPage> {
     return targets;
   }
 
-  /// 一键更新全部：串行逐个走单项更新（下载单任务不并发
-  /// 抢带宽），失败项由单项横幅提示后继续下一个。
+  /// 一键更新全部：全部入下载队列真并行（上限
+  /// settings.parallelDownloads，超限排队），验签/安装
+  /// 串行；失败项由单项横幅提示，不挡其它项。
   Future<void> _updateAll() async {
     if (_updatingAll) return;
     final targets = _updateAllTargets();
@@ -294,10 +303,10 @@ class _InstalledPageState extends State<InstalledPage> {
       _cancelUpdateAll = false;
     });
     try {
-      for (final (app, info) in targets) {
-        if (!mounted || _cancelUpdateAll) return;
-        await _oneTapUpdate(app, info);
-      }
+      await Future.wait([
+        for (final (app, info) in targets)
+          _oneTapUpdate(app, info, fromUpdateAll: true),
+      ]);
     } finally {
       _cancelUpdateAll = false;
       if (mounted) setState(() => _updatingAll = false);
@@ -856,7 +865,7 @@ class _InstalledPageState extends State<InstalledPage> {
             bottom: 24 + context.bottomInset,
           ),
           semanticChildCount: total,
-          label: tr('下拉刷新', 'Pull to refresh'),
+          label: tr('刷新', 'Refresh'),
           refreshingLabel: tr('刷新中', 'Refreshing'),
           refreshing: _refreshing,
           onRefresh: _refresh,
@@ -1201,404 +1210,436 @@ class _InstalledPageState extends State<InstalledPage> {
     final updateSize = updateAllSizeSummary(
       updateTargets.map((t) => t.$2.assetSize),
     );
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(
-        AppPageMetrics.horizontal,
-        0,
-        AppPageMetrics.horizontal,
-        12,
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          const SwipeHintText(),
-          // 下载失败/中断任务卡（62/208）：失败保留入口，
-          // 可重试续传或关闭；杀进程恢复的任务也在这里。
-          if (state.downloadTask != null &&
-              state.downloadTask!.status != 'running' &&
-              !state.download.value.running)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 12),
-              child: GlassSurface(
-                radius: AppCorner.lg,
-                padding: const EdgeInsets.all(12),
-                color: scheme.errorContainer,
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Row(
+    // 提示行自带左右 12，须在外层 padding 之外，否则左线
+    // 漂到 24 与搜索框/卡片不对齐。
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const SwipeHintText(),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(
+            AppPageMetrics.horizontal,
+            0,
+            AppPageMetrics.horizontal,
+            12,
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              // 下载失败/中断任务卡（62/208）：失败保留入口，
+              // 可重试续传或关闭；杀进程恢复的任务也在这里。
+              if (state.downloadTask != null &&
+                  state.downloadTask!.status != 'running')
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 12),
+                  child: GlassSurface(
+                    radius: AppCorner.lg,
+                    padding: const EdgeInsets.all(12),
+                    color: scheme.errorContainer,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
-                        GlyphIcon(
-                          AppGlyphs.download,
-                          size: AppIconSize.md,
-                          color: scheme.error,
+                        Row(
+                          children: [
+                            GlyphIcon(
+                              AppGlyphs.download,
+                              size: AppIconSize.md,
+                              color: scheme.error,
+                            ),
+                            const SizedBox(width: AppSpace.sm),
+                            Expanded(
+                              child: Text(
+                                state.downloadTask!.status == 'cancelled'
+                                    ? tr('下载已取消', 'Download cancelled')
+                                    : tr('下载未完成', 'Download incomplete'),
+                                style: AppTextStyle.headline.of(context),
+                              ),
+                            ),
+                            IconButton(
+                              onPressed: () {
+                                state.dismissDownloadTask();
+                                setState(() {});
+                              },
+                              icon: const GlyphIcon(Glyphs.close),
+                              tooltip: tr('关闭', 'Close'),
+                            ),
+                          ],
                         ),
-                        const SizedBox(width: AppSpace.sm),
-                        Expanded(
-                          child: Text(
-                            state.downloadTask!.status == 'cancelled'
-                                ? tr('下载已取消', 'Download cancelled')
-                                : tr('下载未完成', 'Download incomplete'),
-                            style: AppTextStyle.headline.of(context),
+                        Text(
+                          state.downloadTask!.assetName,
+                          softWrap: true,
+                          style: AppTextStyle.footnote.of(context),
+                        ),
+                        if (state.downloadTask!.error.isNotEmpty) ...[
+                          const SizedBox(height: AppSpace.xs),
+                          Text(
+                            state.downloadTask!.error,
+                            softWrap: true,
+                            style: AppTextStyle.footnote
+                                .of(context)
+                                .copyWith(color: scheme.onSurfaceVariant),
                           ),
-                        ),
-                        IconButton(
-                          onPressed: () {
-                            state.dismissDownloadTask();
-                            setState(() {});
+                        ],
+                        const SizedBox(height: AppSpace.sm),
+                        AppTonalButton(
+                          label: tr('重试下载（续传）', 'Retry download (resume)'),
+                          glyph: AppGlyphs.download,
+                          onPressed: () async {
+                            tapHaptic();
+                            try {
+                              await state.retryDownloadTask();
+                              if (!context.mounted) return;
+                              showBanner(
+                                context,
+                                state.installNotice ??
+                                    tr('下载完成', 'Download completed'),
+                              );
+                            } on ApiException catch (e) {
+                              if (!context.mounted) return;
+                              showBanner(context, e.message, error: true);
+                            }
+                            if (mounted) setState(() {});
                           },
-                          icon: const GlyphIcon(Glyphs.close),
-                          tooltip: tr('关闭', 'Close'),
                         ),
                       ],
                     ),
-                    Text(
-                      state.downloadTask!.assetName,
-                      softWrap: true,
-                      style: AppTextStyle.footnote.of(context),
-                    ),
-                    if (state.downloadTask!.error.isNotEmpty) ...[
-                      const SizedBox(height: AppSpace.xs),
-                      Text(
-                        state.downloadTask!.error,
-                        softWrap: true,
-                        style: AppTextStyle.footnote
-                            .of(context)
-                            .copyWith(color: scheme.onSurfaceVariant),
+                  ),
+                ),
+              // 正在下载（并行全部列出 + 排队数；叶子监听
+              // 全局进度触发重建，分槽进度各认自己那条）。
+              ValueListenableBuilder<DownloadState>(
+                valueListenable: state.download,
+                builder: (context, download, _) {
+                  final actives = state.activeDownloadStates;
+                  if (actives.isEmpty && state.queuedDownloadCount == 0) {
+                    return const SizedBox.shrink();
+                  }
+                  return Padding(
+                    padding: const EdgeInsets.only(bottom: 12),
+                    child: GlassSurface(
+                      radius: AppCorner.lg,
+                      padding: const EdgeInsets.all(12),
+                      color: scheme.surfaceContainerHighest,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Row(
+                            children: [
+                              GlyphIcon(
+                                AppGlyphs.download,
+                                size: AppIconSize.md,
+                                color: scheme.primary,
+                              ),
+                              const SizedBox(width: AppSpace.sm),
+                              Text(
+                                tr(
+                                  '正在下载 ${actives.length} 个${state.queuedDownloadCount > 0 ? '，排队 ${state.queuedDownloadCount} 个' : ''}',
+                                  'Downloading ${actives.length}${state.queuedDownloadCount > 0 ? ', ${state.queuedDownloadCount} queued' : ''}',
+                                ),
+                                style: AppTextStyle.headline.of(context),
+                              ),
+                            ],
+                          ),
+                          for (final active in actives) ...[
+                            const SizedBox(height: AppSpace.sm),
+                            Text(
+                              active.fileName,
+                              softWrap: true,
+                              style: AppTextStyle.footnote.of(context),
+                            ),
+                            DownloadProgressBar(
+                              state: state,
+                              fileName: active.fileName,
+                              repoFullName: active.repoFullName.isEmpty
+                                  ? null
+                                  : active.repoFullName,
+                            ),
+                          ],
+                        ],
                       ),
-                    ],
-                    const SizedBox(height: AppSpace.sm),
-                    AppTonalButton(
-                      label: tr('重试下载（续传）', 'Retry download (resume)'),
-                      glyph: AppGlyphs.download,
-                      onPressed: () async {
-                        tapHaptic();
-                        try {
-                          await state.retryDownloadTask();
-                          if (!context.mounted) return;
-                          showBanner(
-                            context,
-                            state.installNotice ??
-                                tr('下载完成', 'Download completed'),
-                          );
-                        } on ApiException catch (e) {
-                          if (!context.mounted) return;
-                          showBanner(context, e.message, error: true);
-                        }
-                        if (mounted) setState(() {});
-                      },
+                    ),
+                  );
+                },
+              ),
+              Row(
+                children: [
+                  Expanded(
+                    child: SearchField(
+                      hintText: tr(
+                        '搜索应用名、包名或仓库名',
+                        'Search application name, package name or repository name',
+                      ),
+                      onChanged: (value) =>
+                          setState(() => _query = value.trim()),
+                    ),
+                  ),
+                  const SizedBox(width: AppSpace.sm),
+                  // 桌面显式刷新（重读已装+重查更新），不靠下拉。
+                  IconButton(
+                    onPressed: _refresh,
+                    icon: const GlyphIcon(AppGlyphs.refresh),
+                    tooltip: tr('刷新', 'Refresh'),
+                  ),
+                ],
+              ),
+              const SizedBox(height: AppSpace.md),
+              GlassSurface(
+                radius: AppCorner.lg,
+                padding: const EdgeInsets.all(12),
+                gradient: LinearGradient(
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                  colors: [
+                    scheme.primary.withValues(alpha: 0.20),
+                    scheme.surfaceContainerHighest,
+                  ],
+                ),
+                child: Row(
+                  children: [
+                    GlassSurface(
+                      layer: GlassLayer.decorative,
+                      width: 52,
+                      height: 52,
+                      radius: AppCorner.full,
+                      color: scheme.primary.withValues(alpha: 0.16),
+                      tint: scheme.primary.withValues(alpha: 0.16),
+                      child: Center(
+                        child: GlyphIcon(
+                          AppGlyphs.update,
+                          size: AppIconSize.lg,
+                          color: scheme.primary,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: AppSpace.md),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          // 进度单独监听：只重绘这一行文字，
+                          // 不整页重建防检查中卡顿。
+                          ValueListenableBuilder<(int, int)>(
+                            valueListenable: state.updateCheckProgress,
+                            builder: (context, progress, _) => Text(
+                              // 未检查/检查中/检查失败/无关联时都不假报最新。
+                              state.checkingUpdates
+                                  ? tr(
+                                      '正在检查更新 ${progress.$1}/${progress.$2}…',
+                                      'Checking for updates ${progress.$1}/${progress.$2}…',
+                                    )
+                                  : updateCount > 0
+                                  ? tr(
+                                      '$updateCount 个应用有新版',
+                                      '$updateCount apps have new versions',
+                                    )
+                                  : state.updateError != null
+                                  ? tr('更新检查未完成', 'Update check did not finish')
+                                  : linkedCount == 0
+                                  ? tr('尚无已关联应用', 'No linked apps yet')
+                                  : zipUpdateCount > 0
+                                  // zip 更新不作更新提示，但也不假报都是最新。
+                                  ? tr(
+                                      '已关联应用无 APK 更新',
+                                      'No APK updates for linked apps',
+                                    )
+                                  : tr(
+                                      '已关联应用都是最新',
+                                      'Linked apps are all up to date',
+                                    ),
+                              style: AppTextStyle.title3.of(context),
+                            ),
+                          ),
+                          Text(
+                            pending.isNotEmpty
+                                ? tr(
+                                    '还有 ${pending.length} 个待确认关联',
+                                    'There are ${pending.length} links to be confirmed',
+                                  )
+                                : tr(
+                                    '已关联应用会自动检查更新',
+                                    'Linked apps will automatically check for updates',
+                                  ),
+                            style: AppTextStyle.footnote
+                                .of(context)
+                                .copyWith(color: scheme.onSurfaceVariant),
+                          ),
+                        ],
+                      ),
                     ),
                   ],
                 ),
               ),
-            ),
-          // 正在下载（首页/详情/浏览器发起的含 zip 在内所有文件，
-          // 统一走 state.download 单任务状态源，叶子监听不重建列表）。
-          ValueListenableBuilder<DownloadState>(
-            valueListenable: state.download,
-            builder: (context, download, _) {
-              if (!download.running) return const SizedBox.shrink();
-              return Padding(
-                padding: const EdgeInsets.only(bottom: 12),
-                child: GlassSurface(
-                  radius: AppCorner.lg,
-                  padding: const EdgeInsets.all(12),
-                  color: scheme.surfaceContainerHighest,
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
+              if (updateTargets.isNotEmpty || _updatingAll) ...[
+                const SizedBox(height: AppSpace.md),
+                AppTonalButton(
+                  label: _updatingAll
+                      ? tr('一键取消', 'Cancel all')
+                      : updateAllButtonLabel(
+                          count: updateTargets.length,
+                          knownBytes: updateSize.knownBytes,
+                          unknownCount: updateSize.unknownCount,
+                        ),
+                  glyph: AppGlyphs.update,
+                  onPressed: _updatingAll
+                      ? () {
+                          // 一键取消：停当前下载（安装包真删）且
+                          // 不再继续下一个。
+                          if (_cancelUpdateAll) return;
+                          _cancelUpdateAll = true;
+                          final stopped = state.cancelDownload();
+                          showBanner(
+                            context,
+                            stopped
+                                ? tr('已取消一键更新', 'Update all canceled')
+                                : tr(
+                                    '当前应用已在安装，装完后停止后续更新',
+                                    'Current app is installing; remaining updates will stop after it',
+                                  ),
+                          );
+                        }
+                      : _updateAll,
+                ),
+              ],
+              if (state.pendingInstalls.isNotEmpty) ...[
+                Padding(
+                  padding: const EdgeInsets.only(top: 8, bottom: 8),
+                  child: Text(
+                    tr(
+                      '${state.pendingInstalls.length} 个应用待确认安装，装好后自动收录到应用库并删除下方记录',
+                      '${state.pendingInstalls.length} applications need to be confirmed for installation. After installation, they will be automatically included in the library and the records below will be deleted.',
+                    ),
+                    style: AppTextStyle.footnote
+                        .of(context)
+                        .copyWith(color: scheme.onSurfaceVariant),
+                  ),
+                ),
+                // 待确认安装包逐条列在下面：仓库/安装包名/版本一目了然，
+                // 点按进仓库详情，右侧「安装」用本地包按设置方式直接安装；
+                // 装好确认后记录自动删除（_confirmPendingInstalls），
+                // 取消安装的右键删除手动移除记录（不卸载应用、不删已下载包）。
+                generateSection(
+                  items: [
+                    for (final pending in _sortedPendingInstalls())
+                      _pendingInstallRow(context, pending),
+                  ],
+                ),
+              ],
+              if (state.updateError != null)
+                Text(
+                  state.updateError ?? '',
+                  style: AppTextStyle.footnote
+                      .of(context)
+                      .copyWith(color: scheme.error),
+                ),
+              if (pending.isNotEmpty) ...[
+                const SizedBox(height: AppSpace.md),
+                AppTonalButton(
+                  label: tr(
+                    '${pending.length} 个待确认/已跳过，点此处理',
+                    '${pending.length} To be confirmed/skipped, click here to process',
+                  ),
+                  glyph: AppGlyphs.info,
+                  onPressed: () => _processPending(pending),
+                ),
+              ],
+              const SizedBox(height: AppSpace.md),
+              FilledButton(
+                onPressed: state.checkingUpdates
+                    ? null
+                    : () async {
+                        tapHaptic();
+                        if (linkedCount == 0) {
+                          showBanner(
+                            context,
+                            tr(
+                              '尚无已关联应用，先关联仓库再检查更新',
+                              'No linked apps yet; link a repository first',
+                            ),
+                            error: true,
+                          );
+                          return;
+                        }
+                        await state.checkAllUpdates();
+                        if (context.mounted) {
+                          final err = state.updateError;
+                          showBanner(
+                            context,
+                            err ?? tr('更新检查完成', 'Update check completed'),
+                            error: err != null,
+                          );
+                        }
+                      },
+                child: Text(
+                  state.checkingUpdates
+                      ? tr('检查中…', 'Checking…')
+                      : tr('检查更新', 'Check for updates'),
+                ),
+              ),
+              if (state.updateCheckFailures.isNotEmpty) ...[
+                const SizedBox(height: AppSpace.sm),
+                // 不展开只显示「应用检查失败 N」；展开才详情+解决办法。
+                DecorationListItem(
+                  leading: const GlyphIcon(AppGlyphs.info),
+                  title: Text(
+                    tr(
+                      '应用检查失败 ${state.updateCheckFailures.length}',
+                      '${state.updateCheckFailures.length} app checks failed',
+                    ),
+                  ),
+                  trailing: GlyphIcon(
+                    _failuresExpanded
+                        ? Glyphs.chevronDown
+                        : Glyphs.chevronForward,
+                    size: AppIconSize.sm,
+                  ),
+                  onPressed: () =>
+                      setState(() => _failuresExpanded = !_failuresExpanded),
+                ),
+                if (_failuresExpanded) ...[
+                  Text(
+                    tr(
+                      '解决办法：点应用进详情或只重试失败项；网络问题换镜像线路；关联错仓库解除关联重新关联。',
+                      'Fix: tap an app for details or retry failed only; switch mirror route for network issues; unlink and re-link if matched to the wrong repo.',
+                    ),
+                  ),
+                  const SizedBox(height: AppSpace.xs),
+                  // 展开列表与应用库主列表同一行组件/排版/操作
+                  // （用户定版），不再 chip 另做一套。
+                  for (final f in state.updateCheckFailures)
+                    _failureRow(context, f),
+                  Row(
                     children: [
-                      Row(
-                        children: [
-                          GlyphIcon(
-                            AppGlyphs.download,
-                            size: AppIconSize.md,
-                            color: scheme.primary,
-                          ),
-                          const SizedBox(width: AppSpace.sm),
-                          Text(
-                            tr('正在下载', 'Downloading'),
-                            style: AppTextStyle.headline.of(context),
-                          ),
-                        ],
+                      TextButton(
+                        onPressed: state.checkingUpdates
+                            ? null
+                            : () async {
+                                await state.retryFailedUpdateChecks();
+                                if (context.mounted) {
+                                  showBanner(
+                                    context,
+                                    state.updateError ??
+                                        tr('重试完成', 'Retry completed'),
+                                    error: state.updateError != null,
+                                  );
+                                }
+                              },
+                        child: Text(tr('只重试失败项', 'Retry failed only')),
                       ),
-                      const SizedBox(height: AppSpace.sm),
-                      Text(
-                        download.fileName,
-                        softWrap: true,
-                        style: AppTextStyle.footnote.of(context),
-                      ),
-                      const SizedBox(height: AppSpace.sm),
-                      DownloadProgressBar(
-                        state: state,
-                        fileName: download.fileName,
+                      TextButton(
+                        onPressed: () => pushPage(
+                          context,
+                          () => SettingsPage(state: state, category: 'mirror'),
+                        ),
+                        child: Text(tr('换线（镜像设置）', 'Switch route')),
                       ),
                     ],
-                  ),
-                ),
-              );
-            },
-          ),
-          SearchField(
-            hintText: tr(
-              '搜索应用名、包名或仓库名',
-              'Search application name, package name or repository name',
-            ),
-            onChanged: (value) => setState(() => _query = value.trim()),
-          ),
-          const SizedBox(height: AppSpace.md),
-          GlassSurface(
-            radius: AppCorner.lg,
-            padding: const EdgeInsets.all(12),
-            gradient: LinearGradient(
-              begin: Alignment.topLeft,
-              end: Alignment.bottomRight,
-              colors: [
-                scheme.primary.withValues(alpha: 0.20),
-                scheme.surfaceContainerHighest,
-              ],
-            ),
-            child: Row(
-              children: [
-                GlassSurface(
-                  layer: GlassLayer.decorative,
-                  width: 52,
-                  height: 52,
-                  radius: AppCorner.full,
-                  color: scheme.primary.withValues(alpha: 0.16),
-                  tint: scheme.primary.withValues(alpha: 0.16),
-                  child: Center(
-                    child: GlyphIcon(
-                      AppGlyphs.update,
-                      size: AppIconSize.lg,
-                      color: scheme.primary,
-                    ),
-                  ),
-                ),
-                const SizedBox(width: AppSpace.md),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      // 进度单独监听：只重绘这一行文字，
-                      // 不整页重建防检查中卡顿。
-                      ValueListenableBuilder<(int, int)>(
-                        valueListenable: state.updateCheckProgress,
-                        builder: (context, progress, _) => Text(
-                          // 未检查/检查中/检查失败/无关联时都不假报最新。
-                          state.checkingUpdates
-                              ? tr(
-                                  '正在检查更新 ${progress.$1}/${progress.$2}…',
-                                  'Checking for updates ${progress.$1}/${progress.$2}…',
-                                )
-                              : updateCount > 0
-                              ? tr(
-                                  '$updateCount 个应用有新版',
-                                  '$updateCount apps have new versions',
-                                )
-                              : state.updateError != null
-                              ? tr('更新检查未完成', 'Update check did not finish')
-                              : linkedCount == 0
-                              ? tr('尚无已关联应用', 'No linked apps yet')
-                              : zipUpdateCount > 0
-                              // zip 更新不作更新提示，但也不假报都是最新。
-                              ? tr(
-                                  '已关联应用无 APK 更新',
-                                  'No APK updates for linked apps',
-                                )
-                              : tr(
-                                  '已关联应用都是最新',
-                                  'Linked apps are all up to date',
-                                ),
-                          style: AppTextStyle.title3.of(context),
-                        ),
-                      ),
-                      Text(
-                        pending.isNotEmpty
-                            ? tr(
-                                '还有 ${pending.length} 个待确认关联',
-                                'There are ${pending.length} links to be confirmed',
-                              )
-                            : tr(
-                                '已关联应用会自动检查更新',
-                                'Linked apps will automatically check for updates',
-                              ),
-                        style: AppTextStyle.footnote
-                            .of(context)
-                            .copyWith(color: scheme.onSurfaceVariant),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-          ),
-          if (updateTargets.isNotEmpty || _updatingAll) ...[
-            const SizedBox(height: AppSpace.md),
-            AppTonalButton(
-              label: _updatingAll
-                  ? tr('一键取消', 'Cancel all')
-                  : updateAllButtonLabel(
-                      count: updateTargets.length,
-                      knownBytes: updateSize.knownBytes,
-                      unknownCount: updateSize.unknownCount,
-                    ),
-              glyph: AppGlyphs.update,
-              onPressed: _updatingAll
-                  ? () {
-                      // 一键取消：停当前下载（安装包真删）且
-                      // 不再继续下一个。
-                      if (_cancelUpdateAll) return;
-                      _cancelUpdateAll = true;
-                      final stopped = state.cancelDownload();
-                      showBanner(
-                        context,
-                        stopped
-                            ? tr('已取消一键更新', 'Update all canceled')
-                            : tr(
-                                '当前应用已在安装，装完后停止后续更新',
-                                'Current app is installing; remaining updates will stop after it',
-                              ),
-                      );
-                    }
-                  : _updateAll,
-            ),
-          ],
-          if (state.pendingInstalls.isNotEmpty) ...[
-            Padding(
-              padding: const EdgeInsets.only(top: 8, bottom: 8),
-              child: Text(
-                tr(
-                  '${state.pendingInstalls.length} 个应用待确认安装，装好后自动收录到应用库并删除下方记录',
-                  '${state.pendingInstalls.length} applications need to be confirmed for installation. After installation, they will be automatically included in the library and the records below will be deleted.',
-                ),
-                style: AppTextStyle.footnote
-                    .of(context)
-                    .copyWith(color: scheme.onSurfaceVariant),
-              ),
-            ),
-            // 待确认安装包逐条列在下面：仓库/安装包名/版本一目了然，
-            // 点按进仓库详情，右侧「安装」用本地包按设置方式直接安装；
-            // 装好确认后记录自动删除（_confirmPendingInstalls），
-            // 取消安装的右键删除手动移除记录（不卸载应用、不删已下载包）。
-            generateSection(
-              items: [
-                for (final pending in _sortedPendingInstalls())
-                  _pendingInstallRow(context, pending),
-              ],
-            ),
-          ],
-          if (state.updateError != null)
-            Text(
-              state.updateError ?? '',
-              style: AppTextStyle.footnote
-                  .of(context)
-                  .copyWith(color: scheme.error),
-            ),
-          if (pending.isNotEmpty) ...[
-            const SizedBox(height: AppSpace.md),
-            AppTonalButton(
-              label: tr(
-                '${pending.length} 个待确认/已跳过，点此处理',
-                '${pending.length} To be confirmed/skipped, click here to process',
-              ),
-              glyph: AppGlyphs.info,
-              onPressed: () => _processPending(pending),
-            ),
-          ],
-          const SizedBox(height: AppSpace.md),
-          FilledButton(
-            onPressed: state.checkingUpdates
-                ? null
-                : () async {
-                    tapHaptic();
-                    if (linkedCount == 0) {
-                      showBanner(
-                        context,
-                        tr(
-                          '尚无已关联应用，先关联仓库再检查更新',
-                          'No linked apps yet; link a repository first',
-                        ),
-                        error: true,
-                      );
-                      return;
-                    }
-                    await state.checkAllUpdates();
-                    if (context.mounted) {
-                      final err = state.updateError;
-                      showBanner(
-                        context,
-                        err ?? tr('更新检查完成', 'Update check completed'),
-                        error: err != null,
-                      );
-                    }
-                  },
-            child: Text(
-              state.checkingUpdates
-                  ? tr('检查中…', 'Checking…')
-                  : tr('检查更新', 'Check for updates'),
-            ),
-          ),
-          if (state.updateCheckFailures.isNotEmpty) ...[
-            const SizedBox(height: AppSpace.sm),
-            // 不展开只显示「应用检查失败 N」；展开才详情+解决办法。
-            DecorationListItem(
-              leading: const GlyphIcon(AppGlyphs.info),
-              title: Text(
-                tr(
-                  '应用检查失败 ${state.updateCheckFailures.length}',
-                  '${state.updateCheckFailures.length} app checks failed',
-                ),
-              ),
-              trailing: GlyphIcon(
-                _failuresExpanded ? Glyphs.chevronDown : Glyphs.chevronForward,
-                size: AppIconSize.sm,
-              ),
-              onPressed: () =>
-                  setState(() => _failuresExpanded = !_failuresExpanded),
-            ),
-            if (_failuresExpanded) ...[
-              Text(
-                tr(
-                  '解决办法：点应用进详情或只重试失败项；网络问题换镜像线路；关联错仓库解除关联重新关联。',
-                  'Fix: tap an app for details or retry failed only; switch mirror route for network issues; unlink and re-link if matched to the wrong repo.',
-                ),
-              ),
-              const SizedBox(height: AppSpace.xs),
-              // 展开列表与应用库主列表同一行组件/排版/操作
-              // （用户定版），不再 chip 另做一套。
-              for (final f in state.updateCheckFailures)
-                _failureRow(context, f),
-              Row(
-                children: [
-                  TextButton(
-                    onPressed: state.checkingUpdates
-                        ? null
-                        : () async {
-                            await state.retryFailedUpdateChecks();
-                            if (context.mounted) {
-                              showBanner(
-                                context,
-                                state.updateError ??
-                                    tr('重试完成', 'Retry completed'),
-                                error: state.updateError != null,
-                              );
-                            }
-                          },
-                    child: Text(tr('只重试失败项', 'Retry failed only')),
-                  ),
-                  TextButton(
-                    onPressed: () => pushPage(
-                      context,
-                      () => SettingsPage(state: state, category: 'mirror'),
-                    ),
-                    child: Text(tr('换线（镜像设置）', 'Switch route')),
                   ),
                 ],
-              ),
+              ],
             ],
-          ],
-        ],
-      ),
+          ),
+        ),
+      ],
     );
   }
 

@@ -421,6 +421,195 @@ class _SettingsPageState extends State<SettingsPage> {
     );
   }
 
+  /// 自定义 AI 翻译设置（批 C）：开关默认关，OpenAI 兼容
+  /// base_url/模型存 settings，密钥只存本机安全存储
+  /// （Windows DPAPI），不进备份；测试连接用表单当前值真发。
+  Future<void> _aiTranslateDialog() async {
+    final urlC = TextEditingController(text: settings.aiBaseUrl);
+    final modelC = TextEditingController(text: settings.aiModel);
+    final keyC = TextEditingController(text: state.aiTranslateKey);
+    var enabled = settings.aiTranslateEnabled;
+    var testing = false;
+    String? testResult;
+    var testOk = false;
+    String? formError;
+    final ok = await showFloatingDialog<bool>(
+      context: context,
+      child: StatefulBuilder(
+        builder: (dialogContext, setDialogState) => AlertDialog(
+          title: tr('自定义 AI 翻译', 'Custom AI translation'),
+          actions: [
+            TextButton(
+              onPressed: testing
+                  ? null
+                  : () => Navigator.of(dialogContext).pop(false),
+              child: Text(tr('取消', 'Cancel')),
+            ),
+            TextButton(
+              onPressed: testing
+                  ? null
+                  : () {
+                      if (enabled &&
+                          (urlC.text.trim().isEmpty ||
+                              modelC.text.trim().isEmpty ||
+                              keyC.text.trim().isEmpty)) {
+                        setDialogState(
+                          () => formError = tr(
+                            '开启前请填全 base_url、模型与 API 密钥',
+                            'Fill in base_url, model and API key before enabling',
+                          ),
+                        );
+                        return;
+                      }
+                      Navigator.of(dialogContext).pop(true);
+                    },
+              child: Text(tr('保存', 'Save')),
+            ),
+          ],
+          child: SizedBox(
+            width: MediaQuery.sizeOf(dialogContext).width * 0.86 > 520
+                ? 520
+                : MediaQuery.sizeOf(dialogContext).width * 0.86,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(
+                  tr(
+                    'OpenAI 兼容端点，如 https://api.deepseek.com/v1。默认关，开启且填全后作翻译链尾兜底；密钥只存本机安全存储（DPAPI），不进备份。http 明文端点会明文传输密钥，不建议。',
+                    'OpenAI-compatible endpoint, e.g. https://api.deepseek.com/v1. Off by default; when enabled and fully filled it is the translation fallback. The key stays in local secure storage (DPAPI), never in backups. Plain http sends the key in clear text.',
+                  ),
+                ),
+                const SizedBox(height: AppSpace.sm),
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        tr('启用自定义 AI 翻译', 'Enable custom AI translation'),
+                      ),
+                    ),
+                    Switch(
+                      value: enabled,
+                      onChanged: (v) => setDialogState(() {
+                        enabled = v;
+                        formError = null;
+                      }),
+                    ),
+                  ],
+                ),
+                TextField(
+                  controller: urlC,
+                  keyboardType: TextInputType.url,
+                  autocorrect: false,
+                  decoration: const InputDecoration(
+                    hintText: 'base_url（https://…/v1）',
+                  ),
+                ),
+                TextField(
+                  controller: modelC,
+                  autocorrect: false,
+                  decoration: const InputDecoration(hintText: 'model'),
+                ),
+                TextField(
+                  controller: keyC,
+                  obscureText: true,
+                  autocorrect: false,
+                  decoration: const InputDecoration(hintText: 'API key'),
+                ),
+                if (formError != null) ...[
+                  const SizedBox(height: AppSpace.sm),
+                  Text(
+                    formError!,
+                    style: TextStyle(color: dialogContext.colorScheme.error),
+                  ),
+                ],
+                const SizedBox(height: AppSpace.sm),
+                Row(
+                  children: [
+                    TextButton(
+                      onPressed: testing
+                          ? null
+                          : () async {
+                              setDialogState(() {
+                                testing = true;
+                                testResult = null;
+                                formError = null;
+                              });
+                              try {
+                                final sample = await state.testAiTranslate(
+                                  baseUrl: urlC.text,
+                                  model: modelC.text,
+                                  key: keyC.text,
+                                );
+                                if (!dialogContext.mounted) return;
+                                setDialogState(() {
+                                  testing = false;
+                                  testOk = true;
+                                  testResult = tr(
+                                    '连接成功，样例译文：$sample',
+                                    'Connected. Sample: $sample',
+                                  );
+                                });
+                              } catch (e) {
+                                if (!dialogContext.mounted) return;
+                                setDialogState(() {
+                                  testing = false;
+                                  testOk = false;
+                                  testResult = tr(
+                                    '连接失败：$e',
+                                    'Connection failed: $e',
+                                  );
+                                });
+                              }
+                            },
+                      child: Text(
+                        testing
+                            ? tr('测试中…', 'Testing…')
+                            : tr('测试连接', 'Test connection'),
+                      ),
+                    ),
+                  ],
+                ),
+                if (testResult != null)
+                  Text(
+                    testResult!,
+                    style: TextStyle(
+                      color: testOk ? null : dialogContext.colorScheme.error,
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    if (ok == true) {
+      final keySaved = await state.saveAiTranslateKey(keyC.text.trim());
+      _update((st) {
+        st.aiBaseUrl = urlC.text.trim();
+        st.aiModel = modelC.text.trim();
+        // 密钥没落盘就不假开：关开关明示，防重启后失效。
+        st.aiTranslateEnabled = enabled && keySaved;
+      });
+      if (mounted) {
+        setState(() {});
+        showBanner(
+          context,
+          keySaved
+              ? tr('已保存自定义 AI 翻译', 'Custom AI translation saved')
+              : tr(
+                  '密钥保存失败，AI 翻译未开启',
+                  'Failed to save the key; AI translation stays off',
+                ),
+          error: !keySaved,
+        );
+      }
+    }
+    urlC.dispose();
+    modelC.dispose();
+    keyC.dispose();
+  }
+
   Widget _switchRow({
     required Glyph glyph,
     required String title,
@@ -1937,6 +2126,24 @@ class _SettingsPageState extends State<SettingsPage> {
           ),
         ),
         DecorationListItem(
+          leading: const GlyphIcon(AppGlyphs.download),
+          title: Text(tr('同时下载应用数', 'Parallel downloads')),
+          subtitle: Text(
+            tr(
+              '同时下载 ${settings.parallelDownloads} 个应用（默认 3，上限 5），超出排队；签名校验与拉起安装逐个进行',
+              'Download ${settings.parallelDownloads} apps at once (default 3, max 5); extra downloads queue, verification and installs run one by one',
+            ),
+          ),
+          trailing: NumberStepperTrailing(
+            value: settings.parallelDownloads.toDouble(),
+            valueLabel: '${settings.parallelDownloads}',
+            min: 1,
+            max: 5,
+            onChanged: (v) => _update((s) => s.parallelDownloads = v.round()),
+            onTapValue: () {},
+          ),
+        ),
+        DecorationListItem(
           leading: const GlyphIcon(AppGlyphs.refresh),
           title: Text(tr('加载失败等待', 'Load-failure wait')),
           subtitle: Text(
@@ -2227,6 +2434,39 @@ class _SettingsPageState extends State<SettingsPage> {
               ),
               value: settings.autoTranslate,
               onChanged: (v) => _update((s) => s.autoTranslate = v),
+            ),
+            DecorationListItem(
+              leading: const GlyphIcon(AppGlyphs.translate),
+              title: Text(tr('自定义 AI 翻译', 'Custom AI translation')),
+              subtitle: Text(
+                settings.aiTranslateEnabled
+                    ? '${settings.aiModel} · ${settings.aiBaseUrl}'
+                    : tr(
+                        '默认关：填 OpenAI 兼容 base_url/模型/密钥后作链尾兜底，密钥只存本机',
+                        'Off by default: OpenAI-compatible base_url/model/key as fallback; key stays on this device',
+                      ),
+              ),
+              trailing: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Switch(
+                    value: settings.aiTranslateEnabled,
+                    onChanged: (v) {
+                      final configured =
+                          settings.aiBaseUrl.trim().isNotEmpty &&
+                          settings.aiModel.trim().isNotEmpty &&
+                          state.aiTranslateKey.trim().isNotEmpty;
+                      if (v && !configured) {
+                        _aiTranslateDialog();
+                        return;
+                      }
+                      _update((s) => s.aiTranslateEnabled = v);
+                    },
+                  ),
+                  const GlassChevron(),
+                ],
+              ),
+              onPressed: _aiTranslateDialog,
             ),
             _switchRow(
               glyph: AppGlyphs.translate,

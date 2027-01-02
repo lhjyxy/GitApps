@@ -2016,9 +2016,10 @@ class Api {
     }
     final conceptTopics = concept.topics;
     // 多语种扩展：近义词译成常见外语逐种搜索融合去重。
-    for (final t in searchMultilingual
-        ? multilingualExpansion(query)
-        : const <String>[]) {
+    for (final t
+        in searchMultilingual
+            ? multilingualExpansion(query)
+            : const <String>[]) {
       if (!expansionTerms.contains(t)) expansionTerms.add(t);
     }
     final recallQueries = <String>[];
@@ -2255,26 +2256,24 @@ class Api {
             webJobs.add((q: t, weight: 1.1, stars: false, page: page));
           }
         }
-        final webFuture = Future.wait([
-          for (final job in webJobs)
-            _githubWebSearch(
-              job.q,
-              page: job.page,
-              starsSort: job.stars,
-              cancelToken: cancelToken,
-            ).then<void>(
-              (r) {
-                if (r.isNotEmpty) {
-                  webAny = true;
-                  ghRoutes.add((items: r, weight: job.weight));
-                  emitFusionPartial();
-                }
-              },
-              onError: (_) {},
-            ),
-        ]).then((_) {
-          if (!webAny) webFailed = true;
-        });
+        final webFuture =
+            Future.wait([
+              for (final job in webJobs)
+                _githubWebSearch(
+                  job.q,
+                  page: job.page,
+                  starsSort: job.stars,
+                  cancelToken: cancelToken,
+                ).then<void>((r) {
+                  if (r.isNotEmpty) {
+                    webAny = true;
+                    ghRoutes.add((items: r, weight: job.weight));
+                    emitFusionPartial();
+                  }
+                }, onError: (_) {}),
+            ]).then((_) {
+              if (!webAny) webFailed = true;
+            });
         var ghFailed = false;
         var ghRateLimited = false;
         // 路数按登录态收敛并按权重选路（见 searchRouteLimit）；
@@ -2402,8 +2401,9 @@ class Api {
                 mergedCount: merged.length,
                 // 未知条目多时筛选后可见可能只剩几条（Maggie 3 条）：
                 // 保 hasMore 让自动续载扩池找已确认条目，不假死。
-                unknownInstallerCount:
-                    merged.where((r) => r.installerUnknown).length,
+                unknownInstallerCount: merged
+                    .where((r) => r.installerUnknown)
+                    .length,
               ),
             ),
             source: items.isEmpty ? 'github' : 'backend+github',
@@ -4066,10 +4066,9 @@ class Api {
   /// [userApprovedPlainHttpUrls] 明文 HTTP 标记集透传下载器：
   /// state 只把用户手动添加的自定义镜像线路 URL 放进来，
   /// 内置/后端/直连 http 线路不在集内、下载器逐条拒绝。
-  DownloadEngine? _lastEngine;
-  List<RaceResult> get raceResults => _lastEngine?.raceResults ?? const [];
-  List<RaceLineProgress> get raceLines => _lastEngine?.raceLines ?? const [];
-
+  // 并行下载各自一个引擎实例；竞速快照经 onRaceSnapshot
+  // 按任务回传，不再读全局 _lastEngine（并行时会串到
+  // 别的任务的竞速条）。
   Future<File> download(
     List<String> urls,
     File dest, {
@@ -4081,13 +4080,13 @@ class Api {
     List<int> expectedBps = const [],
     List<int?> routeLatencies = const [],
     List<String> Function(List<String> remaining)? reorderRemaining,
+    void Function(List<RaceResult> results, List<RaceLineProgress> lines)?
+    onRaceSnapshot,
     required DownloadProgress onProgress,
   }) async {
     try {
-      // 下次下载先清空上次竞速缓存，进度回调读不到旧竞速条。
-      _lastEngine = null;
-      _lastEngine = DownloadEngine(userAgent: userAgent);
-      return await _lastEngine!.download(
+      final engine = DownloadEngine(userAgent: userAgent);
+      return await engine.download(
         urls,
         dest,
         expectedSize: expectedSize,
@@ -4098,7 +4097,27 @@ class Api {
         expectedBps: expectedBps,
         routeLatencies: routeLatencies,
         reorderRemaining: reorderRemaining,
-        onProgress: onProgress,
+        onProgress:
+            (
+              downloaded,
+              total,
+              speedBps,
+              status, [
+              segments = const [],
+              threads = const [],
+              phase = 'downloading',
+            ]) {
+              onRaceSnapshot?.call(engine.raceResults, engine.raceLines);
+              onProgress(
+                downloaded,
+                total,
+                speedBps,
+                status,
+                segments,
+                threads,
+                phase,
+              );
+            },
       );
     } on DownloadCancelledException {
       rethrow;

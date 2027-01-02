@@ -2706,11 +2706,18 @@ class _CardDownloadButton extends StatefulWidget {
 class _CardDownloadButtonState extends State<_CardDownloadButton> {
   bool _busy = false;
 
-  /// 下载身份：只认自己仓库的下载任务。只下载一个时
-  /// 其余按钮不变下载中、不填进度。
-  bool _isMine(DownloadState dl) =>
-      dl.running &&
-      dl.repoFullName.toLowerCase() == widget.repo.fullName.toLowerCase();
+  /// 下载身份：只认自己仓库的下载任务（并行分槽查
+  /// active 表，全局最新进度是别人的也不串）。其余按钮
+  /// 不变下载中、不填进度。
+  DownloadState? _mine(DownloadState dl) =>
+      widget.state.downloadStateForRepo(widget.repo.fullName) ??
+      (dl.running &&
+              dl.repoFullName.toLowerCase() ==
+                  widget.repo.fullName.toLowerCase()
+          ? dl
+          : null);
+
+  bool _isMine(DownloadState dl) => _mine(dl) != null;
 
   @override
   void didUpdateWidget(_CardDownloadButton old) {
@@ -2940,9 +2947,9 @@ class _CardDownloadButtonState extends State<_CardDownloadButton> {
     return ValueListenableBuilder<DownloadState>(
       valueListenable: widget.state.download,
       builder: (context, dl, _) {
-        final mine = _isMine(dl);
-        final pct = mine && dl.total > 0
-            ? (dl.downloaded / dl.total).clamp(0.0, 1.0)
+        final mineState = _mine(dl);
+        final pct = mineState != null && mineState.total > 0
+            ? (mineState.downloaded / mineState.total).clamp(0.0, 1.0)
             : (_busy ? null : 0.0);
         return ClipRRect(
           borderRadius: BorderRadius.circular(AppCorner.lg),
@@ -3249,9 +3256,18 @@ class _DownloadProgressBarState extends State<DownloadProgressBar> {
     final scheme = context.colorScheme;
     return ValueListenableBuilder<DownloadState>(
       valueListenable: widget.state.download,
-      builder: (context, download, _) {
-        final queueIndex = widget.state.queuedDownloadNames.indexOf(
+      builder: (context, globalDownload, _) {
+        // 并行分槽：优先自己资产的在下进度，全局最新是
+        // 别人的时不消失；终态（完成/失败）查全局。
+        final download =
+            widget.state.downloadStateFor(
+              widget.fileName,
+              widget.repoFullName,
+            ) ??
+            globalDownload;
+        final queueIndex = widget.state.queuedDownloadIndex(
           widget.fileName,
+          widget.repoFullName,
         );
         if (queueIndex >= 0 && download.fileName != widget.fileName) {
           return Padding(
@@ -3387,7 +3403,10 @@ class _DownloadProgressBarState extends State<DownloadProgressBar> {
                       button: true,
                       label: tr('取消下载', 'Cancel download'),
                       child: TextButton(
-                        onPressed: () => widget.state.cancelDownload(),
+                        onPressed: () => widget.state.cancelDownloadFor(
+                          widget.fileName,
+                          widget.repoFullName,
+                        ),
                         child: Text(tr('取消', 'Cancel')),
                       ),
                     ),

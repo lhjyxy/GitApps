@@ -2,7 +2,11 @@
 /// Windows 平台通道：目录、注册表应用库、图标、安装/打开。
 library;
 
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, defaultTargetPlatform;
 import 'package:flutter/services.dart';
+import 'package:webview_flutter_windows/webview_flutter_windows.dart'
+    show WebviewController;
 
 import 'models.dart';
 
@@ -305,6 +309,21 @@ class PlatformBridge {
       _invokeBool('showNotification', {'title': title, 'body': body});
   Future<bool> registerProtocol() => _invokeBool('registerProtocol', const {});
 
+  /// Windows 任务栏跳转列表（右键任务：发现/搜索/应用库/设置）：
+  /// 标题按当前界面语言下发，原生 ICustomDestinationList 落盘。
+  /// 失败静默返回 false，不打扰用户（列表缺失不影响任何功能）。
+  Future<bool> updateJumpList({
+    required String discover,
+    required String search,
+    required String library,
+    required String settings,
+  }) => _invokeBool('updateJumpList', {
+    'discover': discover,
+    'search': search,
+    'library': library,
+    'settings': settings,
+  });
+
   /// 任务栏下载进度：value 0..1，负数清除。
   Future<bool> taskbarProgress(double value) =>
       _invokeBool('taskbarProgress', {'value': value});
@@ -510,6 +529,21 @@ class PlatformBridge {
   /// isLowWebViewVersion（主版本小于 100 引导扫码/
   /// Custom Tabs，凭据页仍官方直连）。
   Future<({String packageName, String versionName})> webViewInfo() async {
+    // Windows：WebView2 Runtime 真实版本（null=未安装，
+    // 诊断页如实显示未知，不编造）。
+    if (defaultTargetPlatform == TargetPlatform.windows) {
+      try {
+        final version = await WebviewController.getWebViewVersion();
+        return (
+          packageName: 'Microsoft Edge WebView2 Runtime',
+          versionName: version ?? '',
+        );
+      } on PlatformException {
+        return (packageName: '', versionName: '');
+      } on MissingPluginException {
+        return (packageName: '', versionName: '');
+      }
+    }
     try {
       final raw = await _channel.invokeMethod<dynamic>('webViewVersion');
       if (raw is Map) {

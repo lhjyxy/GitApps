@@ -5,7 +5,7 @@ publish_to: 'none'
 # v1.8.0.2 正式版（versionName=1.8.0.2 在 android/app/build.gradle.kts
 # 里定版；pubspec 版本须为三段 semver，这里写 1.8.0，build number
 # 即 versionCode，须与 Gradle versionCode 一致）
-version: 0.5.1+117
+version: 0.6.0+118
 
 environment:
   sdk: ^3.14.4
@@ -21,6 +21,9 @@ dependencies:
     path: third_party/prism_ui
   # SHA-256 现成包（BSD-3-Clause），替代自写哈希
   crypto: ^3.0.7
+  # Windows 内置浏览器 WebView2（维护 fork，BSD-3），
+  # 选型与已知差异见 WINDOWS-WEBVIEW2-SELECTION.md
+  webview_flutter_windows: ^1.4.0
 
 dev_dependencies:
   flutter_test:

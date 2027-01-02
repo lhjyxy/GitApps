@@ -864,6 +864,10 @@ class AppState extends ChangeNotifier {
 
   Future<SignatureRiskChoice> _confirmSignatureRisk(
     SignatureRiskPrompt prompt,
+  ) => _serializedInstall(() => _confirmSignatureRiskNow(prompt));
+
+  Future<SignatureRiskChoice> _confirmSignatureRiskNow(
+    SignatureRiskPrompt prompt,
   ) async {
     if (_uninstallReinstallKeys.remove(prompt.confirmKey) &&
         prompt.canUninstallReinstall) {
@@ -2685,15 +2689,31 @@ class AppState extends ChangeNotifier {
     _applyTranslateConfig();
   }
 
-  Future<void> saveAiTranslateKey(String key) async {
+  /// 密钥只存本机安全存储（Windows DPAPI / Android Keystore），
+  /// 不进 settings/备份。返回是否真落盘：失败不更新内存值，
+  /// 防界面报已保存、重启后密钥却没了。
+  Future<bool> saveAiTranslateKey(String key) async {
+    final ok = key.isEmpty
+        ? await PlatformBridge.instance.secureDelete('ai_translate_key')
+        : await PlatformBridge.instance.secureStore('ai_translate_key', key);
+    if (!ok && key.isNotEmpty) return false;
     aiTranslateKey = key;
-    if (key.isEmpty) {
-      await PlatformBridge.instance.secureDelete('ai_translate_key');
-    } else {
-      await PlatformBridge.instance.secureStore('ai_translate_key', key);
-    }
     _applyTranslateConfig();
+    return true;
   }
+
+  /// AI 翻译测试连接：用表单当前值（可未保存）真发一条
+  /// OpenAI 兼容 chat/completions，返回译文样例；失败抛
+  /// TranslateException 明示原因，不改已保存配置。
+  Future<String> testAiTranslate({
+    required String baseUrl,
+    required String model,
+    required String key,
+  }) => Translator.instance.testAiConnection(
+    baseUrl: baseUrl,
+    model: model,
+    key: key,
+  );
 
   void _applyTranslateConfig() {
     final locale = L10n.systemLocale;
@@ -2882,6 +2902,10 @@ class AppState extends ChangeNotifier {
   void updateSettings(void Function(AppSettings s) change) {
     final versionNameAutoWas = settings.versionNameAutoAssociate;
     change(settings);
+    // 并行下载数任何入口都钳 1~5；调大后排队任务立即补位，
+    // 调小不杀正在下的（下完自然回落到新上限）。
+    settings.parallelDownloads = settings.parallelDownloads.clamp(1, 5);
+    _pumpDownloadQueue();
     _syncSearchFlags();
     // 应用识别单开关为唯一状态源，旧两字段只作镜像同步，
     // 防设置/引导/应用库读不同字段导致开关「动不了」。
@@ -6444,11 +6468,108 @@ class AppState extends ChangeNotifier {
   /// 的别仓包绝不复用装错；无记录的旧文件不信任、不复用。
   final Map<String, Map<String, Object?>> downloadedPackages = {};
 
-  bool _downloadBusy = false;
-  DownloadCancelToken? _activeCancelToken;
-  // 下载队列：忙时排队等候（FIFO），不再直接报错拒绝。
+  // 真并行下载（批 C）：同时下多个应用，上限
+  // settings.parallelDownloads（1~5，默认 3），超限 FIFO
+  // 排队；同落盘文件名串行（同名不同仓/版本不互踩 dest）；
+  // 签名校验/风险弹窗/拉起安装走 _serializedInstall 串行。
+  int _activeDownloadCount = 0;
+  bool get _downloadBusy => _activeDownloadCount > 0;
+  int get activeDownloadCount => _activeDownloadCount;
+  final Map<String, DownloadCancelToken> _activeCancelTokens = {};
+  final Map<String, DownloadState> _activeDownloadStates = {};
+  final Map<String, Future<String>> _activeDownloadFutures = {};
+  final Set<String> _activeDownloadFileNames = {};
+
+  /// 全部在下任务的进度快照（应用库下载卡/状态栏聚合用）。
+  List<DownloadState> get activeDownloadStates =>
+      List.unmodifiable(_activeDownloadStates.values);
+
+  // 安装串行链：验签/弹窗/Authenticode/拉起安装器逐个进行，
+  // 下载本身不进链（真并行）。Zone 标记防嵌套死锁：已在
+  // 串行区内（如下载安装段里再弹签名风险窗）直接执行。
+  static const _installSerialZoneKey = #gitappsInstallSerial;
+  Future<void> _installChain = Future<void>.value();
+  int _installPendingCount = 0;
+
+  /// 正在验签/安装 + 排队等安装的任务数（界面明示等待用）。
+  int get installQueueCount => _installPendingCount;
+
+  Future<T> _serializedInstall<T>(Future<T> Function() op) {
+    if (Zone.current[_installSerialZoneKey] == true) return op();
+    _installPendingCount++;
+    final task = _installChain.then(
+      (_) => runZoned(op, zoneValues: {_installSerialZoneKey: true}),
+    );
+    _installChain = task.then(
+      (_) {
+        _installPendingCount--;
+      },
+      onError: (_) {
+        _installPendingCount--;
+      },
+    );
+    return task;
+  }
+
+  String _downloadKey(ReleaseAsset asset) =>
+      '${asset.url}|${asset.digest.trim().toLowerCase()}';
+
+  /// 某资产自己的下载进度（并行时各按钮/进度条认自己那条，
+  /// 不被全局最新进度串扰）。终态不在此表，查全局 download。
+  DownloadState? downloadStateFor(String fileName, String? repoFullName) {
+    for (final state in _activeDownloadStates.values) {
+      if (state.fileName == fileName &&
+          (repoFullName == null ||
+              state.repoFullName.toLowerCase() == repoFullName.toLowerCase())) {
+        return state;
+      }
+    }
+    return null;
+  }
+
+  /// 某仓库正在下的进度（卡片下载按钮认自己仓库那条）。
+  DownloadState? downloadStateForRepo(String repoFullName) {
+    for (final state in _activeDownloadStates.values) {
+      if (state.repoFullName.toLowerCase() == repoFullName.toLowerCase()) {
+        return state;
+      }
+    }
+    return null;
+  }
+
+  DownloadState _publishDownloadProgress(
+    ReleaseAsset asset,
+    DownloadState state,
+  ) {
+    final key = _downloadKey(asset);
+    if (state.running) {
+      _activeDownloadStates[key] = state;
+      download.value = state;
+    } else {
+      _activeDownloadStates.remove(key);
+      // 还有别的应用在下：全局进度切到仍在跑的那条，
+      // 本条完成/失败不把别人的进度条清掉。
+      download.value = _activeDownloadStates.isEmpty
+          ? state
+          : _activeDownloadStates.values.last;
+    }
+    return download.value;
+  }
+
+  void _clearDownloadTaskFor(ReleaseAsset asset) {
+    if (downloadTask?.assetUrl == asset.url) _clearDownloadTask();
+  }
+
+  // 下载队列：超并行上限（或同名文件在下）时排队等候（FIFO）。
   final List<
-    ({String name, Future<String> Function() run, Completer<String> done})
+    ({
+      String name,
+      String repoFullName,
+      String dedupKey,
+      String fileName,
+      Future<String> Function() run,
+      Completer<String> done,
+    })
   >
   _downloadQueue = [];
   int get queuedDownloadCount => _downloadQueue.length;
@@ -6456,11 +6577,21 @@ class AppState extends ChangeNotifier {
     for (final q in _downloadQueue) q.name,
   ];
 
-  /// 是否有下载/安装进行中（UI 取消按钮显隐用）。
+  /// 某资产在队列中的位置（0 起），不在队列返回 -1；
+  /// 同名不同仓按仓库区分，不串排队提示。
+  int queuedDownloadIndex(String fileName, String? repoFullName) =>
+      _downloadQueue.indexWhere(
+        (q) =>
+            q.name == fileName &&
+            (repoFullName == null ||
+                q.repoFullName.toLowerCase() == repoFullName.toLowerCase()),
+      );
+
+  /// 是否有下载进行中（UI 取消按钮显隐用）。
   bool get downloadRunning => _downloadBusy;
 
-  /// 取消当前下载（UI 线接按钮调此 API）。返回是否真有下载被取消；
-  /// 已进入安装阶段时返回 false（安装不可取消）。分片保留可续传。
+  /// 取消全部下载（排队 + 在下）。返回是否真有下载被取消；
+  /// 已进入安装串行段的任务在拉起安装前复核取消标记停装。
   bool cancelDownload() {
     // 取消同时清排队：排队任务以取消错误结束，不再逐个跑。
     for (final q in _downloadQueue) {
@@ -6471,23 +6602,63 @@ class AppState extends ChangeNotifier {
       }
     }
     _downloadQueue.clear();
-    final token = _activeCancelToken;
-    if (token == null || token.isCancelled) return false;
-    token.cancel();
-    download.value = DownloadState(
-      fileName: download.value.fileName,
-      repoFullName: download.value.repoFullName,
-      downloaded: download.value.downloaded,
-      total: download.value.total,
-      // 取消中仍 running=true 显示「正在取消」，不让
-      // 进度条瞬间消失误以为已取消完成。
-      running: true,
-      status: tr('正在取消…', 'Canceling…'),
-      segments: download.value.segments,
-      threads: download.value.threads,
-      phase: download.value.phase,
-    );
+    final tokens = _activeCancelTokens.values
+        .where((t) => !t.isCancelled)
+        .toList();
+    if (tokens.isEmpty) return false;
+    for (final token in tokens) {
+      token.cancel();
+    }
+    final current = download.value;
+    if (current.running) {
+      download.value = DownloadState(
+        fileName: current.fileName,
+        repoFullName: current.repoFullName,
+        downloaded: current.downloaded,
+        total: current.total,
+        // 取消中仍 running=true 显示「正在取消」，不让
+        // 进度条瞬间消失误以为已取消完成。
+        running: true,
+        status: tr('正在取消…', 'Canceling…'),
+        segments: current.segments,
+        threads: current.threads,
+        phase: current.phase,
+      );
+    }
     return true;
+  }
+
+  /// 取消单个下载（排队或在下）：进度条取消按钮用，
+  /// 不误杀并行中的其它应用。返回是否真有任务被取消。
+  bool cancelDownloadFor(String fileName, String? repoFullName) {
+    var hit = false;
+    for (final q in List.of(_downloadQueue)) {
+      if (q.name == fileName &&
+          (repoFullName == null ||
+              q.repoFullName.toLowerCase() == repoFullName.toLowerCase())) {
+        _downloadQueue.remove(q);
+        if (!q.done.isCompleted) {
+          q.done.completeError(
+            ApiException(tr('排队下载已取消', 'Queued download canceled')),
+          );
+        }
+        hit = true;
+      }
+    }
+    for (final e in _activeDownloadStates.entries) {
+      final state = e.value;
+      if (state.fileName == fileName &&
+          (repoFullName == null ||
+              state.repoFullName.toLowerCase() == repoFullName.toLowerCase())) {
+        final token = _activeCancelTokens[e.key];
+        if (token != null && !token.isCancelled) {
+          token.cancel();
+          hit = true;
+        }
+      }
+    }
+    if (hit) notifyListeners();
+    return hit;
   }
 
   /// 资产落盘安全文件名（basename 白名单净化，防穿越）。
@@ -7033,15 +7204,18 @@ class AppState extends ChangeNotifier {
         ? 'custom:${settings.downloadCustomTreeUri}'
         : mode;
     if (record?['exportedLocation'] == targetKey) return;
-    download.value = DownloadState(
-      fileName: asset.name,
-      repoFullName: (record?['repo'] as String?) ?? download.value.repoFullName,
-      downloaded: asset.size,
-      total: asset.size,
-      running: true,
-      donePath: dest.path,
-      phase: 'installing',
-      status: tr('正在保存到所选位置…', 'Saving to the chosen location…'),
+    download.value = _publishDownloadProgress(
+      asset,
+      DownloadState(
+        fileName: asset.name,
+        repoFullName: (record?['repo'] as String?) ?? '',
+        downloaded: asset.size,
+        total: asset.size,
+        running: true,
+        donePath: dest.path,
+        phase: 'installing',
+        status: tr('正在保存到所选位置…', 'Saving to the chosen location…'),
+      ),
     );
     final result = await PlatformBridge.instance.exportDownloadedFile(
       dest.path,
@@ -7107,6 +7281,46 @@ class AppState extends ChangeNotifier {
     }
   }
 
+  /// 失败任务卡认领（62/208）：单槽空闲或本就是本任务时
+  /// 写失败记录供重试/杀进程恢复；被别的并行任务占用时
+  /// 不覆盖它的记录（本任务失败已由横幅/进度条明示）。
+  void _failDownloadTask(
+    ReleaseAsset asset,
+    String error,
+    String? repoFullName,
+    String? tag,
+    String? packageName,
+    String? expectedPackageName,
+    String line,
+    bool? autoInstall,
+    String installMethod,
+    bool forUpdate,
+  ) {
+    if (downloadTask != null && downloadTask!.assetUrl != asset.url) return;
+    final mine = _activeDownloadStates[_downloadKey(asset)];
+    downloadTask = DownloadTaskRecord(
+      assetName: asset.name,
+      assetUrl: asset.url,
+      assetSize: asset.size,
+      assetDigest: asset.digest,
+      assetUpdatedAt: asset.updatedAt,
+      repo: repoFullName ?? '',
+      tag: tag ?? '',
+      packageName: packageName ?? '',
+      expectedPackageName: expectedPackageName ?? '',
+      line: line,
+      autoInstall: autoInstall,
+      installMethod: installMethod,
+      forUpdate: forUpdate,
+      status: 'failed',
+      error: error,
+      downloaded: mine?.downloaded ?? 0,
+      total: mine?.total ?? asset.size,
+      updatedAt: DateTime.now().millisecondsSinceEpoch,
+    );
+    _persistDownloadTask();
+  }
+
   Future<String> downloadAsset(
     ReleaseAsset asset, {
     String? repoFullName,
@@ -7131,34 +7345,60 @@ class AppState extends ChangeNotifier {
       connectionsOverride: connectionsOverride,
       forUpdate: forUpdate,
     );
-    if (!_downloadBusy && !_pendingInstallBusy && _downloadQueue.isEmpty) {
-      return run();
-    }
-    // 同资产已在排队不重复入队，返回同一结果。
+    // 同资产已在下/排队不重复入队，返回同一结果。去重键
+    // url+digest：同名不同仓/不同版本（url 不同）或同 url
+    // 换包（digest 不同）不得误合并成同一下载结果。
+    final dedupKey = _downloadKey(asset);
+    final active = _activeDownloadFutures[dedupKey];
+    if (active != null) return active;
     for (final q in _downloadQueue) {
-      if (q.name == asset.name) return q.done.future;
+      if (q.dedupKey == dedupKey) return q.done.future;
     }
     final done = Completer<String>();
-    _downloadQueue.add((name: asset.name, run: run, done: done));
+    _downloadQueue.add((
+      name: asset.name,
+      repoFullName: repoFullName ?? '',
+      dedupKey: dedupKey,
+      fileName: downloadedFileName(asset),
+      run: run,
+      done: done,
+    ));
     notifyListeners();
     _pumpDownloadQueue();
     return done.future;
   }
 
   void _pumpDownloadQueue() {
-    if (_downloadBusy || _pendingInstallBusy || _downloadQueue.isEmpty) return;
-    final q = _downloadQueue.removeAt(0);
-    notifyListeners();
-    q.run().then(
-      (v) {
-        if (!q.done.isCompleted) q.done.complete(v);
-        _pumpDownloadQueue();
-      },
-      onError: (Object e, StackTrace st) {
-        if (!q.done.isCompleted) q.done.completeError(e, st);
-        _pumpDownloadQueue();
-      },
-    );
+    final limit = settings.parallelDownloads.clamp(1, 5);
+    while (_activeDownloadCount < limit && _downloadQueue.isNotEmpty) {
+      // 同落盘文件名在下时该任务继续排队（dest/part 互踩），
+      // 跳过它先跑后面可跑的，不让队头堵死并行槽位。
+      final idx = _downloadQueue.indexWhere(
+        (q) => !_activeDownloadFileNames.contains(q.fileName),
+      );
+      if (idx < 0) return;
+      final q = _downloadQueue.removeAt(idx);
+      _activeDownloadCount++;
+      _activeDownloadFileNames.add(q.fileName);
+      _activeDownloadFutures[q.dedupKey] = q.done.future;
+      notifyListeners();
+      q.run().then(
+        (v) {
+          _activeDownloadCount--;
+          _activeDownloadFileNames.remove(q.fileName);
+          _activeDownloadFutures.remove(q.dedupKey);
+          if (!q.done.isCompleted) q.done.complete(v);
+          _pumpDownloadQueue();
+        },
+        onError: (Object e, StackTrace st) {
+          _activeDownloadCount--;
+          _activeDownloadFileNames.remove(q.fileName);
+          _activeDownloadFutures.remove(q.dedupKey);
+          if (!q.done.isCompleted) q.done.completeError(e, st);
+          _pumpDownloadQueue();
+        },
+      );
+    }
   }
 
   Future<String> _downloadAssetNow(
@@ -7174,56 +7414,57 @@ class AppState extends ChangeNotifier {
     bool forUpdate =
         false, // 更新意图：自动更新路径全入口传 true，下载包不高于已装则停装明示+缓存失效；手动显式选旧版不传、降级放行
   }) async {
-    if (_downloadBusy || _pendingInstallBusy) {
-      throw ApiException(
-        tr(
-          '已有下载在进行（${download.value.fileName}），请等它完成后再下载',
-          'A download is already in progress (${download.value.fileName}); wait for it to finish first',
-        ),
-      );
+    // 并行首个任务才清全局安装提示；并行中后启动的任务
+    // 不清掉先完成任务的停装明示（单槽防串扰）。
+    if (_activeDownloadCount <= 1) {
+      installBlockReason = null;
+      installNotice = null;
     }
-    installBlockReason = null;
-    // installNotice 全局单槽防串扰：本次下载开始清掉
-    // 上一任务残留提示，只显示本次结果。
-    installNotice = null;
     // 任务记录先落盘（208）：进程被杀后启动能恢复
-    // 任务卡续传；失败保留、成功清除（62）。
-    downloadTask = DownloadTaskRecord(
-      assetName: asset.name,
-      assetUrl: asset.url,
-      assetSize: asset.size,
-      assetDigest: asset.digest,
-      assetUpdatedAt: asset.updatedAt,
-      repo: repoFullName ?? '',
-      tag: tag ?? '',
-      packageName: packageName ?? '',
-      expectedPackageName: expectedPackageName ?? '',
-      line: line,
-      autoInstall: autoInstall,
-      installMethod: installMethod,
-      forUpdate: forUpdate,
-      total: asset.size,
-      updatedAt: DateTime.now().millisecondsSinceEpoch,
-    );
-    restoredDownloadTask = false;
-    _persistDownloadTask();
+    // 任务卡续传；失败保留、成功清除（62）。任务卡单槽：
+    // 已被别的并行任务占用时不覆盖（失败时再认领，见 catch）。
+    if (downloadTask == null || downloadTask!.assetUrl == asset.url) {
+      downloadTask = DownloadTaskRecord(
+        assetName: asset.name,
+        assetUrl: asset.url,
+        assetSize: asset.size,
+        assetDigest: asset.digest,
+        assetUpdatedAt: asset.updatedAt,
+        repo: repoFullName ?? '',
+        tag: tag ?? '',
+        packageName: packageName ?? '',
+        expectedPackageName: expectedPackageName ?? '',
+        line: line,
+        autoInstall: autoInstall,
+        installMethod: installMethod,
+        forUpdate: forUpdate,
+        total: asset.size,
+        updatedAt: DateTime.now().millisecondsSinceEpoch,
+      );
+      restoredDownloadTask = false;
+      _persistDownloadTask();
+    }
     notifyListeners();
     final cancelToken = DownloadCancelToken();
-    _activeCancelToken = cancelToken;
+    _activeCancelTokens[_downloadKey(asset)] = cancelToken;
     final dest = _downloadedFile(asset);
-    download.value = DownloadState(
-      fileName: asset.name,
-      repoFullName: repoFullName ?? '',
-      total: asset.size,
-      running: true,
-      // 风险弹窗/早期检查前不假装连接中：先准备阶段。
-      status: tr('准备下载…', 'Preparing download…'),
+    // 本任务进度发布助手：写自己的槽 + 全局最新槽，
+    // 并行时不串扰别的应用进度条。
+    void publish(DownloadState state) {
+      download.value = _publishDownloadProgress(asset, state);
+    }
+
+    publish(
+      DownloadState(
+        fileName: asset.name,
+        repoFullName: repoFullName ?? '',
+        total: asset.size,
+        running: true,
+        // 风险弹窗/早期检查前不假装连接中：先准备阶段。
+        status: tr('准备下载…', 'Preparing download…'),
+      ),
     );
     try {
-      // 置位在 try 内、复位在 finally 统一：置位前任一步
-      // 抛错都不会把 _downloadBusy 留死拒绝后续下载。
-      // 检查与置位之间无 await，单线程下无并发穿插。
-      _downloadBusy = true;
       // 更新意图下载前防线（找茬 P1-7/P1-8）：已知资产包
       // versionCode 不高于已装时不再重复下载/提示，直接
       // 明示停下并让更新缓存失效；zip 更新解析资产文件名
@@ -7363,14 +7604,16 @@ class AppState extends ChangeNotifier {
               asset: asset.isApk ? asset : null,
             );
           }
-          download.value = DownloadState(
-            fileName: asset.name,
-            repoFullName: repoFullName ?? '',
-            total: asset.size,
-            status: stopNotice,
+          publish(
+            DownloadState(
+              fileName: asset.name,
+              repoFullName: repoFullName ?? '',
+              total: asset.size,
+              status: stopNotice,
+            ),
           );
           // 被否决/非升级停下不是下载失败，不留任务卡。
-          _clearDownloadTask();
+          _clearDownloadTaskFor(asset);
           return dest.path;
         }
         if (asset.isApk && installedVc > 0 && knownVcEarly <= 0) {
@@ -7378,14 +7621,16 @@ class AppState extends ChangeNotifier {
           // versionCode 未知，本次下载即复核，下载后
           // 解析确认高于已装才安装；不高于已装停装
           // 并记录，同一资产不再重复提示/下载。
-          download.value = DownloadState(
-            fileName: asset.name,
-            repoFullName: repoFullName ?? '',
-            total: asset.size,
-            running: true,
-            status: tr(
-              '选线连接中…（安装包内部版本号未知，先下载、装前复核）',
-              'Selecting route… (package versionCode unknown; downloading first, verifying before install)',
+          publish(
+            DownloadState(
+              fileName: asset.name,
+              repoFullName: repoFullName ?? '',
+              total: asset.size,
+              running: true,
+              status: tr(
+                '选线连接中…（安装包内部版本号未知，先下载、装前复核）',
+                'Selecting route… (package versionCode unknown; downloading first, verifying before install)',
+              ),
             ),
           );
         }
@@ -7606,6 +7851,8 @@ class AppState extends ChangeNotifier {
         // 速度文字不再每帧跳、列表不再整页重排。
         var lastProgressAt = DateTime.fromMillisecondsSinceEpoch(0);
         var lastProgressKey = '';
+        var raceResults = const <RaceResult>[];
+        var raceLines = const <RaceLineProgress>[];
         await Api.instance.download(
           urls,
           dest,
@@ -7621,6 +7868,10 @@ class AppState extends ChangeNotifier {
                   ? 4
                   : settings.downloadThreads),
           cancelToken: cancelToken,
+          onRaceSnapshot: (results, lines) {
+            raceResults = results;
+            raceLines = lines;
+          },
           // 明文 HTTP 只放行用户自加自定义线路生成的 URL
           // （见 approvedPlainHttpDownloadUrls），其余
           // http 线路下载器逐条拒绝并明示。
@@ -7673,23 +7924,25 @@ class AppState extends ChangeNotifier {
                 }
                 lastProgressAt = now;
                 lastProgressKey = key;
-                download.value = DownloadState(
-                  fileName: asset.name,
-                  repoFullName: repoFullName ?? '',
-                  downloaded: downloaded,
-                  total: effectiveDownloadTotal(
+                publish(
+                  DownloadState(
+                    fileName: asset.name,
+                    repoFullName: repoFullName ?? '',
                     downloaded: downloaded,
-                    reportedTotal: total,
-                    assetSize: asset.size,
+                    total: effectiveDownloadTotal(
+                      downloaded: downloaded,
+                      reportedTotal: total,
+                      assetSize: asset.size,
+                    ),
+                    running: true,
+                    speedBps: speedBps,
+                    status: status,
+                    segments: segments,
+                    threads: threads,
+                    phase: phase,
+                    race: raceResults,
+                    raceLines: raceLines,
                   ),
-                  running: true,
-                  speedBps: speedBps,
-                  status: status,
-                  segments: segments,
-                  threads: threads,
-                  phase: phase,
-                  race: Api.instance.raceResults,
-                  raceLines: Api.instance.raceLines,
                 );
               },
         );
@@ -7700,23 +7953,25 @@ class AppState extends ChangeNotifier {
       // 带 digest 时会在后台 isolate 复核哈希，属审计
       // P0 必需成本，不在主 isolate 阻塞界面）。
       // 忙碌守卫在安装完成前不释放：running 保持 true 到安装结束。
-      download.value = DownloadState(
-        fileName: asset.name,
-        repoFullName: repoFullName ?? '',
-        downloaded: asset.size,
-        total: asset.size,
-        running: true,
-        donePath: dest.path,
-        phase: 'installing',
-        status: reused
-            ? tr(
-                '已下载，正在校验签名并准备安装…',
-                'Downloaded; verifying signature before install…',
-              )
-            : tr(
-                '下载完成，正在校验签名并准备安装…',
-                'Download complete; verifying signature before install…',
-              ),
+      publish(
+        DownloadState(
+          fileName: asset.name,
+          repoFullName: repoFullName ?? '',
+          downloaded: asset.size,
+          total: asset.size,
+          running: true,
+          donePath: dest.path,
+          phase: 'installing',
+          status: reused
+              ? tr(
+                  '已下载，正在校验签名并准备安装…',
+                  'Downloaded; verifying signature before install…',
+                )
+              : tr(
+                  '下载完成，正在校验签名并准备安装…',
+                  'Download complete; verifying signature before install…',
+                ),
+        ),
       );
       // 仓库来源：调用方传的优先；没传时从 GitHub Release
       // 资产地址解析（浏览器下载手动装也认仓），不靠识别猜。
@@ -7868,136 +8123,187 @@ class AppState extends ChangeNotifier {
       // 下载完成后校验/解析期间点取消：不再拉起安装。
       // 已下载记录已落盘，之后手动装仍能按记录关联。
       if (cancelToken.isCancelled) {
-        download.value = DownloadState(
-          fileName: asset.name,
-          repoFullName: repoFullName ?? '',
-          downloaded: asset.size,
-          total: asset.size,
-          donePath: dest.path,
-          status: tr('已取消安装，安装包已保留', 'Install canceled, package kept'),
+        publish(
+          DownloadState(
+            fileName: asset.name,
+            repoFullName: repoFullName ?? '',
+            downloaded: asset.size,
+            total: asset.size,
+            donePath: dest.path,
+            status: tr('已取消安装，安装包已保留', 'Install canceled, package kept'),
+          ),
         );
-        _clearDownloadTask();
+        _clearDownloadTaskFor(asset);
         return dest.path;
       }
-      // 安装前签名/digest 校验（含复用已下载包路径）：
-      // 在写关联与拉起任何安装方式（含静默）之前统一
-      // 校验；已装更新读不到签名不弹窗直通，正常通过
-      // 不弹窗，其余失败弹风险弹窗确认才放行，取消
-      // 停装明示、不写关联、安装包保留。digest 取已
-      // 核实的 verifiedDigest（资产自带或复用记录值）。
-      var signatureRiskConfirmed = false;
-      if (willInstall && asset.isApk) {
-        if (parsedPkg.isEmpty) {
-          installNotice = tr(
-            '无法解析下载包的包名，已停止安装，安装包已保留',
-            'Could not parse the package name of the downloaded APK; installation stopped, package kept',
-          );
-          installBlockReason = installNotice;
-          willInstall = false;
-        } else {
-          final result = await _verifyInstallSignature(
-            file: dest,
+      // 签名校验与拉起安装串行化（批 C）：并行下载各自下完
+      // 后逐个验签/弹窗/拉起安装器，不叠弹窗不抢 UAC；
+      // 仅下载（不安装）也进链导出副本，防同名导出互踩。
+      if (willInstall && installQueueCount > 0) {
+        publish(
+          DownloadState(
+            fileName: asset.name,
+            repoFullName: repoFullName ?? '',
+            downloaded: asset.size,
+            total: asset.size,
+            running: true,
+            donePath: dest.path,
+            phase: 'installing',
+            status: tr(
+              '下载完成，等待前一个应用验签/安装…',
+              'Download complete; waiting for the previous verification/install…',
+            ),
+          ),
+        );
+      }
+      var installCancelled = false;
+      String? localBlockReason;
+      await _serializedInstall(() async {
+        // 排队等安装期间点取消：不再验签/拉起，包保留可手动装。
+        if (cancelToken.isCancelled) {
+          installCancelled = true;
+          return;
+        }
+        // 安装前签名/digest 校验（含复用已下载包路径）：
+        // 在写关联与拉起任何安装方式（含静默）之前统一
+        // 校验；已装更新读不到签名不弹窗直通，正常通过
+        // 不弹窗，其余失败弹风险弹窗确认才放行，取消
+        // 停装明示、不写关联、安装包保留。digest 取已
+        // 核实的 verifiedDigest（资产自带或复用记录值）。
+        var signatureRiskConfirmed = false;
+        if (willInstall && asset.isApk) {
+          if (parsedPkg.isEmpty) {
+            installNotice = tr(
+              '无法解析下载包的包名，已停止安装，安装包已保留',
+              'Could not parse the package name of the downloaded APK; installation stopped, package kept',
+            );
+            installBlockReason = installNotice;
+            localBlockReason = installNotice;
+            willInstall = false;
+          } else {
+            final result = await _verifyInstallSignature(
+              file: dest,
+              packageName: parsedPkg,
+              expectedDigest: verifiedDigest,
+              apkFingerprints: parsedFingerprints,
+              repoFullName: effectiveRepo ?? '',
+              tag: effectiveTag,
+              assetName: asset.name,
+              apkVersionName: parsedVersionName,
+              apkVersionCode: parsedVersionCode,
+            );
+            signatureRiskConfirmed = result.confirmedRisk;
+            // 复核结论落缓存：同资产不二次复核（装后删包
+            // 也不丢结论），digest 变才重验。
+            recordVerifiedAsset(
+              VerifiedAsset(
+                url: asset.url,
+                digest: verifiedDigest,
+                size: asset.size,
+                packageName: parsedPkg,
+                versionCode: parsedVersionCode,
+                versionName: parsedVersionName,
+                repo: effectiveRepo ?? '',
+                tag: effectiveTag,
+                assetName: asset.name,
+                signatureAllowed: result.verification.allowed,
+                time: DateTime.now().millisecondsSinceEpoch,
+              ),
+            );
+            if (!result.verification.allowed) {
+              installNotice = result.verification.reason;
+              installBlockReason = result.verification.reason;
+              localBlockReason = result.verification.reason;
+              willInstall = false;
+            }
+          }
+        }
+        if (!willInstall &&
+            shouldInstall &&
+            localBlockReason != null &&
+            effectiveRepo != null) {
+          // 安装被签名/包名校验拦下：记 installFail（0 分也要发，度量）。
+          recoEventByFullName(effectiveRepo, RecoEventType.installFail);
+          HapticsService.instance.play(HapticKind.failure);
+        }
+        // 校验后、安装前导出副本：未验包不外泄到公共目录；
+        // 仅下载/非 APK 同样导出。失败保留本地不阻断。
+        await _exportDownloadedCopy(dest, asset);
+        if (willInstall && effectiveRepo != null && parsedPkg.isNotEmpty) {
+          if (!installedLoaded) {
+            installedApps = await PlatformBridge.instance.installedApps();
+            installedLoaded = true;
+          }
+          // 安装即关联：拉起安装器前直写包名↔仓库，不等装好
+          // 确认、更不靠应用库识别；装好刷新后搜索/详情/卡片
+          // 立刻显示已安装。
+          _recordInstallAssociation(
             packageName: parsedPkg,
-            expectedDigest: verifiedDigest,
-            apkFingerprints: parsedFingerprints,
-            repoFullName: effectiveRepo ?? '',
+            fullName: effectiveRepo,
             tag: effectiveTag,
             assetName: asset.name,
             apkVersionName: parsedVersionName,
             apkVersionCode: parsedVersionCode,
+            apkPath: dest.path,
           );
-          signatureRiskConfirmed = result.confirmedRisk;
-          // 复核结论落缓存：同资产不二次复核（装后删包
-          // 也不丢结论），digest 变才重验。
-          recordVerifiedAsset(
-            VerifiedAsset(
-              url: asset.url,
-              digest: verifiedDigest,
-              size: asset.size,
-              packageName: parsedPkg,
-              versionCode: parsedVersionCode,
-              versionName: parsedVersionName,
-              repo: effectiveRepo ?? '',
-              tag: effectiveTag,
-              assetName: asset.name,
-              signatureAllowed: result.verification.allowed,
-              time: DateTime.now().millisecondsSinceEpoch,
+        }
+        if (willInstall) {
+          publish(
+            DownloadState(
+              fileName: asset.name,
+              repoFullName: repoFullName ?? '',
+              downloaded: asset.size,
+              total: asset.size,
+              running: true,
+              donePath: dest.path,
+              status: tr('校验通过，正在拉起安装器…', 'Verified, opening installer…'),
             ),
           );
-          if (!result.verification.allowed) {
-            installNotice = result.verification.reason;
-            installBlockReason = result.verification.reason;
-            willInstall = false;
+          if (windowsInstallable && !asset.isApk) {
+            await installWindowsLocal(dest.path);
+          } else {
+            await _installByMethod(
+              dest.path,
+              method,
+              signatureRiskConfirmed: signatureRiskConfirmed,
+            );
           }
+          // 系统/第三方/打开方式是外部安装器：排轮询确认装好
+          // 收录；静默安装已在 _collectAfterSilentInstall 确认，
+          // 待确认清完时轮询自动停。
+          _schedulePendingRecheck();
         }
-      }
-      if (!willInstall &&
-          shouldInstall &&
-          installBlockReason != null &&
-          effectiveRepo != null) {
-        // 安装被签名/包名校验拦下：记 installFail（0 分也要发，度量）。
-        recoEventByFullName(effectiveRepo, RecoEventType.installFail);
-        HapticsService.instance.play(HapticKind.failure);
-      }
-      // 校验后、安装前导出副本：未验包不外泄到公共目录；
-      // 仅下载/非 APK 同样导出。失败保留本地不阻断。
-      await _exportDownloadedCopy(dest, asset);
-      if (willInstall && effectiveRepo != null && parsedPkg.isNotEmpty) {
-        if (!installedLoaded) {
-          installedApps = await PlatformBridge.instance.installedApps();
-          installedLoaded = true;
-        }
-        // 安装即关联：拉起安装器前直写包名↔仓库，不等装好
-        // 确认、更不靠应用库识别；装好刷新后搜索/详情/卡片
-        // 立刻显示已安装。
-        _recordInstallAssociation(
-          packageName: parsedPkg,
-          fullName: effectiveRepo,
-          tag: effectiveTag,
-          assetName: asset.name,
-          apkVersionName: parsedVersionName,
-          apkVersionCode: parsedVersionCode,
-          apkPath: dest.path,
+      });
+      if (installCancelled) {
+        publish(
+          DownloadState(
+            fileName: asset.name,
+            repoFullName: repoFullName ?? '',
+            downloaded: asset.size,
+            total: asset.size,
+            donePath: dest.path,
+            status: tr('已取消安装，安装包已保留', 'Install canceled, package kept'),
+          ),
         );
+        _clearDownloadTaskFor(asset);
+        return dest.path;
       }
-      if (willInstall) {
-        download.value = DownloadState(
+      publish(
+        DownloadState(
           fileName: asset.name,
           repoFullName: repoFullName ?? '',
           downloaded: asset.size,
           total: asset.size,
-          running: true,
           donePath: dest.path,
-          status: tr('校验通过，正在拉起安装器…', 'Verified, opening installer…'),
-        );
-        if (windowsInstallable && !asset.isApk) {
-          await installWindowsLocal(dest.path);
-        } else {
-          await _installByMethod(
-            dest.path,
-            method,
-            signatureRiskConfirmed: signatureRiskConfirmed,
-          );
-        }
-        // 系统/第三方/打开方式是外部安装器：排轮询确认装好
-        // 收录；静默安装已在 _collectAfterSilentInstall 确认，
-        // 待确认清完时轮询自动停。
-        _schedulePendingRecheck();
-      }
-      download.value = DownloadState(
-        fileName: asset.name,
-        repoFullName: repoFullName ?? '',
-        downloaded: asset.size,
-        total: asset.size,
-        donePath: dest.path,
-        status: reused
-            ? tr(
-                '已下载，可直接安装',
-                'Already downloaded and can be installed directly',
-              )
-            : tr('下载完成', 'Download completed'),
+          status: reused
+              ? tr(
+                  '已下载，可直接安装',
+                  'Already downloaded and can be installed directly',
+                )
+              : tr('下载完成', 'Download completed'),
+        ),
       );
-      _clearDownloadTask();
+      _clearDownloadTaskFor(asset);
       return dest.path;
     } on DownloadCancelledException {
       final cancelRepo = (repoFullName != null && repoFullName.contains('/'))
@@ -8014,69 +8320,86 @@ class AppState extends ChangeNotifier {
         '已取消下载，安装包已删除',
         'Download cancelled and the package has been deleted',
       );
-      download.value = DownloadState(
-        fileName: asset.name,
-        repoFullName: repoFullName ?? '',
-        error: cancelError,
+      publish(
+        DownloadState(
+          fileName: asset.name,
+          repoFullName: repoFullName ?? '',
+          error: cancelError,
+        ),
       );
-      _clearDownloadTask();
+      _clearDownloadTaskFor(asset);
       notifyListeners();
       throw ApiException(tr('已取消下载', 'Download canceled'));
     } on ApiException catch (e) {
-      download.value = DownloadState(
-        fileName: asset.name,
-        repoFullName: repoFullName ?? '',
-        downloaded: download.value.downloaded,
-        total: download.value.total,
-        error: e.message,
+      _failDownloadTask(
+        asset,
+        e.message,
+        repoFullName,
+        tag,
+        packageName,
+        expectedPackageName,
+        line,
+        autoInstall,
+        installMethod,
+        forUpdate,
       );
-      // 失败保留任务卡入口（62）：记录落盘，应用库可重试，
-      // 杀进程后仍恢复（208）。
-      downloadTask = downloadTask?.copyWith(
-        status: 'failed',
-        error: e.message,
-        downloaded: download.value.downloaded,
-        total: download.value.total,
+      publish(
+        DownloadState(
+          fileName: asset.name,
+          repoFullName: repoFullName ?? '',
+          downloaded:
+              _activeDownloadStates[_downloadKey(asset)]?.downloaded ?? 0,
+          total:
+              _activeDownloadStates[_downloadKey(asset)]?.total ?? asset.size,
+          error: e.message,
+        ),
       );
-      _persistDownloadTask();
       notifyListeners();
       rethrow;
     } catch (e) {
       // 非 ApiException 也复位 running，不永久假死拒绝后续下载。
       final message = humanizeDownloadError(e);
-      download.value = DownloadState(
-        fileName: asset.name,
-        repoFullName: repoFullName ?? '',
-        downloaded: download.value.downloaded,
-        total: download.value.total,
-        error: message,
+      _failDownloadTask(
+        asset,
+        message,
+        repoFullName,
+        tag,
+        packageName,
+        expectedPackageName,
+        line,
+        autoInstall,
+        installMethod,
+        forUpdate,
       );
-      downloadTask = downloadTask?.copyWith(
-        status: 'failed',
-        error: message,
-        downloaded: download.value.downloaded,
-        total: download.value.total,
+      publish(
+        DownloadState(
+          fileName: asset.name,
+          repoFullName: repoFullName ?? '',
+          downloaded:
+              _activeDownloadStates[_downloadKey(asset)]?.downloaded ?? 0,
+          total:
+              _activeDownloadStates[_downloadKey(asset)]?.total ?? asset.size,
+          error: message,
+        ),
       );
-      _persistDownloadTask();
       notifyListeners();
       throw ApiException(message);
     } finally {
-      _downloadBusy = false;
-      if (identical(_activeCancelToken, cancelToken)) {
-        _activeCancelToken = null;
-      }
-      if (download.value.running) {
-        download.value = DownloadState(
-          fileName: download.value.fileName,
-          repoFullName: download.value.repoFullName,
-          downloaded: download.value.downloaded,
-          total: download.value.total,
-          donePath: download.value.donePath,
-          status: download.value.status,
+      _activeCancelTokens.remove(_downloadKey(asset));
+      final mine = _activeDownloadStates[_downloadKey(asset)];
+      if (mine != null && mine.running) {
+        publish(
+          DownloadState(
+            fileName: mine.fileName,
+            repoFullName: mine.repoFullName,
+            downloaded: mine.downloaded,
+            total: mine.total,
+            donePath: mine.donePath,
+            status: mine.status,
+          ),
         );
       }
-      // 本个结束自动跑排队下一个。
-      scheduleMicrotask(_pumpDownloadQueue);
+      // 槽位释放与补位在队列包装层（计数递减后 pump）。
     }
   }
 
@@ -8091,7 +8414,13 @@ class AppState extends ChangeNotifier {
   /// Windows 本地包安装闭环：Authenticode 明示（无效停装）、
   /// 按类型分流（UAC 安装器/msix/解压/portable）、状态记录、
   /// 装后轮询注册表收录。静默只用确证参数，未知走交互。
-  Future<void> installWindowsLocal(String path, {bool silent = false}) async {
+  Future<void> installWindowsLocal(String path, {bool silent = false}) =>
+      _serializedInstall(() => _installWindowsLocalNow(path, silent: silent));
+
+  Future<void> _installWindowsLocalNow(
+    String path, {
+    bool silent = false,
+  }) async {
     final fileName = path.split(RegExp(r'[/\\]')).last;
     final plan = planWindowsInstall(fileName, silent: silent);
     final (status, signer) = await PlatformBridge.instance.authenticodeInfo(
@@ -8126,6 +8455,10 @@ class AppState extends ChangeNotifier {
     if (Platform.isWindows && !path.toLowerCase().endsWith('.apk')) {
       return installWindowsLocal(path);
     }
+    return _serializedInstall(() => _installLocalApkNow(path, method: method));
+  }
+
+  Future<void> _installLocalApkNow(String path, {String? method}) async {
     // 浏览器下载手动确认安装：先解析包内包名（fail-closed），
     // 再按已下载记录绑定仓库（记录没有时按记录里的 GitHub
     // Release 地址解析）直写关联+待确认，不靠识别猜。
@@ -8229,15 +8562,33 @@ class AppState extends ChangeNotifier {
   /// （仓库/版本绑定）与包内包名/版本核实，文件被清理或同名包被
   /// 别的仓库覆盖时如实报错并保留记录，绝不装错包。
   Future<void> installPendingInstall(PendingInstall pending) async {
-    if (_downloadBusy || _pendingInstallBusy) {
+    if (_pendingInstallBusy) {
       throw ApiException(
         tr(
-          '已有下载或安装在进行，请等它完成',
-          'There is already a download or installation in progress, please wait for it to complete.',
+          '已有安装在进行，请等它完成',
+          'An installation is already in progress; wait for it to finish.',
+        ),
+      );
+    }
+    if (_activeDownloadFileNames.contains(
+      safeDownloadFileName(pending.assetName),
+    )) {
+      throw ApiException(
+        tr(
+          '这个安装包正在下载中，下完后再安装',
+          'This package is still downloading; install it after it finishes.',
         ),
       );
     }
     _pendingInstallBusy = true;
+    try {
+      await _serializedInstall(() => _installPendingInstallNow(pending));
+    } finally {
+      _pendingInstallBusy = false;
+    }
+  }
+
+  Future<void> _installPendingInstallNow(PendingInstall pending) async {
     try {
       if (!pending.assetName.toLowerCase().endsWith('.apk') &&
           !(Platform.isWindows && isWindowsInstallable(pending.assetName))) {
@@ -8401,7 +8752,7 @@ class AppState extends ChangeNotifier {
       );
       _schedulePendingRecheck();
     } finally {
-      _pendingInstallBusy = false;
+      // _pendingInstallBusy 由外层 installPendingInstall 复位。
     }
   }
 
@@ -8438,7 +8789,11 @@ class AppState extends ChangeNotifier {
           settings.effectiveTargetArch,
           order: settings.pickOrder,
         )
-      : pickAsset(assets, settings.effectiveTargetArch, order: settings.pickOrder);
+      : pickAsset(
+          assets,
+          settings.effectiveTargetArch,
+          order: settings.pickOrder,
+        );
 
   /// 拉自身 Release 并更新新版提示状态；失败返回 null 不动旧提示。
   Future<(Release?, String?)> _fetchLatestSelfRelease() async {

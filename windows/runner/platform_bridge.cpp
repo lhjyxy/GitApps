@@ -13,6 +13,10 @@
 #include <cwctype>
 #include <dwmapi.h>
 #include <ole2.h>
+#include <propkey.h>
+#include <propvarutil.h>
+#include <shobjidl.h>
+#include <wrl/client.h>
 #include "resource.h"
 
 #include <algorithm>
@@ -449,6 +453,132 @@ bool RegisterProtocol() {
 
 
 
+// ---- Jump List (taskbar right-click tasks) ----
+// AppUserModelID must match main.cpp (process) and the installer
+// shortcuts (installer/gitapps.iss [Icons] AppUserModelID), or the
+// shell attaches the list to a different taskbar button and the
+// tasks never show. Task arguments are "--tab=<name>"; cold start
+// reads them in InitialUrlFromCommandLine, a running instance gets
+// them through the single-instance WM_COPYDATA forward, both end
+// up as "gitapps://tab/<name>" for Dart. Every failure is silent:
+// a missing jump list must never block startup or navigation.
+constexpr const wchar_t* kAppUserModelId = L"lhjyxy99.GitApps";
+
+struct JumpTask {
+  const wchar_t* tab;        // --tab=<tab>
+  std::wstring title;        // PKEY_Title shown in the list
+  std::wstring description;  // tooltip
+};
+
+// Titles come from Dart (app language) via "updateJumpList"; the
+// native defaults only cover the window before Dart first calls
+// (and Dart failing to call at all): Chinese system -> Chinese,
+// anything else -> English, matching the app's own fallback.
+std::vector<JumpTask> DefaultJumpTasks() {
+  wchar_t locale[LOCALE_NAME_MAX_LENGTH] = {};
+  bool zh = ::GetUserDefaultLocaleName(locale, LOCALE_NAME_MAX_LENGTH) > 0 &&
+            (locale[0] == L'z' && locale[1] == L'h');
+  if (zh) {
+    return {{L"discover", L"发现", L"打开发现页"},
+            {L"search", L"搜索", L"打开搜索页"},
+            {L"library", L"应用库", L"打开应用库"},
+            {L"settings", L"设置", L"打开设置"}};
+  }
+  return {{L"discover", L"Discover", L"Open Discover"},
+          {L"search", L"Search", L"Open Search"},
+          {L"library", L"Library", L"Open Library"},
+          {L"settings", L"Settings", L"Open Settings"}};
+}
+
+bool UpdateJumpList(const std::vector<JumpTask>& tasks) {
+  using Microsoft::WRL::ComPtr;
+  wchar_t exe[MAX_PATH] = {};
+  if (::GetModuleFileNameW(nullptr, exe, MAX_PATH) == 0) return false;
+
+  ComPtr<ICustomDestinationList> dest;
+  if (FAILED(::CoCreateInstance(CLSID_DestinationList, nullptr,
+                                CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dest))) ||
+      !dest) {
+    return false;
+  }
+  if (FAILED(dest->SetAppID(kAppUserModelId))) return false;
+
+  UINT min_slots = 0;
+  ComPtr<IObjectArray> removed;
+  if (FAILED(dest->BeginList(&min_slots, IID_PPV_ARGS(&removed)))) {
+    return false;
+  }
+  // Respect tasks the user removed from the list: the shell reports
+  // them here and re-adding them on every launch would fight the
+  // user. Match on the --tab= argument, titles may be localized.
+  std::vector<std::wstring> removed_args;
+  if (removed) {
+    UINT count = 0;
+    if (SUCCEEDED(removed->GetCount(&count))) {
+      for (UINT i = 0; i < count; i++) {
+        ComPtr<IShellLinkW> link;
+        if (FAILED(removed->GetAt(i, IID_PPV_ARGS(&link))) || !link) {
+          continue;
+        }
+        wchar_t args[MAX_PATH] = {};
+        if (SUCCEEDED(link->GetArguments(args, MAX_PATH)) && args[0]) {
+          removed_args.emplace_back(args);
+        }
+      }
+    }
+  }
+
+  ComPtr<IObjectCollection> collection;
+  if (FAILED(::CoCreateInstance(CLSID_EnumerableObjectCollection, nullptr,
+                                CLSCTX_INPROC_SERVER,
+                                IID_PPV_ARGS(&collection))) ||
+      !collection) {
+    dest->AbortList();
+    return false;
+  }
+
+  for (const auto& task : tasks) {
+    std::wstring args = std::wstring(L"--tab=") + task.tab;
+    if (std::find(removed_args.begin(), removed_args.end(), args) !=
+        removed_args.end()) {
+      continue;
+    }
+    ComPtr<IShellLinkW> link;
+    if (FAILED(::CoCreateInstance(CLSID_ShellLink, nullptr,
+                                  CLSCTX_INPROC_SERVER,
+                                  IID_PPV_ARGS(&link))) ||
+        !link) {
+      continue;
+    }
+    link->SetPath(exe);
+    link->SetArguments(args.c_str());
+    link->SetDescription(task.description.c_str());
+    link->SetIconLocation(exe, 0);
+    // The visible label is PKEY_Title on the link's property store;
+    // without it the shell shows the exe name for every task.
+    ComPtr<IPropertyStore> store;
+    if (SUCCEEDED(link.As(&store)) && store) {
+      PROPVARIANT title;
+      if (SUCCEEDED(::InitPropVariantFromString(task.title.c_str(),
+                                                &title))) {
+        store->SetValue(PKEY_Title, title);
+        store->Commit();
+        ::PropVariantClear(&title);
+      }
+    }
+    collection->AddObject(link.Get());
+  }
+
+  ComPtr<IObjectArray> array;
+  if (FAILED(collection.As(&array)) || !array ||
+      FAILED(dest->AddUserTasks(array.Get())) ||
+      FAILED(dest->CommitList())) {
+    dest->AbortList();
+    return false;
+  }
+  return true;
+}
+
 // ---- Tray / drag-drop / protocol forwarding / registry icon ----
 flutter::MethodChannel<EncodableValue>* g_channel = nullptr;
 HWND g_window = nullptr;
@@ -456,9 +586,34 @@ constexpr UINT kTrayMessage = WM_APP + 1;
 constexpr UINT kTrayId = 1;
 
 std::string NormalizeIncomingUrl(std::string url) {
+  // Jump List task argument ("--tab=search", possibly inside a
+  // forwarded command line): whitelist the four task tabs, turn
+  // into the internal route Dart switches tabs on. Unknown tabs
+  // return empty so callers drop them instead of misrouting a
+  // stray argument into the repo-link opener.
+  size_t tab_pos = url.find("--tab=");
+  if (tab_pos != std::string::npos &&
+      (tab_pos == 0 || url[tab_pos - 1] == ' ' ||
+       url[tab_pos - 1] == '"')) {
+    std::string name;
+    for (size_t i = tab_pos + 6; i < url.size(); i++) {
+      char c = url[i];
+      if ((c >= 'a' && c <= 'z') || c == '-') {
+        name += c;
+      } else {
+        break;
+      }
+    }
+    if (name == "discover" || name == "search" || name == "library" ||
+        name == "settings") {
+      return "gitapps://tab/" + name;
+    }
+    return "";
+  }
   const std::string prefix = "gitapps://";
   if (url.rfind(prefix, 0) == 0) {
     std::string rest = url.substr(prefix.size());
+    if (rest.rfind("tab/", 0) == 0) return url;
     if (rest.rfind("github.com/", 0) == 0) return "https://" + rest;
     if (rest.find('/') != std::string::npos) return "https://github.com/" + rest;
     return url;
@@ -474,9 +629,10 @@ std::string InitialUrlFromCommandLine() {
     for (int i = 1; i < argc; i++) {
       std::string arg = WideToUtf8(argv[i]);
       if (arg.rfind("gitapps://", 0) == 0 ||
-          arg.rfind("https://github.com/", 0) == 0) {
+          arg.rfind("https://github.com/", 0) == 0 ||
+          arg.rfind("--tab=", 0) == 0) {
         found = NormalizeIncomingUrl(arg);
-        break;
+        if (!found.empty()) break;
       }
     }
     ::LocalFree(argv);
@@ -743,6 +899,10 @@ PlatformBridge::PlatformBridge(flutter::BinaryMessenger* messenger, HWND window)
     : window_(window) {
   g_window = window;
   TrayAdd(window);
+  // Jump List with system-language titles now; Dart re-sends with
+  // app-language titles after init ("updateJumpList"). Silent on
+  // failure by design.
+  UpdateJumpList(DefaultJumpTasks());
   ::OleInitialize(nullptr);
   g_drop_target = new DropTarget();
   if (FAILED(::RegisterDragDrop(window, g_drop_target))) {
@@ -934,6 +1094,20 @@ PlatformBridge::PlatformBridge(flutter::BinaryMessenger* messenger, HWND window)
           result->Success(EncodableValue(ok));
         } else if (m == "registerProtocol") {
           result->Success(EncodableValue(RegisterProtocol()));
+        } else if (m == "updateJumpList") {
+          // Titles in the app language; missing/empty keys keep the
+          // native default for that task. Failure stays silent
+          // (false), Dart never surfaces it.
+          auto tasks = DefaultJumpTasks();
+          for (auto& task : tasks) {
+            std::string title =
+                ArgString(args, WideToUtf8(task.tab).c_str());
+            if (!title.empty()) {
+              task.title = Utf8ToWide(title);
+              task.description = task.title;
+            }
+          }
+          result->Success(EncodableValue(UpdateJumpList(tasks)));
         } else if (m == "taskbarProgress") {
           // ITaskbarList3 progress on the main window; value<0 clears.
           double value = -1;
@@ -1120,9 +1294,12 @@ bool PlatformBridgeHandleMessage(HWND hwnd, UINT message, WPARAM wparam,
       std::string url(static_cast<const char*>(data->lpData),
                       data->cbData);
       while (!url.empty() && url.back() == '\0') url.pop_back();
-      g_channel->InvokeMethod(
-          "incomingUrl",
-          std::make_unique<EncodableValue>(NormalizeIncomingUrl(url)));
+      std::string normalized = NormalizeIncomingUrl(url);
+      if (!normalized.empty()) {
+        g_channel->InvokeMethod(
+            "incomingUrl",
+            std::make_unique<EncodableValue>(normalized));
+      }
     }
     RestoreWindow(hwnd);
     *result = TRUE;

@@ -244,6 +244,14 @@ packages:
       url: "https://pub.dev"
     source: hosted
     version: "15.4.0"
+  webview_flutter_windows:
+    dependency: "direct main"
+    description:
+      name: webview_flutter_windows
+      sha256: fb924864968e212be80eafb087fb8015c450e5a97730f9e07b747b95c19edcb3
+      url: "https://pub.dev"
+    source: hosted
+    version: "1.4.0"
 sdks:
   dart: ">=3.14.4 <4.0.0"
   flutter: ">=3.47.0"

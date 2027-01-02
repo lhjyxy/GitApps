@@ -2088,8 +2088,8 @@ class Translator {
 
   /// 自定义 AI 翻译（OpenAI 兼容 chat/completions，Issue #9）。
   /// 默认关、用户自填 base_url/模型/密钥；密钥只经 Authorization
-  /// 发往用户填的端点，不进日志/备份。http 明文端点系统默认拦截，
-  /// 设置页明示。
+  /// 发往用户填的端点，不进日志/备份。http 明文端点密钥明文
+  /// 传输，设置页明示风险。
   Future<String> _ai(
     String text,
     String target,
@@ -2100,12 +2100,86 @@ class Translator {
         tr('自定义 AI 未配置完整', 'Custom AI not fully configured'),
       );
     }
-    var base = _aiBaseUrl.replaceAll(RegExp(r'/+$'), '');
-    final uri = Uri.parse(
+    return _aiRequest(
+      text: text,
+      target: target,
+      baseUrl: _aiBaseUrl,
+      model: _aiModel,
+      key: _aiKey,
+      token: token,
+    );
+  }
+
+  /// AI 翻译测试连接（设置页）：用表单当前值真发一条翻译
+  /// 请求，成功返回译文样例；不改已保存配置、不入翻译链。
+  /// 失败抛 TranslateException 明示 HTTP 码与常见原因。
+  Future<String> testAiConnection({
+    required String baseUrl,
+    required String model,
+    required String key,
+  }) async {
+    final target = _target == 'en' ? 'zh-CN' : _target;
+    try {
+      return await _aiRequest(
+        text: 'Hello, world!',
+        target: target,
+        baseUrl: baseUrl,
+        model: model,
+        key: key,
+        token: TranslateCancelToken(),
+      );
+    } on TranslateException catch (e) {
+      final hint = switch (e.message) {
+        'HTTP 401' ||
+        'HTTP 403' => tr('（密钥无效或无权限）', ' (invalid key or no permission)'),
+        'HTTP 404' => tr(
+          '（端点或模型不存在，检查 base_url 与模型名）',
+          ' (endpoint or model not found; check base_url and model)',
+        ),
+        'HTTP 429' => tr('（请求过频或额度不足）', ' (rate limited or out of quota)'),
+        _ => '',
+      };
+      throw TranslateException('${e.message}$hint');
+    } on TimeoutException {
+      throw TranslateException(
+        tr('连接超时，检查网络与 base_url', 'Timed out; check network and base_url'),
+      );
+    } on SocketException catch (e) {
+      throw TranslateException(
+        tr('连不上端点：${e.message}', 'Cannot reach endpoint: ${e.message}'),
+      );
+    }
+  }
+
+  Future<String> _aiRequest({
+    required String text,
+    required String target,
+    required String baseUrl,
+    required String model,
+    required String key,
+    required TranslateCancelToken token,
+  }) async {
+    final base = baseUrl.trim().replaceAll(RegExp(r'/+$'), '');
+    if (base.isEmpty || model.trim().isEmpty || key.trim().isEmpty) {
+      throw TranslateException(
+        tr('请填全 base_url、模型与 API 密钥', 'Fill in base_url, model and API key'),
+      );
+    }
+    final uri = Uri.tryParse(
       base.endsWith('/chat/completions') ? base : '$base/chat/completions',
     );
+    if (uri == null ||
+        (uri.scheme != 'https' && uri.scheme != 'http') ||
+        uri.host.isEmpty) {
+      throw TranslateException(
+        tr(
+          'base_url 无效，应形如 https://api.example.com/v1',
+          'Invalid base_url; expected e.g. https://api.example.com/v1',
+        ),
+      );
+    }
     final body = jsonEncode({
-      'model': _aiModel,
+      'model': model.trim(),
       'messages': [
         {
           'role': 'system',
@@ -2120,17 +2194,36 @@ class Translator {
       uri,
       body,
       'application/json',
-      headers: {'Authorization': 'Bearer $_aiKey'},
+      headers: {'Authorization': 'Bearer ${key.trim()}'},
       token: token,
     );
-    final decoded = jsonDecode(raw);
+    final Object? decoded;
+    try {
+      decoded = jsonDecode(raw);
+    } catch (_) {
+      throw TranslateException(
+        tr(
+          '响应不是 JSON，端点可能不是 OpenAI 兼容接口',
+          'Response is not JSON; endpoint may not be OpenAI-compatible',
+        ),
+      );
+    }
     String? out;
     if (decoded is Map &&
         decoded['choices'] is List &&
         (decoded['choices'] as List).isNotEmpty) {
       final first = (decoded['choices'] as List).first;
       if (first is Map && first['message'] is Map) {
-        out = (first['message'] as Map)['content'] as String?;
+        final content = (first['message'] as Map)['content'];
+        if (content is String) {
+          out = content;
+        } else if (content is List) {
+          // 部分兼容端点 content 为分段数组 [{type:text,text:…}]。
+          out = [
+            for (final part in content)
+              if (part is Map && part['text'] is String) part['text'],
+          ].join();
+        }
       }
     }
     if (out == null || out.trim().isEmpty) {

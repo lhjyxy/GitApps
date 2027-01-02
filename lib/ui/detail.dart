@@ -1110,10 +1110,7 @@ class _DetailPageState extends State<DetailPage> {
                   children: [
                     Text(tr('相关推荐', 'Related'), maxLines: 3),
                     Text(
-                      tr(
-                        '同话题、同作者与同语言，右滑回详情',
-                        'Same topics, author and language; swipe back',
-                      ),
+                      tr('同话题、同作者与同语言', 'Same topics, author and language'),
                       style: AppTextStyle.caption1
                           .of(context)
                           .copyWith(
@@ -1133,6 +1130,39 @@ class _DetailPageState extends State<DetailPage> {
             // 相关推荐个性化进顶栏 actions 与标题同一行，
             // 显示在顶部淡入效果上（与标签栏刷项目一致），
             // 不再悬浮在卡片右上压作者。
+            // 桌面显式入口：相关推荐/回详情靠按钮，不靠左右滑
+            // （滑动翻页保留为触控路径，功能不丢）。
+            if (_page == 1)
+              AppTonalButton(
+                layer: GlassLayer.floating,
+                size: TonalButtonSize.bar,
+                glyph: AppGlyphs.compass,
+                label: tr('相关推荐', 'Related'),
+                onPressed: () {
+                  tapHaptic();
+                  _loadRelated();
+                  _pager.animateToPage(
+                    2,
+                    duration: const Duration(milliseconds: 250),
+                    curve: Curves.easeOut,
+                  );
+                },
+              ),
+            if (_page == 2)
+              AppTonalButton(
+                layer: GlassLayer.floating,
+                size: TonalButtonSize.bar,
+                glyph: AppGlyphs.compass,
+                label: tr('回详情', 'Back to details'),
+                onPressed: () {
+                  tapHaptic();
+                  _pager.animateToPage(
+                    1,
+                    duration: const Duration(milliseconds: 250),
+                    curve: Curves.easeOut,
+                  );
+                },
+              ),
             if (_page == 2)
               AppTonalButton(
                 layer: GlassLayer.floating,
@@ -1319,7 +1349,7 @@ class _DetailPageState extends State<DetailPage> {
                   const SizedBox(height: AppSpace.md),
                   Card(
                     padding: const EdgeInsets.symmetric(
-                      horizontal: 16,
+                      horizontal: AppPageMetrics.horizontal,
                       vertical: 12,
                     ),
                     child: Row(
@@ -1473,7 +1503,9 @@ class _DetailPageState extends State<DetailPage> {
         ),
         if (others.isNotEmpty)
           SliverPadding(
-            padding: const EdgeInsets.symmetric(horizontal: 12),
+            padding: const EdgeInsets.symmetric(
+              horizontal: AppPageMetrics.horizontal,
+            ),
             sliver: SliverList.builder(
               itemCount: others.length,
               itemBuilder: (context, index) =>
@@ -1488,10 +1520,12 @@ class _DetailPageState extends State<DetailPage> {
       left: SingleChildScrollView(
         key: PageStorageKey<String>('detail-left-${repo.fullName}'),
         controller: _leftScroll,
+        // 外边距与右栏同为 12；栏间沟 = 左栏右 0 + 右栏左
+        // 12，同列左线与页边距一致，不再 16/8 漂移。
         padding: EdgeInsets.fromLTRB(
-          16,
+          AppPageMetrics.horizontal,
           context.contentTopPadding,
-          8,
+          0,
           24 + context.bottomInset,
         ),
         child: Column(
@@ -1843,10 +1877,12 @@ class _DetailPageState extends State<DetailPage> {
                 final asset = chosen as ReleaseAsset;
                 // 下载身份绑仓库+文件名：别仓同名包不串。
                 final isThis =
-                    download.running &&
-                    download.fileName == asset.name &&
-                    download.repoFullName.toLowerCase() ==
-                        repo.fullName.toLowerCase();
+                    widget.state.downloadStateFor(asset.name, repo.fullName) !=
+                        null ||
+                    (download.running &&
+                        download.fileName == asset.name &&
+                        download.repoFullName.toLowerCase() ==
+                            repo.fullName.toLowerCase());
                 final downloadedChosen = widget.state.isDownloaded(
                   asset,
                   repo: repo.fullName,
@@ -1857,7 +1893,7 @@ class _DetailPageState extends State<DetailPage> {
                 // 待确认包可能不是当前选中的最新版资源，也照样能装。
                 // 无待确认但选中资源已下载时同样直接安装（复用本地包）。
                 final pending = _pendingForRepo;
-                final busy = download.running || _directInstalling;
+                final busy = isThis || _directInstalling;
                 // 待确认包版本已装上（确认收录可能还没跑完）：
                 // 同样切已安装状态，不再给直接安装。
                 final pendingSatisfied =
@@ -2541,7 +2577,15 @@ class _DetailPageState extends State<DetailPage> {
         LayoutBuilder(
           builder: (context, constraints) {
             const gap = 8.0;
-            final width = (constraints.maxWidth - gap * 2) / 3;
+            // 桌面宽栏多列、窄栏少列：格宽保持可读，不再
+            // 恒 3 列把宽窗格子拉得过宽/窄窗挤压。
+            final columns = constraints.maxWidth >= 720
+                ? 4
+                : constraints.maxWidth >= 480
+                ? 3
+                : 2;
+            final width =
+                (constraints.maxWidth - gap * (columns - 1)) / columns;
             return Wrap(
               spacing: gap,
               runSpacing: gap,
@@ -3123,7 +3167,7 @@ class _DetailPageState extends State<DetailPage> {
                 divider(),
                 Padding(
                   padding: const EdgeInsets.symmetric(
-                    horizontal: 16,
+                    horizontal: AppPageMetrics.horizontal,
                     vertical: 12,
                   ),
                   child: Row(
@@ -3510,7 +3554,7 @@ class _DetailPageState extends State<DetailPage> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Padding(
-            padding: const EdgeInsets.only(left: 4, bottom: 8),
+            padding: const EdgeInsets.only(bottom: 8),
             child: Row(
               crossAxisAlignment: CrossAxisAlignment.baseline,
               textBaseline: TextBaseline.alphabetic,

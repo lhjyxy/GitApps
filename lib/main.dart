@@ -122,6 +122,27 @@ class _GitAppsAppState extends State<GitAppsApp> with WidgetsBindingObserver {
       _lastHandledUrl = '';
       return;
     }
+    // Windows 任务栏跳转列表任务：切到对应标签。搜索/应用库
+    // 标签被用户隐藏时走与设置快捷入口同一独立页，不改用户
+    // 的标签定制、不假装切过去又被外壳弹回发现。
+    final jumpTab = jumpListTabIndex(url);
+    if (jumpTab != null) {
+      if (jumpTab == 1 && !state.settings.showSearchTab) {
+        openSearchPage(context, state, autofocus: true);
+      } else if (jumpTab == 2 && !state.settings.showLibraryTab) {
+        pushPage(
+          context,
+          () => PrismScaffold(
+            bar: prismBar(context, AppBar(title: Text(tr('应用库', 'Library')))),
+            body: InstalledPage(state: state),
+          ),
+        );
+      } else {
+        if (jumpTab == 1 && _tab != 1) _tabBeforeSearch = _tab ?? 0;
+        setState(() => _tab = jumpTab);
+      }
+      return;
+    }
     final link = classifyGithubLink(url);
     switch (link?.kind) {
       case GithubLinkKind.repo:
@@ -141,6 +162,21 @@ class _GitAppsAppState extends State<GitAppsApp> with WidgetsBindingObserver {
 
   String? _pendingImportText;
   bool _dragHover = false;
+
+  /// 跳转列表标题语言记账：界面语言变了才重发，不随每次
+  /// 状态变化反复写 shell 列表。
+  String _jumpListLanguage = '';
+
+  void _syncJumpList() {
+    if (_jumpListLanguage == L10n.effective) return;
+    _jumpListLanguage = L10n.effective;
+    PlatformBridge.instance.updateJumpList(
+      discover: tr('发现', 'Discover'),
+      search: tr('搜索', 'Search'),
+      library: tr('应用库', 'Library'),
+      settings: tr('设置', 'Settings'),
+    );
+  }
 
   /// 分享/打开配置文件到 GitApps：进导入预览确认才生效，
   /// 不静默应用（成熟方案口径）。
@@ -303,6 +339,9 @@ class _GitAppsAppState extends State<GitAppsApp> with WidgetsBindingObserver {
           _tab = 0;
         }
       });
+      // 任务栏跳转列表标题按界面语言落盘（原生启动时已用系统
+      // 语言先写一版，这里覆盖成应用语言；失败静默）。
+      _syncJumpList();
       final pendingImport =
           _pendingImportText ??
           await PlatformBridge.instance.takePendingImportText();
@@ -378,6 +417,7 @@ class _GitAppsAppState extends State<GitAppsApp> with WidgetsBindingObserver {
         }
       });
     }
+    _syncJumpList();
     final signature = shellSignature(
       state.settings,
       badge: state.apkUpdateBadgeCount,
@@ -628,10 +668,17 @@ class _HomeState extends State<_Home> {
   }
 
   void _onDownloadForTaskbar() {
-    final d = widget.state.download.value;
-    final value = d.running && d.total > 0
-        ? (d.downloaded / d.total).clamp(0.0, 1.0)
-        : -1.0;
+    // 并行聚合：全部在下任务已下/总量，单任务与旧口径一致。
+    final actives = widget.state.activeDownloadStates;
+    var downloaded = 0;
+    var total = 0;
+    for (final d in actives) {
+      if (d.total > 0) {
+        downloaded += d.downloaded;
+        total += d.total;
+      }
+    }
+    final value = total > 0 ? (downloaded / total).clamp(0.0, 1.0) : -1.0;
     if ((value - _lastTaskbarProgress).abs() < 0.01 && value >= 0) return;
     _lastTaskbarProgress = value;
     PlatformBridge.instance.taskbarProgress(value);
@@ -1067,10 +1114,10 @@ class _WindowsStatusBar extends StatelessWidget {
               ValueListenableBuilder<DownloadState>(
                 valueListenable: state.download,
                 builder: (context, d, _) => Text(
-                  d.running && d.total > 0
+                  state.activeDownloadCount > 0
                       ? tr(
-                          '下载 ${(d.downloaded * 100 ~/ d.total)}%',
-                          'Downloading ${(d.downloaded * 100 ~/ d.total)}%',
+                          '下载 ${state.activeDownloadCount} 个${d.running && d.total > 0 ? ' ${(d.downloaded * 100 ~/ d.total)}%' : ''}${state.queuedDownloadCount > 0 ? ' · 排队 ${state.queuedDownloadCount}' : ''}',
+                          'Downloading ${state.activeDownloadCount}${d.running && d.total > 0 ? ' ${(d.downloaded * 100 ~/ d.total)}%' : ''}${state.queuedDownloadCount > 0 ? ' · ${state.queuedDownloadCount} queued' : ''}',
                         )
                       : tr('就绪', 'Ready'),
                   style: AppTextStyle.footnote.of(context),

@@ -1,10 +1,10 @@
 ; GitApps Windows 安装程序（Inno Setup 6.5+）
-; 构建：ISCC.exe /DAppVersion=0.5.1 installer\gitapps.iss
+; 构建：ISCC.exe /DAppVersion=0.6.0 installer\gitapps.iss
 ; 前置：先 flutter build windows --release，产物在 build\windows\x64\runner\Release
 ; 不签名（用户定版）：首次运行 SmartScreen 点「仍要运行」。
 
 #ifndef AppVersion
-  #define AppVersion "0.5.1"
+  #define AppVersion "0.6.0"
 #endif
 #ifndef SourceDir
   #define SourceDir "..\build\windows\x64\runner\Release"
@@ -92,9 +92,11 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{group}\{#AppName}"; Filename: "{app}\{#AppExeName}"; WorkingDir: "{app}"
+; AppUserModelID 须与 main.cpp 进程 ID、platform_bridge.cpp 跳转列表
+; 三处一致，否则任务栏右键任务挂不上（改一处三处同改）
+Name: "{group}\{#AppName}"; Filename: "{app}\{#AppExeName}"; WorkingDir: "{app}"; AppUserModelID: "lhjyxy99.GitApps"
 Name: "{group}\卸载 {#AppName}"; Filename: "{uninstallexe}"
-Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExeName}"; WorkingDir: "{app}"; Tasks: desktopicon
+Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExeName}"; WorkingDir: "{app}"; Tasks: desktopicon; AppUserModelID: "lhjyxy99.GitApps"
 
 [Registry]
 ; gitapps:// 协议（HKLM 全机；应用启动时另写 HKCU 覆盖为当前路径，卸载删 HKLM 这一份）

@@ -21,6 +21,7 @@ import '../engine/platform.dart';
 import '../engine/state.dart';
 import '../engine/translate.dart';
 import 'bar.dart';
+import 'browser_windows.dart';
 import 'common.dart';
 import 'glyphs.dart';
 import 'l10n.dart';
@@ -330,6 +331,28 @@ class BrowserPage extends StatefulWidget {
 
 class _BrowserPageState extends State<BrowserPage> {
   MethodChannel? _channel;
+
+  /// Windows WebView2 适配层（安卓为 null 走原生通道）。
+  /// 方法/事件协议与安卓一致，见 browser_windows.dart。
+  WindowsWebview? _win;
+
+  bool get _engineReady => _channel != null || (_win?.isReady ?? false);
+
+  /// 统一引擎调用：安卓走 MethodChannel，Windows 走
+  /// WebView2 适配层。未就绪时安卓回 null、Windows 抛
+  /// StateError，调用方既有守卫（_engineReady/try）同口径。
+  Future<T?> _invoke<T>(String method, [Object? args]) {
+    final win = _win;
+    if (win != null) {
+      // 未就绪回 null 与安卓同口径，不让 fire-and-forget
+      // 调用变成未处理异步错误；需要报错的入口已先查
+      // _engineReady 自行抛。
+      if (!win.isReady) return Future<T?>.value(null);
+      return win.invoke<T>(method, args);
+    }
+    return _channel?.invokeMethod<T>(method, args) ?? Future<T?>.value(null);
+  }
+
   String _url = '';
   String _title = '';
 
@@ -464,7 +487,7 @@ class _BrowserPageState extends State<BrowserPage> {
       () {
         _translateEarlyTimer = null;
         if (!mounted ||
-            _channel == null ||
+            !_engineReady ||
             !browserTranslateShouldStartEarly(
               progress: _progress.value,
               translateOn: _translateOn,
@@ -499,7 +522,7 @@ class _BrowserPageState extends State<BrowserPage> {
   /// 看门狗三出口之一：重试加载当前页（官方直连不变）。
   void _watchdogRetry() {
     _resetWatchdog();
-    _channel?.invokeMethod('reload');
+    _invoke('reload');
   }
 
   /// 看门狗遮罩：白屏卡死/加载失败时页内三出口（重试、
@@ -565,6 +588,15 @@ class _BrowserPageState extends State<BrowserPage> {
         widget.state.settings.browserTranslate;
     _syncCredentialPause();
     _resetWatchdog();
+    if (defaultTargetPlatform == TargetPlatform.windows) {
+      _win = WindowsWebview(
+        initialUrl: widget.url,
+        onEvent: _handleWebEvent,
+        onReadyChanged: () {
+          if (mounted) setState(() {});
+        },
+      )..start();
+    }
     if (_translateAllowedHere) {
       _startTranslateWatch();
       // 与页面加载并行预热翻译会话，首段翻译省掉会话往返；
@@ -585,6 +617,7 @@ class _BrowserPageState extends State<BrowserPage> {
     _watchdogTimer?.cancel();
     // 注销原生回调，防 handler 泄漏与已销毁页面被回调。
     _channel?.setMethodCallHandler(null);
+    _win?.dispose();
     _progress.dispose();
     super.dispose();
   }
@@ -593,148 +626,166 @@ class _BrowserPageState extends State<BrowserPage> {
     final channel = MethodChannel('com.lhjyxy99.gitapps/webview/$id');
     _channel = channel;
     channel.setMethodCallHandler((call) async {
-      if (!mounted) return null;
-      switch (call.method) {
-        case 'progress':
-          final prevProgress = _progress.value;
-          _progress.value = (call.arguments as num?)?.toInt() ?? 0;
-          // 看门狗：进度真变化才刷新停滞计时；到 100 视为
-          // 本轮完成撤遮罩（onPageFinished 亦会确认）。
-          if (_progress.value != prevProgress) {
-            _lastProgressChangeAt = DateTime.now();
-            if (_progress.value < 100) _loadFinished = false;
-          }
-          if (_progress.value >= 100) _loadFinished = true;
-          _syncWatchdog();
-          // 翻译开启时新页面加载完成自动续译（同 URL 只译一次）；
-          // 凭据页不自动翻译（见 _syncCredentialPause）。空页
-          // 退避封顶后靠加载完成事件唤醒一次（只认 <100→100
-          // 跳变，重复 100 事件不反复抽取）。
-          // 文字先出来就增量早译，不等加载完成；到 100 撤早译
-          // 调度并走下面收尾一轮补齐。
-          if (_progress.value < 100) {
-            _scheduleEarlyTranslate();
-            // 登录页预翻译：文字出来就本地词典替换，不等加载完。
-            if (_onCredentialPage &&
-                _translateOn &&
-                _progress.value >= browserTranslateEarlyMinProgress) {
-              _evalJs(browserLoginDictJs);
-            }
-          } else {
-            _cancelEarlyTranslate();
-            if (_onCredentialPage && _translateOn) {
-              _evalJs(browserLoginDictJs);
-            }
-            _fillDeviceCode();
-          }
-          final loadJustFinished = prevProgress < 100 && _progress.value >= 100;
-          if (_progress.value >= 100 &&
-              _translateAllowedHere &&
-              _url.isNotEmpty &&
-              _passwordBlockedUrl != _url &&
-              (_url != _translatedUrl ||
-                  (loadJustFinished && _translateEmptyAttempts > 0))) {
-            if (loadJustFinished) {
-              _translateEmptyAttempts = 0;
-              _translateEmptyRetryAt = null;
-              if (_translatedUrl == _url) _translatedUrl = '';
-            }
-            // 翻译中则排队补译，不丢新页面。
-            _translatePage(auto: true);
-          }
-        case 'page':
-          final args = (call.arguments as Map?) ?? const {};
-          final url = '${args['url'] ?? _url}';
-          final t = '${args['title'] ?? ''}';
-          final canBack = args['canBack'] == true;
-          final canForward = args['canForward'] == true;
-          // 无变化不重建整页。
-          if (url == _url &&
-              (t.isEmpty || t == _title) &&
-              canBack == _canBack &&
-              canForward == _canForward) {
-            break;
-          }
-          setState(() {
-            if (url != _url) {
-              // 新页面 DOM 是原文：旧页翻译标记/标题/查找计数作废，
-              // 回到曾译过的 URL 也要重新翻译，不假装已译；在途
-              // 旧页翻译作废，翻译开启则排队译新页面。
-              _translateGeneration++;
-              // 凭据页不排队翻译；离开凭据页由轮询恢复续译。
-              if (_translateOn && !isBrowserCredentialUrl(url)) {
-                _translateQueued = true;
-              }
-              _translatedUrl = '';
-              _passwordBlockedUrl = '';
-              _translateEmptyAttempts = 0;
-              _translateEmptyRetryAt = null;
-              _translateHasFailed = false;
-              _translateAutoRetries = 0;
-              _translateFailedAt = null;
-              _title = '';
-              _lastProgressChangeAt = DateTime.now();
-              _loadFailed = false;
-              _loadFinished = false;
-              _watchdogShown = false;
-              _findActive = 0;
-              _findTotal = 0;
-              _findPending = false;
-            }
-            _url = url;
-            if (t.isNotEmpty) _title = t;
-            _canBack = canBack;
-            _canForward = canForward;
-          });
-          // 进/出凭据页同步翻译停启与后台暂停门（重定向到
-          // /login、二次验证跳转、登录成功跳回首页都走这里）。
-          _syncCredentialPause();
-          _syncWatchdog();
-        case 'pageStarted':
-          // 新一轮主框架加载：看门狗重新计时（重试/跳转），
-          // 旧页早译调度作废，等新页进度事件再调度。
-          _cancelEarlyTranslate();
-          _resetWatchdog();
-        case 'pageFinished':
-          _fillDeviceCode();
-          _cancelEarlyTranslate();
-          _loadFinished = true;
-          _loadFailed = false;
-          _syncWatchdog();
-          // 首帧译文兜底：进度 100 事件可能不发（拦截
-          // 转发/缓存页），加载完成即触发翻译/登录词典，
-          // 不等轮询。
-          if (_onCredentialPage && _translateOn) {
-            _evalJs(browserLoginDictJs);
-          } else if (_translateAllowedHere &&
-              _url.isNotEmpty &&
-              _translatedUrl != _url) {
-            _translatePage(auto: true);
-          }
-        case 'loadError':
-          // 主框架失败：凭据页立即出三出口，非凭据页不打扰
-          // （判定在 browserWatchdogShouldShow 内收口）。
-          _loadFailed = true;
-          _loadFinished = false;
-          _syncWatchdog();
-        case 'findResult':
-          final args = (call.arguments as Map?) ?? const {};
-          final active = (args['active'] as num?)?.toInt() ?? 0;
-          final total = (args['total'] as num?)?.toInt() ?? 0;
-          if (active != _findActive || total != _findTotal || _findPending) {
-            setState(() {
-              _findActive = active;
-              _findTotal = total;
-              _findPending = false;
-            });
-          }
-        case 'download':
-          _interceptDownload('${call.arguments}');
-        case 'external':
-          _openExternal('${call.arguments}');
-      }
+      _handleWebEvent(call.method, call.arguments);
       return null;
     });
+  }
+
+  /// 引擎事件统一处理：安卓通道与 Windows WebView2 适配层
+  /// 同名同形事件都进这里，外壳逻辑零分叉。
+  void _handleWebEvent(String method, Object? arguments) {
+    if (!mounted) return;
+    switch (method) {
+      case 'progress':
+        final prevProgress = _progress.value;
+        _progress.value = (arguments as num?)?.toInt() ?? 0;
+        // 看门狗：进度真变化才刷新停滞计时；到 100 视为
+        // 本轮完成撤遮罩（onPageFinished 亦会确认）。
+        if (_progress.value != prevProgress) {
+          _lastProgressChangeAt = DateTime.now();
+          if (_progress.value < 100) _loadFinished = false;
+        }
+        if (_progress.value >= 100) _loadFinished = true;
+        _syncWatchdog();
+        // 翻译开启时新页面加载完成自动续译（同 URL 只译一次）；
+        // 凭据页不自动翻译（见 _syncCredentialPause）。空页
+        // 退避封顶后靠加载完成事件唤醒一次（只认 <100→100
+        // 跳变，重复 100 事件不反复抽取）。
+        // 文字先出来就增量早译，不等加载完成；到 100 撤早译
+        // 调度并走下面收尾一轮补齐。
+        if (_progress.value < 100) {
+          _scheduleEarlyTranslate();
+          // 登录页预翻译：文字出来就本地词典替换，不等加载完。
+          if (_onCredentialPage &&
+              _translateOn &&
+              _progress.value >= browserTranslateEarlyMinProgress) {
+            _evalJs(browserLoginDictJs);
+          }
+        } else {
+          _cancelEarlyTranslate();
+          if (_onCredentialPage && _translateOn) {
+            _evalJs(browserLoginDictJs);
+          }
+          _fillDeviceCode();
+        }
+        final loadJustFinished = prevProgress < 100 && _progress.value >= 100;
+        if (_progress.value >= 100 &&
+            _translateAllowedHere &&
+            _url.isNotEmpty &&
+            _passwordBlockedUrl != _url &&
+            (_url != _translatedUrl ||
+                (loadJustFinished && _translateEmptyAttempts > 0))) {
+          if (loadJustFinished) {
+            _translateEmptyAttempts = 0;
+            _translateEmptyRetryAt = null;
+            if (_translatedUrl == _url) _translatedUrl = '';
+          }
+          // 翻译中则排队补译，不丢新页面。
+          _translatePage(auto: true);
+        }
+      case 'page':
+        final args = (arguments as Map?) ?? const {};
+        final url = '${args['url'] ?? _url}';
+        final t = '${args['title'] ?? ''}';
+        final canBack = args['canBack'] == true;
+        final canForward = args['canForward'] == true;
+        // 无变化不重建整页。
+        if (url == _url &&
+            (t.isEmpty || t == _title) &&
+            canBack == _canBack &&
+            canForward == _canForward) {
+          break;
+        }
+        setState(() {
+          if (url != _url) {
+            // 新页面 DOM 是原文：旧页翻译标记/标题/查找计数作废，
+            // 回到曾译过的 URL 也要重新翻译，不假装已译；在途
+            // 旧页翻译作废，翻译开启则排队译新页面。
+            _translateGeneration++;
+            // 凭据页不排队翻译；离开凭据页由轮询恢复续译。
+            if (_translateOn && !isBrowserCredentialUrl(url)) {
+              _translateQueued = true;
+            }
+            _translatedUrl = '';
+            _passwordBlockedUrl = '';
+            _translateEmptyAttempts = 0;
+            _translateEmptyRetryAt = null;
+            _translateHasFailed = false;
+            _translateAutoRetries = 0;
+            _translateFailedAt = null;
+            _title = '';
+            _lastProgressChangeAt = DateTime.now();
+            _loadFailed = false;
+            _loadFinished = false;
+            _watchdogShown = false;
+            _findActive = 0;
+            _findTotal = 0;
+            _findPending = false;
+          }
+          _url = url;
+          if (t.isNotEmpty) _title = t;
+          _canBack = canBack;
+          _canForward = canForward;
+        });
+        // 进/出凭据页同步翻译停启与后台暂停门（重定向到
+        // /login、二次验证跳转、登录成功跳回首页都走这里）。
+        _syncCredentialPause();
+        _syncWatchdog();
+      case 'pageStarted':
+        // 新一轮主框架加载：看门狗重新计时（重试/跳转），
+        // 旧页早译调度作废，等新页进度事件再调度。
+        _cancelEarlyTranslate();
+        _resetWatchdog();
+      case 'pageFinished':
+        _fillDeviceCode();
+        _cancelEarlyTranslate();
+        _loadFinished = true;
+        _loadFailed = false;
+        _syncWatchdog();
+        // 首帧译文兜底：进度 100 事件可能不发（拦截
+        // 转发/缓存页），加载完成即触发翻译/登录词典，
+        // 不等轮询。
+        if (_onCredentialPage && _translateOn) {
+          _evalJs(browserLoginDictJs);
+        } else if (_translateAllowedHere &&
+            _url.isNotEmpty &&
+            _translatedUrl != _url) {
+          _translatePage(auto: true);
+        }
+      case 'loadError':
+        // 主框架失败：凭据页立即出三出口，非凭据页不打扰
+        // （判定在 browserWatchdogShouldShow 内收口）。
+        _loadFailed = true;
+        _loadFinished = false;
+        _syncWatchdog();
+      case 'findResult':
+        final args = (arguments as Map?) ?? const {};
+        final active = (args['active'] as num?)?.toInt() ?? 0;
+        final total = (args['total'] as num?)?.toInt() ?? 0;
+        if (active != _findActive || total != _findTotal || _findPending) {
+          setState(() {
+            _findActive = active;
+            _findTotal = total;
+            _findPending = false;
+          });
+        }
+      case 'download':
+        _interceptDownload('$arguments');
+      case 'external':
+        _openExternal('$arguments');
+      case 'downloadStarted':
+        // Windows 独有：脚本主动触发的下载已落系统下载
+        // 目录且无法拦截，如实提示不假装走了应用内确认。
+        final args = (arguments as Map?) ?? const {};
+        final path = '${args['path'] ?? ''}';
+        showBanner(
+          context,
+          tr(
+            '下载已开始（系统下载目录）：$path',
+            'Download started (system Downloads folder): $path',
+          ),
+        );
+    }
   }
 
   /// 外链白名单：http/https/mailto/tel/sms，以及校验过的酷安
@@ -860,7 +911,7 @@ class _BrowserPageState extends State<BrowserPage> {
       );
       return;
     }
-    if (_channel == null) {
+    if (!_engineReady) {
       showBanner(
         context,
         tr('浏览器尚未就绪，请稍后再试', 'Browser is not ready yet; try again shortly'),
@@ -870,10 +921,7 @@ class _BrowserPageState extends State<BrowserPage> {
     }
     // 手输镜像域名凭据路径改回官方直连（P1-3，原生 load
     // 同口径兜底）；普通网址原样加载不误拦。
-    _channel?.invokeMethod(
-      'load',
-      Accelerator.instance.credentialDirectUrl(url) ?? url,
-    );
+    _invoke('load', Accelerator.instance.credentialDirectUrl(url) ?? url);
   }
 
   void _fillDeviceCode() {
@@ -903,7 +951,7 @@ class _BrowserPageState extends State<BrowserPage> {
   /// 执行自有 JS 并解码返回值（原生 evalJs 回 JSON 编码字符串，
   /// 脚本本身 return JSON 字符串时需解两层）。
   Future<Object?> _evalJs(String script) async {
-    final raw = await _channel?.invokeMethod<String>('evalJs', script);
+    final raw = await _invoke<String>('evalJs', script);
     if (raw == null || raw == 'null') return null;
     try {
       final decoded = jsonDecode(raw);
@@ -1222,10 +1270,7 @@ class _BrowserPageState extends State<BrowserPage> {
   void _startTranslateWatch() {
     _translateWatch?.cancel();
     _translateWatch = Timer.periodic(const Duration(seconds: 3), (_) async {
-      if (!mounted ||
-          !_translateAllowedHere ||
-          _translating ||
-          _channel == null) {
+      if (!mounted || !_translateAllowedHere || _translating || !_engineReady) {
         return;
       }
       // 本页已自检出密码框：整页不译，轮询也不反复抽取；
@@ -1276,7 +1321,7 @@ class _BrowserPageState extends State<BrowserPage> {
     bool retrying = false,
     bool early = false,
   }) async {
-    if (_channel == null) return;
+    if (!_engineReady) return;
     // 凭据页一律不翻译（含排队补译误入）：不抽文案、不联网。
     // 手动入口另有明示横幅，这里静默兜底防自动路径漏网。
     if (_onCredentialPage) {
@@ -1575,7 +1620,7 @@ class _BrowserPageState extends State<BrowserPage> {
       );
       return;
     }
-    if (_channel == null) {
+    if (!_engineReady) {
       showBanner(
         context,
         tr('浏览器尚未就绪，请稍后再试', 'Browser is not ready yet; try again shortly'),
@@ -1821,8 +1866,8 @@ class _BrowserPageState extends State<BrowserPage> {
       case 'desktop':
         final nextDesktop = !_desktop;
         try {
-          if (_channel == null) throw StateError('webview not ready');
-          await _channel!.invokeMethod('setDesktopMode', nextDesktop);
+          if (!_engineReady) throw StateError('webview not ready');
+          await _invoke('setDesktopMode', nextDesktop);
           if (!mounted) return;
           setState(() => _desktop = nextDesktop);
           showBanner(
@@ -1843,13 +1888,13 @@ class _BrowserPageState extends State<BrowserPage> {
       case 'reload':
         _translatedUrl = '';
         _resetWatchdog();
-        _channel?.invokeMethod('reload');
+        _invoke('reload');
       case 'translate':
         _toggleTranslate();
       case 'forward':
-        _channel?.invokeMethod('forward');
+        _invoke('forward');
       case 'stop':
-        _channel?.invokeMethod('stop');
+        _invoke('stop');
       case 'copy':
         await Clipboard.setData(ClipboardData(text: _url));
         if (mounted) showBanner(context, tr('链接已复制', 'Link copied'));
@@ -1877,8 +1922,8 @@ class _BrowserPageState extends State<BrowserPage> {
       _findTotal = 0;
     });
     try {
-      if (_channel == null) throw StateError('webview not ready');
-      await _channel!.invokeMethod('find', text.trim());
+      if (!_engineReady) throw StateError('webview not ready');
+      await _invoke('find', text.trim());
     } catch (_) {
       if (mounted) {
         setState(() {
@@ -1895,7 +1940,7 @@ class _BrowserPageState extends State<BrowserPage> {
   }
 
   void _closeFind() {
-    _channel?.invokeMethod('clearFind');
+    _invoke('clearFind');
     setState(() {
       _finding = false;
       _findPending = false;
@@ -1905,7 +1950,7 @@ class _BrowserPageState extends State<BrowserPage> {
   Future<void> _setTextZoom(int zoom) async {
     int? applied;
     try {
-      applied = await _channel?.invokeMethod<int>('setTextZoom', zoom);
+      applied = await _invoke<int>('setTextZoom', zoom);
     } catch (_) {
       applied = null;
     }
@@ -2103,8 +2148,8 @@ class _BrowserPageState extends State<BrowserPage> {
       case 'images':
         final nextBlock = !_blockImages;
         try {
-          if (_channel == null) throw StateError('webview not ready');
-          await _channel!.invokeMethod('setBlockImages', nextBlock);
+          if (!_engineReady) throw StateError('webview not ready');
+          await _invoke('setBlockImages', nextBlock);
           if (!mounted) return;
           setState(() => _blockImages = nextBlock);
           showBanner(
@@ -2126,11 +2171,11 @@ class _BrowserPageState extends State<BrowserPage> {
           }
         }
       case 'top':
-        _channel?.invokeMethod('scrollTop');
+        _invoke('scrollTop');
       case 'cache':
         try {
-          if (_channel == null) throw StateError('webview not ready');
-          await _channel!.invokeMethod('clearCache');
+          if (!_engineReady) throw StateError('webview not ready');
+          await _invoke('clearCache');
           if (mounted) showBanner(context, tr('缓存已清除', 'Cache cleared'));
         } catch (_) {
           if (mounted) {
@@ -2143,8 +2188,8 @@ class _BrowserPageState extends State<BrowserPage> {
         }
       case 'cookies':
         try {
-          if (_channel == null) throw StateError('webview not ready');
-          await _channel!.invokeMethod('clearCookies');
+          if (!_engineReady) throw StateError('webview not ready');
+          await _invoke('clearCookies');
           if (mounted) showBanner(context, tr('浏览数据已清除', 'Cookie cleared'));
         } catch (_) {
           if (mounted) {
@@ -2157,8 +2202,8 @@ class _BrowserPageState extends State<BrowserPage> {
         }
       case 'history':
         try {
-          if (_channel == null) throw StateError('webview not ready');
-          await _channel!.invokeMethod('clearHistory');
+          if (!_engineReady) throw StateError('webview not ready');
+          await _invoke('clearHistory');
           if (mounted) showBanner(context, tr('历史记录已清除', 'History cleared'));
         } catch (_) {
           if (mounted) {
@@ -2255,14 +2300,12 @@ class _BrowserPageState extends State<BrowserPage> {
                   btn(
                     Glyphs.chevronBack,
                     tr('后退', 'Back'),
-                    _canBack ? () => _channel?.invokeMethod('back') : null,
+                    _canBack ? () => _invoke('back') : null,
                   ),
                   btn(
                     Glyphs.chevronForward,
                     tr('前进', 'Move forward'),
-                    _canForward
-                        ? () => _channel?.invokeMethod('forward')
-                        : null,
+                    _canForward ? () => _invoke('forward') : null,
                   ),
                   btn(
                     loading ? AppGlyphs.pause : AppGlyphs.refresh,
@@ -2272,7 +2315,7 @@ class _BrowserPageState extends State<BrowserPage> {
                         _translatedUrl = '';
                         _resetWatchdog();
                       }
-                      _channel?.invokeMethod(loading ? 'stop' : 'reload');
+                      _invoke(loading ? 'stop' : 'reload');
                     },
                   ),
                   btn(
@@ -2333,7 +2376,7 @@ class _BrowserPageState extends State<BrowserPage> {
               style: const ButtonStyle(minimumSize: Size.square(36)),
               onPressed: _findTotal == 0
                   ? null
-                  : () => _channel?.invokeMethod('findNext', false),
+                  : () => _invoke('findNext', false),
               icon: const GlyphIcon(AppGlyphs.arrowUp),
               tooltip: tr('上一个', 'Previous'),
             ),
@@ -2343,7 +2386,7 @@ class _BrowserPageState extends State<BrowserPage> {
               style: const ButtonStyle(minimumSize: Size.square(36)),
               onPressed: _findTotal == 0
                   ? null
-                  : () => _channel?.invokeMethod('findNext', true),
+                  : () => _invoke('findNext', true),
               icon: const GlyphIcon(Glyphs.chevronDown),
               tooltip: tr('下一个', 'Next'),
             ),
@@ -2367,7 +2410,7 @@ class _BrowserPageState extends State<BrowserPage> {
     return PopScope(
       canPop: !_canBack,
       onPopInvokedWithResult: (didPop, _) {
-        if (!didPop) _channel?.invokeMethod('back');
+        if (!didPop) _invoke('back');
       },
       child: PrismScaffold(
         bar: prismBar(
@@ -2376,7 +2419,7 @@ class _BrowserPageState extends State<BrowserPage> {
             leading: GlassBackButton(
               onPressed: () {
                 if (_canBack) {
-                  _channel?.invokeMethod('back');
+                  _invoke('back');
                 } else {
                   Navigator.of(context).maybePop();
                 }
@@ -2475,19 +2518,43 @@ class _BrowserPageState extends State<BrowserPage> {
               child: Stack(
                 children: [
                   Positioned.fill(
-                    // Windows 无 AndroidView：内置浏览器待 WebView2 接入，
-                    // 先如实占位并引导系统浏览器打开，不假装已加载。
+                    // Windows 走 WebView2（browser_windows.dart
+                    // 适配层，Texture 合成）；初始化失败（多为
+                    // WebView2 Runtime 缺失）如实占位并引导系统
+                    // 浏览器打开，不假装已加载。
                     child: defaultTargetPlatform == TargetPlatform.windows
-                        ? Center(
-                            child: Padding(
-                              padding: const EdgeInsets.all(24),
-                              child: Text(
-                                'Windows 内置浏览器待接入 WebView2，'
-                                '请用上方按钮在系统浏览器打开：\n$_url',
-                                textAlign: TextAlign.center,
-                              ),
-                            ),
-                          )
+                        ? (_win?.failed ?? false)
+                              ? Center(
+                                  child: Padding(
+                                    padding: const EdgeInsets.all(24),
+                                    child: Text(
+                                      tr(
+                                        '内置浏览器启动失败（可能缺少 '
+                                            'WebView2 Runtime），请用上方'
+                                            '按钮在系统浏览器打开：\n$_url\n'
+                                            '${_win?.failure ?? ''}',
+                                        'Built-in browser failed to start '
+                                            '(WebView2 Runtime may be '
+                                            'missing). Open in the system '
+                                            'browser with the button '
+                                            'above:\n$_url\n'
+                                            '${_win?.failure ?? ''}',
+                                      ),
+                                      textAlign: TextAlign.center,
+                                    ),
+                                  ),
+                                )
+                              : (_win?.isReady ?? false)
+                              ? _win!.buildView()
+                              : const Center(
+                                  child: Padding(
+                                    padding: EdgeInsets.all(24),
+                                    child: Text(
+                                      '…',
+                                      textAlign: TextAlign.center,
+                                    ),
+                                  ),
+                                )
                         : AndroidView(
                             viewType: 'com.lhjyxy99.gitapps/webview',
                             creationParams: {

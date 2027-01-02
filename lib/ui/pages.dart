@@ -26,6 +26,7 @@ import 'link_open.dart';
 import 'profile.dart';
 import 'glyphs.dart';
 import 'l10n.dart';
+import 'windows_breakpoints.dart';
 
 /// 非 ApiException 的兜底失败文案：解析/类型/落盘等异常同样
 /// 必须结束 loading 并给用户可重试的错误态，不能只 catch
@@ -86,6 +87,22 @@ const _categoryIds = [
 
 /// 分类补量排序（后端分类固定约 48 条，search 排序分页持续加载）。
 const _categorySorts = ['', 'stars', 'releases', 'stars', ''];
+
+/// 瀑布流卡边与页面边距同线：masonry 内衬 8 + 此处 4 =
+/// AppPageMetrics.horizontal(12)，与头部标题/搜索/筛选
+/// 同列左共线、右缘齐平；单列时卡自带 12 不再叠加。
+Widget alignedRepoMasonrySliver({
+  required int itemCount,
+  required int columns,
+  required Widget Function(int index) itemBuilder,
+}) => SliverPadding(
+  padding: EdgeInsets.symmetric(horizontal: columns > 1 ? 4 : 0),
+  sliver: repoMasonrySliver(
+    itemCount: itemCount,
+    columns: columns,
+    itemBuilder: itemBuilder,
+  ),
+);
 
 class DiscoverPage extends StatefulWidget {
   const DiscoverPage({super.key, required this.state, this.headerTrailing});
@@ -792,7 +809,10 @@ class _DiscoverPageState extends State<DiscoverPage> {
   @override
   Widget build(BuildContext context) {
     final size = MediaQuery.sizeOf(context);
-    final landscape = size.width > size.height;
+    // Windows 桌面按窗口宽分档（不按横竖屏）：宽窗标题/
+    // 搜索/筛选一行命令头，窄窗才堆叠，避免高窄窗三行占高、
+    // 宽矮窗反而挤一行。
+    final wideHeader = size.width >= WindowsBreakpoints.twoPane;
     final searchEntry = Semantics(
       button: true,
       label: tr('打开搜索', 'Open search'),
@@ -855,7 +875,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
       children: [
         // 横屏头部合并一行：标题+搜索+排序同行，右侧不留
         // 大片空白，列表上移铺满（横屏高度少不堆三行）。
-        if (landscape)
+        if (wideHeader)
           Padding(
             padding: EdgeInsets.fromLTRB(
               AppPageMetrics.horizontal,
@@ -874,13 +894,30 @@ class _DiscoverPageState extends State<DiscoverPage> {
                 ),
                 const SizedBox(width: AppSpace.md),
                 if (widget.state.settings.showHomeSearchBox) ...[
-                  Expanded(child: searchEntry),
+                  // 桌面搜索框限宽左对齐，不随窗口拉满整行；
+                  // 筛选组靠右，中间留白是命令栏常态。
+                  Expanded(
+                    child: Align(
+                      alignment: Alignment.centerLeft,
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 560),
+                        child: searchEntry,
+                      ),
+                    ),
+                  ),
                   const SizedBox(width: AppSpace.sm),
                   openLinkButton(context, widget.state),
                   const SizedBox(width: AppSpace.sm),
                 ] else
                   const Spacer(),
                 filterButton,
+                const SizedBox(width: AppSpace.sm),
+                // 桌面显式刷新入口（不靠下拉手势）。
+                IconButton(
+                  onPressed: _refresh,
+                  icon: const GlyphIcon(AppGlyphs.refresh),
+                  tooltip: tr('刷新', 'Refresh'),
+                ),
                 if (widget.headerTrailing != null) ...[
                   const SizedBox(width: AppSpace.sm),
                   widget.headerTrailing!,
@@ -932,6 +969,12 @@ class _DiscoverPageState extends State<DiscoverPage> {
               children: [
                 // 不再加「排序方式：」说明占宽，三胶囊整行不溢出。
                 Flexible(child: filterButton),
+                const Spacer(),
+                IconButton(
+                  onPressed: _refresh,
+                  icon: const GlyphIcon(AppGlyphs.refresh),
+                  tooltip: tr('刷新', 'Refresh'),
+                ),
               ],
             ),
           ),
@@ -1063,7 +1106,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
         scrollCacheExtent: ScrollCacheExtent.pixels(unifiedListCacheExtent),
         padding: EdgeInsets.only(bottom: 24 + context.bottomInset),
         semanticChildCount: visible.length,
-        label: tr('下拉刷新', 'Pull to refresh'),
+        label: tr('刷新', 'Refresh'),
         refreshingLabel: tr('刷新中', 'Refreshing'),
         refreshing: _refreshing,
         onRefresh: _refresh,
@@ -1071,7 +1114,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
           slivers: [
             SliverToBoxAdapter(child: header),
             // 瀑布流：每列独立高度，矮卡下无行对齐留白。
-            repoMasonrySliver(
+            alignedRepoMasonrySliver(
               itemCount: visible.length,
               columns: columns,
               itemBuilder: (i) {
@@ -1116,7 +1159,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
               )
             else
               // 续载骨架与列表同列（批D），一行占满各列。
-              repoMasonrySliver(
+              alignedRepoMasonrySliver(
                 itemCount: columns,
                 columns: columns,
                 itemBuilder: (index) =>
@@ -2611,10 +2654,10 @@ class _SearchPageState extends State<SearchPage> {
       // 有结果时才出现。
       _searchControls(context),
     ];
-    // 搜索横屏分两页（不联动，只有首页同时拖动）：左页
-    // 标题/搜索框/筛选排序固定不能滑动，右页只显示列表
-    // （热门/历史或结果）独立滑动；竖屏单页原样。
-    if (!landscapeTwoPane(context)) {
+    // Windows 桌面搜索页：宽窗顶部命令区固定（标题/搜索/
+    // 筛选排序常驻可见）+ 结果整宽网格，不再左栏固定把
+    // 结果挤成六成宽；窄窗保留上滑收起头部单列。
+    if (MediaQuery.sizeOf(context).width < WindowsBreakpoints.twoPane) {
       // 上方整块与信息一板块：上滑收起盖掉；组件库 SearchField
       // 上移停留顶部淡入层；右下置顶按钮。
       // 下滑回顶淡入、上滑收起淡出：同一连续进度缓动，
@@ -2739,14 +2782,15 @@ class _SearchPageState extends State<SearchPage> {
         ],
       );
     }
-    return TwoPaneSyncRow(
-      // 左页整块固定：不套滚动视图，矮屏等比缩小完整显示。
-      left: LayoutBuilder(
-        builder: (context, constraints) => FittedBox(
-          fit: BoxFit.scaleDown,
-          alignment: Alignment.topCenter,
-          child: SizedBox(
-            width: constraints.maxWidth,
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        // 命令区限宽左对齐（与发现页搜索限宽同口径），
+        // 标题/搜索/筛选同列左线 12，不随窗口无限拉长。
+        Align(
+          alignment: Alignment.centerLeft,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 760),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               mainAxisSize: MainAxisSize.min,
@@ -2754,8 +2798,8 @@ class _SearchPageState extends State<SearchPage> {
             ),
           ),
         ),
-      ),
-      right: _body(context),
+        Expanded(child: _body(context)),
+      ],
     );
   }
 
@@ -2797,7 +2841,10 @@ class _SearchPageState extends State<SearchPage> {
           label: asTopic
               ? tr('搜索主题 $label', 'Search topic $label')
               : removable
-              ? tr('搜索 $label，长按删除', 'Search $label, long press to remove')
+              ? tr(
+                  '搜索 $label，右键或长按删除',
+                  'Search $label, right-click or long press to remove',
+                )
               : tr('搜索 $label', 'Search $label'),
           onTap: () => runChip(label, asTopic: asTopic),
           onLongPress: removable ? () => removeChip(label) : null,
@@ -2805,6 +2852,8 @@ class _SearchPageState extends State<SearchPage> {
             behavior: HitTestBehavior.opaque,
             onTap: () => runChip(label, asTopic: asTopic),
             onLongPress: removable ? () => removeChip(label) : null,
+            // 桌面右键删历史（长按保留触控路径）。
+            onSecondaryTapDown: removable ? (_) => removeChip(label) : null,
             // 历史/热门胶囊视觉高 40，热区补 48（批D）。
             child: MinTouchTarget(
               child: GlassSurface(
@@ -2969,7 +3018,6 @@ class _SearchPageState extends State<SearchPage> {
     final columns = gridColumnsForPage(
       context,
       setting: widget.state.settings.gridColumns,
-      paneFraction: landscapeTwoPane(context) ? 0.6 : 1,
       sidebarReserve: widget.state.settings.landscapeDockMode != 'bottom',
     );
     if (_loading && _items.isEmpty) {
@@ -3099,13 +3147,13 @@ class _SearchPageState extends State<SearchPage> {
         controller: _scroll,
         padding: EdgeInsets.only(bottom: 24 + context.bottomInset),
         semanticChildCount: _view.length,
-        label: tr('下拉刷新', 'Pull to refresh'),
+        label: tr('刷新', 'Refresh'),
         refreshingLabel: tr('刷新中', 'Refreshing'),
         refreshing: _refreshing,
         onRefresh: _refresh,
         sliver: SliverMainAxisGroup(
           slivers: [
-            repoMasonrySliver(
+            alignedRepoMasonrySliver(
               itemCount: _view.length,
               columns: columns,
               itemBuilder: (i) {
@@ -3123,7 +3171,7 @@ class _SearchPageState extends State<SearchPage> {
               },
             ),
             if (hasMore)
-              repoMasonrySliver(
+              alignedRepoMasonrySliver(
                 itemCount: columns,
                 columns: columns,
                 itemBuilder: (index) =>
@@ -3224,58 +3272,80 @@ class _FavoritesPageState extends State<FavoritesPage> {
             onAction: widget.onGoDiscover,
           );
         }
-        // 收藏完全一个板块（与首页一样）：标题/收藏点赞
-        // 分段拉长在上面，下面整块列表，横竖屏都单页。
+        // 收藏页桌面排版：宽窗标题与收藏/点赞分段同行
+        // （分段限宽不拉满整行），显式刷新按钮；窄窗堆叠。
+        // 标题/提示/分段/卡片同列左线 12。
+        final segmented = SegmentedControl<bool>(
+          segments: [
+            (
+              false,
+              tr('★ 收藏 ${favItems.length}', '★ Favorites ${favItems.length}'),
+            ),
+            (
+              true,
+              tr(
+                '♥ 点赞 ${state.likedRepos.length}',
+                '♥ Liked ${state.likedRepos.length}',
+              ),
+            ),
+          ],
+          value: _showLikes,
+          onChanged: (value) {
+            tapHaptic();
+            setState(() => _showLikes = value);
+          },
+        );
+        final refreshButton = IconButton(
+          onPressed: _refresh,
+          icon: const GlyphIcon(AppGlyphs.refresh),
+          tooltip: tr('刷新', 'Refresh'),
+        );
+        final titleBlock = SectionTitle(
+          title: _showLikes
+              ? tr('我点赞的', 'Liked by me')
+              : tr('我的收藏', 'My favorites'),
+          subtitle: tr(
+            '共 ${items.length} 个仓库',
+            'Total ${items.length} repositories',
+          ),
+        );
+        final wideHeader =
+            MediaQuery.sizeOf(context).width >= WindowsBreakpoints.twoPane;
         final header = Padding(
           padding: EdgeInsets.only(top: context.contentTopPadding),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              SectionTitle(
-                title: _showLikes
-                    ? tr('我点赞的', 'Liked by me')
-                    : tr('我的收藏', 'My favorites'),
-                subtitle: tr(
-                  '共 ${items.length} 个仓库，下拉刷新',
-                  'Total ${items.length} repositories, pull down to refresh',
-                ),
-              ),
-              // 收藏/点赞改分段胶囊（与详情页稳定版/
-              // 预发布/全部同一样式，组件库现成
-              // SegmentedControl，一整条底+选中胶囊滑动；
-              // 分段只支持文字标签，星/心用字形保留图标感）。
-              const SwipeHintText(),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(
-                  AppPageMetrics.horizontal,
-                  0,
-                  AppPageMetrics.horizontal,
-                  8,
-                ),
-                child: SegmentedControl<bool>(
-                  segments: [
-                    (
-                      false,
-                      tr(
-                        '★ 收藏 ${favItems.length}',
-                        '★ Favorites ${favItems.length}',
-                      ),
-                    ),
-                    (
-                      true,
-                      tr(
-                        '♥ 点赞 ${state.likedRepos.length}',
-                        '♥ Liked ${state.likedRepos.length}',
-                      ),
-                    ),
+              if (wideHeader)
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.center,
+                  children: [
+                    Expanded(child: titleBlock),
+                    SizedBox(width: 420, child: segmented),
+                    const SizedBox(width: AppSpace.sm),
+                    refreshButton,
+                    const SizedBox(width: AppPageMetrics.horizontal),
                   ],
-                  value: _showLikes,
-                  onChanged: (value) {
-                    tapHaptic();
-                    setState(() => _showLikes = value);
-                  },
+                )
+              else ...[
+                titleBlock,
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(
+                    AppPageMetrics.horizontal,
+                    0,
+                    AppPageMetrics.horizontal,
+                    8,
+                  ),
+                  child: Row(
+                    children: [
+                      Expanded(child: segmented),
+                      const SizedBox(width: AppSpace.sm),
+                      refreshButton,
+                    ],
+                  ),
                 ),
-              ),
+              ],
+              const SwipeHintText(),
             ],
           ),
         );
@@ -3352,7 +3422,7 @@ class _FavoritesPageState extends State<FavoritesPage> {
           controller: _scroll,
           padding: EdgeInsets.only(bottom: 24 + context.bottomInset),
           semanticChildCount: items.length,
-          label: tr('下拉刷新', 'Pull to refresh'),
+          label: tr('刷新', 'Refresh'),
           refreshingLabel: tr('刷新中', 'Refreshing'),
           refreshing: _refreshing,
           onRefresh: _refresh,
@@ -3373,7 +3443,7 @@ class _FavoritesPageState extends State<FavoritesPage> {
                     ),
                   ),
                 ),
-              repoMasonrySliver(
+              alignedRepoMasonrySliver(
                 itemCount: items.length,
                 columns: columns,
                 itemBuilder: (i) {

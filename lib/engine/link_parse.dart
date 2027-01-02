@@ -257,3 +257,23 @@ String? parseOwnerLink(String raw) {
   }
   return null;
 }
+
+/// Windows 任务栏跳转列表任务路由：原生把 `--tab=name` 规范成
+/// `gitapps://tab/name` 送进来（冷启动 initialUrl 与热转发
+/// incomingUrl 同路）。返回主界面标签下标（0 发现/1 搜索/
+/// 2 应用库/4 设置，与 main.dart titles 同序），非任务路由或
+/// 未知标签返回 null，调用方继续走普通链接分类不误拦。
+int? jumpListTabIndex(String raw) {
+  final uri = Uri.tryParse(raw.trim());
+  if (uri == null || uri.scheme != 'gitapps' || uri.host != 'tab') {
+    return null;
+  }
+  final name = uri.pathSegments.where((e) => e.isNotEmpty).firstOrNull;
+  return switch (name) {
+    'discover' => 0,
+    'search' => 1,
+    'library' => 2,
+    'settings' => 4,
+    _ => null,
+  };
+}
