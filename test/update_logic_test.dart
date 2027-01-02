@@ -568,14 +568,15 @@ void main() {
       expect(state.hasSelfUpdate, isFalse);
       state.selfUpdateTag = 'v${AppState.selfVersion}-preview';
       expect(state.hasSelfUpdate, isFalse);
-      state.selfUpdateTag = 'v1.4.0-preview';
+      state.selfUpdateTag = 'v0.4.0-preview';
       expect(state.hasSelfUpdate, isFalse);
       // 通道口径：正式版用户不收预发布提示；预览版用户收预发布。
-      state.selfUpdateTag = 'v1.5.0';
+      // Windows 版号 0.5.0：旧版 tag 不亮。
+      state.selfUpdateTag = 'v0.4.0';
       expect(state.hasSelfUpdate, isFalse);
       state.selfUpdateTag = 'v99.0.0-preview';
       expect(state.hasSelfUpdate, AppState.selfIsPreview);
-      state.selfUpdateTag = 'v1.5.2';
+      state.selfUpdateTag = 'v0.4.9';
       expect(state.hasSelfUpdate, isFalse);
       state.selfUpdateTag = 'v${AppState.selfVersion}';
       expect(state.hasSelfUpdate, isFalse);
@@ -1979,10 +1980,8 @@ void main() {
 
       // 停装明示、不拉起安装、提示清掉。
       expect(state.installNotice, contains('低于已装'));
-      expect(calls, [
-        'apkPackageInfo',
-        'exportDownloadedFile',
-      ]); // 停装振动+默认导出 Downloads/GitApps
+      // Windows 无振动：停装只默认导出 Downloads/GitApps。
+      expect(calls, ['apkPackageInfo', 'exportDownloadedFile']);
       expect(state.updateCache['a.b']?.verdict, VersionVerdict.upToDate);
       expect(state.updateCache['a.b']?.assetVersionCode, 90);
       expect(state.apkUpdateBadgeCount, 0);

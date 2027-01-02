@@ -45,8 +45,8 @@ void main() {
       expect(isRateLimitedResponse(500), isFalse);
     });
 
-    test('UA 已升 beta33 且探针 UA 与 Api 同值', () {
-      expect(Api.userAgent, 'GitApps/1.8.0.7 (Windows)');
+    test('UA 为 Windows 版号且探针 UA 与 Api 同值', () {
+      expect(Api.userAgent, 'GitApps/0.5.0 (Windows)');
       expect(routeProbeUserAgent, Api.userAgent);
     });
   });

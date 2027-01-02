@@ -27,6 +27,8 @@ import 'package_cleanup.dart';
 import 'recheck_cache.dart';
 import 'perf.dart';
 import 'platform.dart';
+import 'progressive_loading.dart'
+    show shouldNotifyThrottled, updateCheckNotifyInterval;
 import 'recognition_db.dart';
 import 'recognition_logic.dart';
 import 'recommendation.dart';
@@ -4677,6 +4679,10 @@ class AppState extends ChangeNotifier {
     installedApps = await PlatformBridge.instance.installedApps();
     _detectUninstalls(previousInstalled, installedApps);
     installedLoaded = true;
+    // 列表到手立即通知上屏（渐进加载）：识别库加载/关联/
+    // 本地识别等后续步骤后台补，不再等全部做完才通知。
+    _bumpInstalledRevision();
+    notifyListeners();
     _recognitionDb = await loadRecognitionDb();
     _confirmPendingInstalls();
     await _associateFromDownloadedPackages();
@@ -5469,6 +5475,7 @@ class AppState extends ChangeNotifier {
         // 最长数十秒，应用多时检查像卡死；自身走自更新通道
         // 同步红点，不重复走普通仓库检查。
         var next = 0;
+        DateTime? lastProgressNotify;
         Future<void> worker() async {
           while (next < linked.length) {
             final app = linked[next++];
@@ -5504,6 +5511,17 @@ class AppState extends ChangeNotifier {
               ));
             }
             updateCheckProgress.value = (successes + failures, linked.length);
+            // 增量结果节流通知：查完一个就让角标/列表更新，
+            // 但 800ms 内合并，不逐个全页重建风暴。
+            final notifyNow = DateTime.now();
+            if (shouldNotifyThrottled(
+              lastNotifiedAt: lastProgressNotify,
+              now: notifyNow,
+              interval: updateCheckNotifyInterval,
+            )) {
+              lastProgressNotify = notifyNow;
+              notifyListeners();
+            }
           }
         }
 

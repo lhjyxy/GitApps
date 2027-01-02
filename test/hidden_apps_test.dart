@@ -3,7 +3,7 @@
 /// 恢复显示、持久化与计数一致。
 library;
 
-import 'package:flutter/gestures.dart';
+import 'package:flutter/gestures.dart' show kSecondaryButton;
 import 'package:flutter/widgets.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -162,9 +162,10 @@ void main() {
     expect(find.text('ExampleApp', skipOffstage: false), findsOneWidget);
     expect(find.text('微信', skipOffstage: false), findsNothing);
 
-    // 隐藏不在行面：左滑露出菜单，点选隐藏才弹确认，取消不隐藏。
+    // 隐藏不在行面：Windows 右键菜单点选隐藏才弹确认，取消不隐藏。
     await tester.tap(find.text('ExampleApp'), buttons: kSecondaryButton);
-    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pump();
     await tester.tap(find.text('隐藏').last);
     await tester.pump(const Duration(seconds: 1));
     await tester.pump();
@@ -178,7 +179,8 @@ void main() {
 
     // 确认隐藏后各分区不显示且持久化字段写入。
     await tester.tap(find.text('ExampleApp'), buttons: kSecondaryButton);
-    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pump();
     await tester.tap(find.text('隐藏').last);
     await tester.pump(const Duration(seconds: 1));
     await tester.pump();

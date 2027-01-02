@@ -145,7 +145,7 @@ void main() {
       expect(File('${dir.path}/b.apk').existsSync(), isTrue);
     });
 
-    test('installLocalApk 指纹一致放行；同名记录不匹配不写关联', () async {
+    test('installLocalApk 指纹一致放行校验；Windows 不装 APK 明示保留，同名记录不匹配不写关联', () async {
       final dir = Directory.systemTemp.createTempSync('gitapps-wiring-');
       addTearDown(() => dir.deleteSync(recursive: true));
       final path = '${dir.path}/b.apk';
@@ -169,8 +169,18 @@ void main() {
         'apkVersionCode': 110,
         'time': 1,
       };
-      await expectLater(state.installLocalApk(path), throwsA(isA<ApiException>()));
-      expect(calls, isNot(contains('installApk')));
+      // Windows 定版：签名校验放行后仍不安装 APK，明示包保留。
+      await expectLater(
+        state.installLocalApk(path),
+        throwsA(
+          isA<ApiException>().having(
+            (e) => e.message,
+            'message',
+            contains('Windows 版不安装 APK'),
+          ),
+        ),
+      );
+      expect(installLaunched(calls), isFalse, reason: '$calls');
       expect(state.matches.containsKey('a.b'), isFalse);
       expect(state.installRecords.containsKey('a.b'), isFalse);
       expect(state.pendingInstalls.containsKey('a.b'), isFalse);
@@ -201,7 +211,9 @@ void main() {
         throwsA(isA<ApiException>()),
       );
       expect(prompted, isFalse);
+      // Windows 无静默安装授权环节：校验直通后明示不装 APK。
       expect(calls, isNot(contains('requestInstallPermission')));
+      expect(installLaunched(calls), isFalse, reason: '$calls');
       expect(state.lastSignatureCheck?.allowed, isTrue);
       expect(state.lastSignatureCheck?.detail, 'installedUnreadable');
     });

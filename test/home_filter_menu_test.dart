@@ -45,7 +45,7 @@ void main() {
     expect(src, isNot(contains('AppGlassChip')));
   });
 
-  test('搜索玻璃淡入/设置图标/410/左滑衔接口径', () {
+  test('搜索玻璃淡入/设置图标/410/右键菜单口径', () {
     final pages = File('lib/ui/pages.dart').readAsStringSync();
     expect(pages, contains('GlassSurface('));
     expect(pages, contains('_filterMenuItems'));
@@ -59,9 +59,10 @@ void main() {
     expect(about, contains('showFrame: false'));
     final common = File('lib/ui/common.dart').readAsStringSync();
     expect(common, contains('ClipRRect'));
-    // 设置箭头向右、左滑底色关闭时不画（无蓝色边角）。
+    // 设置箭头向右；Windows 行动作走右键菜单、无左滑拖动。
     expect(common, contains('Glyphs.chevronForward'));
     expect(common, contains('onSecondaryTapDown'));
+    expect(common, isNot(contains('onHorizontalDragUpdate')));
     expect(
       common,
       isNot(

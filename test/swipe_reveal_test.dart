@@ -8,12 +8,13 @@ void main() {
     final installed = File('lib/ui/installed.dart').readAsStringSync();
     final pages = File('lib/ui/pages.dart').readAsStringSync();
     final settings = File('lib/ui/settings_about.dart').readAsStringSync();
-    // 拖动只改偏移露出，执行只在动作点按。
+    // Windows 禁用左滑：右键弹出菜单，执行只在动作点按。
     expect(common, contains('class SwipeRevealActions'));
+    expect(common, contains('onSecondaryTapDown'));
     expect(common, isNot(contains('onHorizontalDragUpdate')));
-    expect(common, contains('a.onPressed'));
+    expect(common, contains('onPressed: a.onPressed'));
     expect(common, contains('右键打开菜单'));
-    // 应用库：分享/隐藏左滑菜单，行面无隐藏/分享钮，顶部提示。
+    // 应用库：分享/隐藏右键菜单，行面无隐藏/分享钮，顶部提示。
     expect(installed, contains('SwipeRevealActions'));
     expect(installed, contains("label: tr('隐藏', 'Hide')"));
     expect(installed, contains('const SwipeHintText()'));
@@ -23,10 +24,10 @@ void main() {
     // 行尾不固定占宽，文字占满（排版占比定版）。
     expect(installed, isNot(contains('width: 96')));
     expect(installed, isNot(contains('width: 156')));
-    // 收藏左滑集成；设置不要左滑菜单（用户定版）。
+    // 收藏右键菜单集成；设置不要行菜单（用户定版）。
     expect(pages, contains('取消收藏'));
     expect(settings, isNot(contains('SwipeRevealActions')));
-    // 圆角统一：左滑整行按卡片圆角裁切，应用库每行四角全圆。
+    // 圆角统一：整行按卡片圆角裁切，应用库每行四角全圆。
     expect(common, contains('ClipRRect'));
     expect(common, contains('BorderRadius.circular(radius)'));
     expect(installed, contains('ItemPosition.startAndEnd'));

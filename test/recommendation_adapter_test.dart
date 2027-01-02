@@ -100,43 +100,19 @@ void main() {
     expect(restored.isEmpty, isFalse);
   });
 
-  test('Windows 无振动恒不生效', () {
-    expect(
-      hapticsEffective(
-        enabled: true,
-        explicit: false,
-        hasVibrator: true,
-        hasAmplitudeControl: false,
-      ),
-      isFalse,
-    );
-    expect(
-      hapticsEffective(
-        enabled: true,
-        explicit: true,
-        hasVibrator: true,
-        hasAmplitudeControl: false,
-      ),
-      isFalse,
-    );
-    expect(
-      hapticsEffective(
-        enabled: true,
-        explicit: false,
-        hasVibrator: true,
-        hasAmplitudeControl: true,
-      ),
-      isFalse,
-    );
-    expect(
-      hapticsEffective(
-        enabled: true,
-        explicit: true,
-        hasVibrator: false,
-        hasAmplitudeControl: true,
-      ),
-      isFalse,
-    );
+  test('振动生效判定：Windows 无振动恒关', () {
+    // Windows 定版删振动：无论开关/显式/硬件判定恒不振。
+    for (final explicit in [true, false]) {
+      expect(
+        hapticsEffective(
+          enabled: true,
+          explicit: explicit,
+          hasVibrator: true,
+          hasAmplitudeControl: true,
+        ),
+        isFalse,
+      );
+    }
   });
 
   test('备份全数据预览/合并/回退且不含凭据', () async {

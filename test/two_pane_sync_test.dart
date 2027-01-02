@@ -98,9 +98,10 @@ void main() {
       return result;
     }
 
+    // Windows 断点：宽 ≥900 且宽>高才分两页。
     expect(await check(const Size(900, 420)), isTrue);
-    expect(await check(const Size(700, 420)), isFalse);
     expect(await check(const Size(899, 420)), isFalse);
+    expect(await check(const Size(700, 420)), isFalse);
     expect(await check(const Size(420, 900)), isFalse);
   });
 }

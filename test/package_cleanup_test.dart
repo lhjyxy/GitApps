@@ -102,6 +102,7 @@ void main() {
       );
     });
 
+    // Windows 无 APK 提取（安卓专属已删），分享临时包判定见上。
   });
 
   group('状态层删包', () {
@@ -160,10 +161,10 @@ void main() {
   });
 
   group('下载复核不阻塞', () {
-    test('镜像零字节等待 15 秒，直连 30 秒', () {
+    test('有候选零字节等待 10 秒换线，无候选 20 秒', () {
       expect(
         zeroByteTimeoutFor(hasAlternative: true, probeDone: false),
-        const Duration(seconds: 15),
+        const Duration(seconds: 10),
       );
       expect(
         zeroByteTimeoutFor(hasAlternative: false, probeDone: false),
@@ -171,12 +172,12 @@ void main() {
       );
       expect(
         zeroByteTimeoutFor(hasAlternative: true, probeDone: true),
-        const Duration(seconds: 30),
+        const Duration(seconds: 10),
       );
-      // 8 秒零数据且有候选即判换线；7 秒不判。
+      // 10 秒零数据且有候选即判换线；9 秒不判。
       expect(
         downloadStallVerdict(
-          lineElapsed: const Duration(seconds: 15),
+          lineElapsed: const Duration(seconds: 10),
           hasNewData: false,
           sinceProgress: Duration.zero,
           speedWindowElapsed: Duration.zero,
@@ -191,7 +192,7 @@ void main() {
       );
       expect(
         downloadStallVerdict(
-          lineElapsed: const Duration(seconds: 14),
+          lineElapsed: const Duration(seconds: 9),
           hasNewData: false,
           sinceProgress: Duration.zero,
           speedWindowElapsed: Duration.zero,

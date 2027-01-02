@@ -33,9 +33,10 @@ void main() {
     expect(fav.contains('TwoPaneSyncRow'), isFalse);
     expect(fav.contains('landscapeTwoPane'), isFalse);
     final main = File('lib/main.dart').readAsStringSync();
-    // 首页/未登录收藏顶栏全宽摊开；登录我的集中第一板块。
-    expect(main.contains('hidden: false'), isTrue);
-    expect(main.contains('SelectionArea'), isTrue);
+    // Windows 固定侧边栏：同一位置未登录收藏、登录换我的。
+    expect(main.contains('state.isLoggedIn'), isTrue);
+    expect(main.contains('ProfilePage(state: state)'), isTrue);
+    expect(main.contains('FavoritesPage('), isTrue);
     final profile = File('lib/ui/profile.dart').readAsStringSync();
     final left = profile.substring(
       profile.indexOf('final leftSlivers'),
@@ -49,12 +50,12 @@ void main() {
     expect(right.contains('SegmentedControl'), isFalse);
   });
 
-  test('主页悬浮翻译进头部行尾不错位，悬浮默认关', () {
+  test('Windows 主页无悬浮翻译层，悬浮开关默认关', () {
     final main = File('lib/main.dart').readAsStringSync();
     final pages = File('lib/ui/pages.dart').readAsStringSync();
-    // 主页按钮随头部行排版，悬浮层排除主页防双份覆盖排序。
+    // Windows 固定侧边栏+命令栏，不接安卓悬浮按钮层；
+    // DiscoverPage 头部行尾插槽保留但主页不传悬浮件。
     expect(main.contains('headerTrailing:'), isFalse);
-    expect(main.contains('Positioned('), isFalse);
     expect(pages.contains('widget.headerTrailing!'), isTrue);
     // 默认关；旧存档已落盘 true 无迁移标记时强制关一次，
     // 标记后用户手动开保留不顶回。

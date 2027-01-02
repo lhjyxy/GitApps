@@ -157,10 +157,8 @@ void main() {
 
   test('源码锁：侧边栏不包悬浮胶囊不封顶居中', () {
     final main = File('lib/main.dart').readAsStringSync();
-    final side = main.substring(
-      main.indexOf('Widget _sideDock('),
-      main.length,
-    );
+    final start = main.indexOf('Widget _sideDock(');
+    final side = main.substring(start); // _sideDock 为文件末尾组件
     expect(side, contains('return NavigationSidebar('));
     expect(side, contains('expanded: sidebarExpanded'));
     expect(side, isNot(contains('LiquidGlass')));

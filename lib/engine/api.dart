@@ -1352,7 +1352,7 @@ class Api {
       '/${Uri.encodeComponent(name)}?page=1&per_page=$releasesPerPage';
 
   /// HTTP 头只允许 ASCII，UA 含中文会 FormatException（预览版3 真机 bug）。
-  static const userAgent = 'GitApps/1.8.0.33 (Windows)';
+  static const userAgent = 'GitApps/0.5.0 (Windows)'; // 与 selfVersion 同步
 
   /// 应用内提 Issue（Issue #10）：已登录单发 POST 官方 API，
   /// 不重试防重复提交；Token 只发 api.github.com。

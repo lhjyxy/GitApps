@@ -17,12 +17,15 @@ void main() {
     expect(src, contains('Glyphs.chevronDown'));
   });
 
-  test('恒定侧边栏默认展开、无标签栏', () {
+  test('Windows 固定侧边栏默认展开、展开态持久化', () {
+    final settings = File('lib/engine/settings.dart').readAsStringSync();
+    expect(settings, contains('this.sidebarExpanded = true'));
     final src = File('lib/main.dart').readAsStringSync();
-    expect(src, contains('sidebarExpanded'));
-    expect(src, contains('sidebarExpanded'));
-    expect(src, isNot(contains('NavigationDock(')));
-    expect(src, isNot(contains('Widget _foot(')));
+    expect(
+      src,
+      contains('bool get _sidebarExpanded => state.settings.sidebarExpanded;'),
+    );
+    expect(src, contains('x.sidebarExpanded = !x.sidebarExpanded'));
   });
 
   test('下载身份绑仓库：只下载一个其余按钮不变下载中', () {
