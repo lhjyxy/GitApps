@@ -1,0 +1,3 @@
+Ketentuan lisensi GitApps (penjelasan Bahasa Indonesia)
+
+Perangkat lunak ini diterbitkan di bawah GNU General Public License versi 3 (GPL-3.0). Anda bebas menjalankan, menyalin, mendistribusikan, dan mengubahnya. Saat mendistribusikan, Anda harus menyediakan kode sumber, mempertahankan pemberitahuan hak cipta dan ketentuan ini, menandai perubahan, dan mematuhi GPL-3.0. Perangkat lunak disediakan tanpa jaminan; penulis tidak bertanggung jawab atas kerugian akibat penggunaan. Terjemahan ini hanya untuk informasi; teks yang berlaku secara hukum adalah teks Inggris GPL-3.0: https://www.gnu.org/licenses/gpl-3.0.html

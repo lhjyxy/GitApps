@@ -112,6 +112,92 @@ class DownloadCancelToken {
   }
 }
 
+/// 响应体 capped reader（官方 StreamController 背压转发）：
+/// 下游 pause（await-for 体内 await sink.flush 写盘）时
+/// onPause 真暂停上游订阅，socket 停读、队列不无界堆
+/// 运存；resume 时恢复并重新武装 idle 计时（慢盘 flush
+/// 期间不误判无数据超时）。total 总时限照常计时封顶。
+/// idle/total 任一超时取消上游订阅真断开，错误上抛。
+Stream<List<int>> downloadBodyStream(
+  Stream<List<int>> source, {
+  required Duration idle,
+  required Duration total,
+}) {
+  late StreamController<List<int>> controller;
+  StreamSubscription<List<int>>? sub;
+  Timer? idleTimer;
+  Timer? totalTimer;
+  var finished = false;
+
+  void cleanup() {
+    idleTimer?.cancel();
+    totalTimer?.cancel();
+  }
+
+  void fail(Object error) {
+    if (finished) return;
+    finished = true;
+    cleanup();
+    final s = sub;
+    sub = null;
+    s?.cancel();
+    if (!controller.isClosed) {
+      controller.addError(error);
+      controller.close();
+    }
+  }
+
+  void armIdle() {
+    idleTimer?.cancel();
+    idleTimer = Timer(
+      idle,
+      () => fail(TimeoutException('download body idle timeout', idle)),
+    );
+  }
+
+  controller = StreamController<List<int>>(
+    onListen: () {
+      totalTimer = Timer(
+        total,
+        () => fail(TimeoutException('download body total timeout', total)),
+      );
+      armIdle();
+      sub = source.listen(
+        (chunk) {
+          armIdle();
+          if (!finished && !controller.isClosed) controller.add(chunk);
+        },
+        onError: fail,
+        onDone: () {
+          if (finished) return;
+          finished = true;
+          cleanup();
+          if (!controller.isClosed) controller.close();
+        },
+      );
+    },
+    onPause: () {
+      // 背压透传：下游写盘跟不上时停读上游；idle 计时
+      // 同步暂停，resume 后重新武装，不误杀慢盘。
+      idleTimer?.cancel();
+      sub?.pause();
+    },
+    onResume: () {
+      if (finished) return;
+      armIdle();
+      sub?.resume();
+    },
+    onCancel: () async {
+      finished = true;
+      cleanup();
+      final s = sub;
+      sub = null;
+      await s?.cancel();
+    },
+  );
+  return controller.stream;
+}
+
 /// 线程状态（真实 worker 状态，非动画猜测）：下载中 /
 /// 重试退避或限流冷却 / 等待领块（尾部帮工待命）/ 完成。
 enum DownloadThreadStatus { downloading, retrying, waiting, done }
@@ -146,7 +232,12 @@ class DownloadThreadProgress {
 /// 尾块再切分点（work stealing）：在飞块剩余超过
 /// [minTailSplitBytes] 时，空闲线程切走后一半并行补齐；
 /// 返回原线程应停下的绝对字节偏移（不含），不可切返回 null。
-const minTailSplitBytes = 256 * 1024;
+// 门槛须远小于典型块大小（256KB）：旧值与块大小相等，
+// 块收到任意字节后剩余 <256KB 永远切不动，空闲线程
+// 只能待命看慢尾拖满看门狗 60 秒（2027-01-01 反馈
+// 「快完成卡一分钟」根因）。64KB 起切、帮工至少领
+// 32KB，尾部可反复切分并行补齐。
+const minTailSplitBytes = 64 * 1024;
 int? tailSplitPoint({
   required int chunkStart,
   required int chunkEnd,
@@ -856,7 +947,15 @@ DownloadStall downloadStallVerdict({
         ? DownloadStall.zeroByte
         : DownloadStall.none;
   }
-  if (sinceProgress >= stallTimeout) return DownloadStall.noProgress;
+  // 尾部（剩余 <=1MB）无新字节 5 秒即判停滞换线续传
+  // （用户定版：10 秒都偏长），不等满 60 秒看门狗。
+  final effectiveStall =
+      (remainingBytes > 0 && remainingBytes <= 1024 * 1024)
+      ? (stallTimeout < const Duration(seconds: 5)
+            ? stallTimeout
+            : const Duration(seconds: 5))
+      : stallTimeout;
+  if (sinceProgress >= effectiveStall) return DownloadStall.noProgress;
   final windowMs = speedWindowElapsed.inMilliseconds;
   final slowElapsed = slowWindowElapsed ?? speedWindowElapsed;
   final slowMs = slowElapsed.inMilliseconds;
@@ -921,7 +1020,14 @@ Duration zeroByteTimeoutFor({
   final lo = isDirect ? 15.0 : 8.0;
   final hi = isDirect ? 45.0 : 25.0;
   final probeSec = base.clamp(lo, hi).round();
-  return Duration(seconds: probeDone ? probeSec * 2 : probeSec);
+  final adaptive = probeDone ? probeSec * 2 : probeSec;
+  // 用户定版：有候选线路时 10 秒无数据直接换下一条，
+  // 不在死线上干等（探针/正文同口径）；无候选保留
+  // 自适应长等，换无可换不误杀慢线。
+  if (hasAlternative && adaptive > 10) {
+    return const Duration(seconds: 10);
+  }
+  return Duration(seconds: adaptive);
 }
 
 /// 是否官方直连地址（github.com / githubusercontent）。
@@ -933,17 +1039,16 @@ bool isDirectDownloadUrl(String url) {
 }
 
 /// 竞速选线（参考 aria2 多源/迅雷多资源/Happy Eyeballs
-/// 并行建连只学思路）：直连+镜像共 10 条同时下 128KB
-/// 真实分片测速，限时 2.5 秒快速出结果，最快做多线程
+/// 并行建连只学思路）：直连+镜像共 10 条同时下 64KB
+/// 真实分片测速，限时 2 秒快速出结果，最快做多线程
 /// 主力、其余按速度作备选，胜出分片复用进首分片不浪费。
 const raceLineCount = 10;
-const raceChunkBytes = 128 * 1024;
+const raceChunkBytes = 64 * 1024;
 
-/// 竞速硬上限：大陆慢镜像首字节+128KB 常超 2.5 秒，
-/// 旧上限把慢但能下的线路全淘汰、已完成结果还被
-/// Future.wait 超时整批丢弃。现上限 4 秒且够数/够快
-/// 提前出结果，慢线不拖死已完成结果。
-const raceTimeout = Duration(milliseconds: 4000);
+/// 竞速硬上限（用户定版缩短）：2 秒选最快主力尽快进
+/// 多线程，竞速小片同步减到 64KB；够数/够快提前出
+/// 结果，慢线不拖死已完成结果，未完成线仍作备选轮换。
+const raceTimeout = Duration(milliseconds: 2000);
 
 /// 竞速单节点实时进度：10 个节点固定 10 小条，每条是
 /// 该节点独立进度条（已收字节/竞速分片 128KB），与
@@ -969,6 +1074,18 @@ class RaceLineProgress {
       );
 }
 
+/// 强 ETag 归一（纯函数）：去引号；弱 ETag（W/ 前缀）与
+/// 空值返回空——弱 ETag 只保证语义等价、字节可不同，
+/// 不能锚定续传/种子身份，也不能作 If-Range 校验器。
+String strongEtagValue(String raw) {
+  var etag = raw.trim();
+  if (etag.startsWith('W/') || etag.startsWith('w/')) return '';
+  if (etag.length >= 2 && etag.startsWith('"') && etag.endsWith('"')) {
+    etag = etag.substring(1, etag.length - 1);
+  }
+  return etag;
+}
+
 class RaceResult {
   const RaceResult(
     this.url,
@@ -977,6 +1094,7 @@ class RaceResult {
     this.rangeEnd = -1,
     this.rangeTotal = 0,
     this.statusCode = 0,
+    this.etag = '',
   });
   final String url;
   final int bps;
@@ -989,12 +1107,31 @@ class RaceResult {
   final int rangeTotal;
   final int statusCode;
 
+  /// 竞速响应 ETag（原样，强弱判定在 seedUsable 内做）。
+  final String etag;
+
   /// seed 可否覆盖续传前缀（纯逻辑可单测）：必须 206、
   /// Content-Range 从 0 起且 end 覆盖全部 seed 字节、
   /// total 与期望一致（已知时）、APK 时 zip 头 PK。
   /// 200 整文件响应/范围对不上/网页字节一律不覆盖。
-  bool seedUsable({required int expectedSize, required bool isApk}) {
+  bool seedUsable({
+    required int expectedSize,
+    required bool isApk,
+    String expectedDigest = '',
+    String probeEtag = '',
+  }) {
     if (statusCode != 206 || bytes.isEmpty) return false;
+    // 身份锚定：无 digest 且种子 ETag 与当前线路探针强
+    // ETag 对不上（或任一缺失/弱 ETag）不复用——同大小
+    // 不同内容的前缀拼进去无从校验。有 digest 时最终哈希
+    // 强校验兜底，拼错必被拦截换线。
+    if (expectedDigest.trim().isEmpty) {
+      final seedEtag = strongEtagValue(etag);
+      final lineEtag = strongEtagValue(probeEtag);
+      if (seedEtag.isEmpty || lineEtag.isEmpty || seedEtag != lineEtag) {
+        return false;
+      }
+    }
     if (rangeEnd < bytes.length - 1) return false;
     if (expectedSize > 0 && rangeTotal > 0 && rangeTotal != expectedSize) {
       return false;
@@ -1112,13 +1249,13 @@ class DownloadEngine {
   /// 空闲回收，不改建连超时与并发上限。
   static const clientIdleTimeout = Duration(seconds: 90);
 
-  /// 尾块停滞重开时限：比普通块短，但放宽到 15s，
+  /// 尾块停滞重开时限：尾部 5s 无新字节判停滞换线（用户定版连 10s 都偏长），
   /// 避免尾部好线路只是短暂未响应就被误杀换节点。
-  static const tailIdleTimeout = Duration(seconds: 15);
+  static const tailIdleTimeout = Duration(seconds: 5);
 
-  /// 整线停滞换线：已有数据后 45s 无任何新字节，才放弃
+  /// 整线停滞换线：已有数据后 60s 无任何新字节，才放弃
   /// 本线路切下一条；短暂未响应先等好线路恢复，真卡死
-  /// 仍会在 45s 后换线，不会无限等。
+  /// 仍会在 60s 后换线，不会无限等。
   static const stallSwitchTimeout = Duration(seconds: 60);
 
   /// 低速假活窗口（curl --speed-time/aria2
@@ -1140,7 +1277,7 @@ class DownloadEngine {
   /// 探针零响应切源时限：一条线路开始后 20 秒探针仍无
   /// 响应，才放弃该线路切下一个镜像源（直连不通时不
   /// 白等太久才走镜像）。
-  static const zeroByteSwitchTimeout = Duration(seconds: 20);
+  static const zeroByteSwitchTimeout = Duration(seconds: 10);
 
   /// 探针已通、正文零数据切源时限：镜像冷回源大文件
   /// （如 Godot 100MB）首字节可能要等上游拉取，探针
@@ -1169,7 +1306,7 @@ class DownloadEngine {
   /// 重建连接把切镜像拖到几十秒后。
   bool _lineDead = false;
   DownloadStall _lineDeadStall = DownloadStall.none;
-  int _lineDeadZeroByteSeconds = 20;
+  int _lineDeadZeroByteSeconds = 10;
 
   String get _lineDeadMessage => switch (_lineDeadStall) {
     DownloadStall.noProgress => tr(
@@ -1581,7 +1718,7 @@ class DownloadEngine {
     var tripped = false;
     _lineDead = false;
     _lineDeadStall = DownloadStall.none;
-    _lineDeadZeroByteSeconds = 20;
+    _lineDeadZeroByteSeconds = 10;
     final startedAt = DateTime.now();
     var zeroByteStartedAt = startedAt;
     // 本轮新字节计数（tracker.roundBytes）：续传时
@@ -1884,6 +2021,7 @@ class DownloadEngine {
               rangeEnd: rangeEnd,
               rangeTotal: rangeTotal,
               statusCode: response.statusCode,
+              etag: response.headers.value(HttpHeaders.etagHeader) ?? '',
             ),
           );
         }
@@ -2017,7 +2155,13 @@ class DownloadEngine {
     // 种子是同一文件前缀：胜出线失败换备选线时仍可复用
     // （严格复验 206/总长/zip 头不变，最终 digest 兜底），
     // 不因换线把竞速字节整份丢弃重下。
-    if (seed != null && seed.seedUsable(expectedSize: total, isApk: isApk)) {
+    if (seed != null &&
+        seed.seedUsable(
+          expectedSize: total,
+          isApk: isApk,
+          expectedDigest: expectedDigest,
+          probeEtag: probe.etag,
+        )) {
       try {
         final firstPart = File(
           segmented ? '${dest.path}.part0' : '${dest.path}.part',
@@ -2057,6 +2201,7 @@ class DownloadEngine {
         tracker,
         workers: workers,
         wantHash: _isSha256Digest(expectedDigest),
+        etag: probe.etag,
       );
       try {
         try {
@@ -2091,10 +2236,10 @@ class DownloadEngine {
         await _writeMeta(dest, url, total, probe, [
           (start: 0, end: total - 1),
         ], expectedDigest);
-        await _single(url, dest, total, tracker);
+        await _single(url, dest, total, tracker, etag: probe.etag);
       }
     } else {
-      await _single(url, dest, total, tracker);
+      await _single(url, dest, total, tracker, etag: probe.etag);
     }
     final length = await dest.length();
     // 校验前先发 progress 状态：大小/zip 头/digest 校验
@@ -2380,6 +2525,7 @@ class DownloadEngine {
     HttpClient client,
     String url, {
     String? range,
+    String ifRangeEtag = '',
     Duration timeout = idleTimeout,
   }) async {
     var current = url;
@@ -2401,6 +2547,15 @@ class DownloadEngine {
       request.headers.set(HttpHeaders.acceptEncodingHeader, 'identity');
       if (range != null) {
         request.headers.set(HttpHeaders.rangeHeader, range);
+        // If-Range：探针强 ETag 锚定内容身份，文件在续传
+        // 期间被换掉时服务器回 200 整包而非 206 拼接段，
+        // 上层按 Range 被忽略处置（分片淘汰/单连接截断
+        // 重下），绝不把新旧字节拼成坏包。弱 ETag 不作
+        // 校验器（RFC 要求强校验器）。
+        final strong = strongEtagValue(ifRangeEtag);
+        if (strong.isNotEmpty) {
+          request.headers.set(HttpHeaders.ifRangeHeader, '"$strong"');
+        }
       }
       final response = await _closeRequestWithAbort(request, timeout);
       final status = response.statusCode;
@@ -2474,70 +2629,13 @@ class DownloadEngine {
     }
   }
 
-  /// 响应体 capped reader：idle（无数据）与总时限双
-  /// 上限，任一超时取消订阅真断开（不只是抛错后任由
-  /// 正文继续灌），错误以 TimeoutException 上抛。
+  /// 响应体 capped reader：见 [downloadBodyStream]
+  /// （背压 onPause/onResume 透传上游 + idle/total 双上限）。
   Stream<List<int>> _bodyStream(
     HttpClientResponse response, {
     required Duration idle,
     required Duration total,
-  }) {
-    late StreamController<List<int>> controller;
-    StreamSubscription<List<int>>? sub;
-    Timer? idleTimer;
-    Timer? totalTimer;
-    void cleanup() {
-      idleTimer?.cancel();
-      totalTimer?.cancel();
-    }
-
-    void fail(Object error) {
-      cleanup();
-      final s = sub;
-      sub = null;
-      s?.cancel();
-      if (!controller.isClosed) {
-        controller.addError(error);
-        controller.close();
-      }
-    }
-
-    controller = StreamController<List<int>>(
-      onListen: () {
-        totalTimer = Timer(
-          total,
-          () => fail(TimeoutException('download body total timeout', total)),
-        );
-        void armIdle() {
-          idleTimer?.cancel();
-          idleTimer = Timer(
-            idle,
-            () => fail(TimeoutException('download body idle timeout', idle)),
-          );
-        }
-
-        armIdle();
-        sub = response.listen(
-          (chunk) {
-            armIdle();
-            if (!controller.isClosed) controller.add(chunk);
-          },
-          onError: fail,
-          onDone: () {
-            cleanup();
-            if (!controller.isClosed) controller.close();
-          },
-        );
-      },
-      onCancel: () async {
-        cleanup();
-        final s = sub;
-        sub = null;
-        await s?.cancel();
-      },
-    );
-    return controller.stream;
-  }
+  }) => downloadBodyStream(response, idle: idle, total: total);
 
   /// 探针重试：瞬时错误（连接重置/协议异常/镜像 502/503/504）
   /// 退避重试至多 3 次，不让一次抖动误杀整条线路；连接被拒绝/
@@ -2701,6 +2799,7 @@ class DownloadEngine {
     _ProgressTracker tracker, {
     required int workers,
     required bool wantHash,
+    String etag = '',
   }) async {
     // 尾块再切分会新增块：三表可增长，块 id 即下标，
     // 合并时按 start 排序（切分块插在原块之后）。
@@ -2844,11 +2943,11 @@ class DownloadEngine {
             for (final id in inFlightChunks) {
               final remaining =
                   effectiveEnd(id) - segments[id].start + 1 - received[id];
-              // 已被切分封顶的块不得再切：多个待命 worker
-              // 同切一块会生成重叠帮工区间、合并拼错包
-              // （16 线程开满后待命者多，此竞态必现）。
+              // 已封顶块可再切：新切点在旧 cap 之内、帮工
+              // 接管 [split, 旧cap)，原线程 cap 同步下移，
+              // 区间不重叠；切分认领同步完成（先改 cap 再
+              // await），多待命 worker 不会同切重叠区间。
               if (!tailSplitDisabled &&
-                  !caps.containsKey(id) &&
                   remaining > stealRemaining &&
                   tailSplitPoint(
                         chunkStart: segments[id].start,
@@ -2868,6 +2967,7 @@ class DownloadEngine {
               )!;
               final newPart = File('${dest.path}.part${nextPartFileId++}');
               final stealEnd = effectiveEnd(stealFrom);
+              final previousCap = caps[stealFrom];
               // 先封顶原块再 await 删残留：删文件让出事件
               // 循环期间原块 worker 若越过 split 继续下，
               // 新块再从 split 下会与原块重叠、合并大小
@@ -2886,7 +2986,13 @@ class DownloadEngine {
                 residualCleared = false;
               }
               if (!residualCleared) {
-                caps.remove(stealFrom);
+                // 恢复切分前 cap（再切分时旧 cap 不能丢，
+                // 否则原块越界与已存在帮工块重叠）。
+                if (previousCap == null) {
+                  caps.remove(stealFrom);
+                } else {
+                  caps[stealFrom] = previousCap;
+                }
                 tailSplitDisabled = true;
                 thread.status = DownloadThreadStatus.waiting;
                 await Future<void>.delayed(const Duration(milliseconds: 250));
@@ -2924,9 +3030,16 @@ class DownloadEngine {
               },
               () => failed,
               client: client,
+              etag: etag,
               // 尾部判定：只剩最后几块时本块就是尾巴，
               // 停滞快速重开、不退避（见 _segmentWithRetry）。
-              isTail: () => remainingChunks() <= 2,
+              isTail: () =>
+                  remainingChunks() <= 2 ||
+                  (total > 0 &&
+                      total - downloaded <=
+                          (total ~/ 20 > 1024 * 1024
+                              ? total ~/ 20
+                              : 1024 * 1024)),
               capEndExclusive: () => caps[i],
               onRetry: () {
                 thread.status = DownloadThreadStatus.retrying;
@@ -3117,6 +3230,7 @@ class DownloadEngine {
     void Function(int received) onReceived,
     bool Function() siblingFailed, {
     HttpClient? client,
+    String etag = '',
     bool Function()? isTail,
     int? Function()? capEndExclusive,
     void Function()? onRetry,
@@ -3147,15 +3261,15 @@ class DownloadEngine {
           part,
           onReceived,
           client: client,
-          // 尾块停滞 15 秒重开连接，普通块 35 秒；好线路
-          // 短暂未响应先恢复，不频繁换节点。尾块单次尝试
-          // 总时限 25 秒：滴漏保活的慢尾不无限拖，重开后
+          // 尾块停滞 5 秒重开连接（用户定版：10 秒都偏长），普通块 35 秒。尾块单次
+          // 尝试总时限 8 秒：滴漏保活的慢尾不无限拖，重开后
           // 从已下偏移续请（帮工切分同时并行补齐）。
           idle: tail ? tailIdleTimeout : idleTimeout,
           bodyTotal: tail
-              ? const Duration(seconds: 25)
+              ? const Duration(seconds: 8)
               : segmentBodyTotalTimeout,
           capEndExclusive: capEndExclusive,
+          etag: etag,
         );
         if (splitStopped) {
           // 正文只读到切分点，连接不可复用，关掉重建。
@@ -3228,6 +3342,7 @@ class DownloadEngine {
     File part,
     void Function(int received) onReceived, {
     required HttpClient client,
+    String etag = '',
     Duration idle = idleTimeout,
     Duration bodyTotal = segmentBodyTotalTimeout,
     int? Function()? capEndExclusive,
@@ -3252,6 +3367,7 @@ class DownloadEngine {
       client,
       url,
       range: 'bytes=${segment.start + have}-$requestEnd',
+      ifRangeEtag: etag,
     );
     if (response.statusCode == 200) {
       // Range 被忽略：整文件正文绝不拼进分片。起点 0
@@ -3325,8 +3441,9 @@ class DownloadEngine {
     String url,
     File dest,
     int total,
-    _ProgressTracker tracker,
-  ) async {
+    _ProgressTracker tracker, {
+    String etag = '',
+  }) async {
     final part = File('${dest.path}.part');
     // 单连接真实快照：只有一条线程，UI 明示单连接。
     var singleStatus = DownloadThreadStatus.downloading;
@@ -3347,7 +3464,13 @@ class DownloadEngine {
       try {
         // 总长未知时以 206 Content-Range 学到的总长为准
         // 判完成，不再「下到任意字节就算成功」放行截断文件。
-        final learned = await _fetchSingle(url, part, total, tracker);
+        final learned = await _fetchSingle(
+          url,
+          part,
+          total,
+          tracker,
+          etag: etag,
+        );
         final effective = total > 0 ? total : learned;
         final len = await part.exists() ? await part.length() : 0;
         if (effective <= 0 ? len > 0 : len == effective) {
@@ -3402,8 +3525,9 @@ class DownloadEngine {
     String url,
     File part,
     int total,
-    _ProgressTracker tracker,
-  ) async {
+    _ProgressTracker tracker, {
+    String etag = '',
+  }) async {
     var have = await part.exists() ? await part.length() : 0;
     if (exceedsUnknownTotalCap(knownTotal: total, bytes: have)) {
       // 已有 .part 已越未知总长硬上限：不动它，判本线
@@ -3440,6 +3564,7 @@ class DownloadEngine {
           client,
           url,
           range: (have > 0 || received206) ? 'bytes=$have-' : null,
+          ifRangeEtag: etag,
         );
         if (response.statusCode == 416) {
           final starTotal = _parseUnsatisfiableTotal(

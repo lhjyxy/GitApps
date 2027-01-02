@@ -1,0 +1,3 @@
+GitApps-licentievoorwaarden (Nederlandse uitleg)
+
+Deze software wordt uitgebracht onder de GNU General Public License versie 3 (GPL-3.0). U mag haar vrij uitvoeren, kopiëren, verspreiden en wijzigen. Bij verspreiding moet u de broncode leveren, copyrightvermeldingen en deze voorwaarden behouden, wijzigingen aangeven en de GPL-3.0 naleven. De software wordt zonder garantie geleverd; de auteurs zijn niet aansprakelijk voor schade door gebruik. Deze vertaling is alleen informatief; juridisch geldig is de Engelse GPL-3.0-tekst: https://www.gnu.org/licenses/gpl-3.0.html

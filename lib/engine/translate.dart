@@ -293,10 +293,12 @@ class TranslateCancelToken {
 }
 
 /// 翻译引擎 id（设置页顺序/开关真配置用，顺序即默认链顺序）。
+/// 有道旧端点返回 HTML、微软令牌端点 404（实测死线），
+/// 已移出默认链：默认翻译不再逐段白等两个死源。实现与
+/// 标签保留，用户手动把它们排进顺序仍可尝试（端点恢复
+/// 时不用等发版），见 [allTranslateEngines]。
 const defaultTranslateEngineOrder = <String>[
   'bing',
-  'youdao',
-  'microsoft',
   'google',
   'mozhi',
   'simply',
@@ -306,10 +308,73 @@ const defaultTranslateEngineOrder = <String>[
   // 不硬开为首选；设置里可关。
   'volcano',
   'transmart',
+  'lingva',
 ];
 
 /// 观察节点：未真机验证不作首选，靠兜底成功记录升权。
-const observationTranslateEngines = <String>{'volcano', 'transmart'};
+const observationTranslateEngines = <String>{'volcano', 'transmart', 'lingva'};
+
+/// 已失效死线引擎：不在默认链，用户手动排序才进链。
+const deadTranslateEngines = <String>{'youdao', 'microsoft'};
+
+/// 全部已知引擎（默认链 + 死线）：存档/导入校验用它，
+/// 手动排过的死线不被构造器过滤掉；补齐只补默认链。
+const allTranslateEngines = <String>[
+  ...defaultTranslateEngineOrder,
+  'youdao',
+  'microsoft',
+];
+
+/// 旧版默认/推荐顺序（含死线）：老用户存档顺序等于它们
+/// 时视为未手动调过，自动迁到新默认链，不继续白等死源。
+const legacyDefaultTranslateOrders = <List<String>>[
+  [
+    'bing',
+    'youdao',
+    'microsoft',
+    'google',
+    'mozhi',
+    'simply',
+    'mymemory',
+    'volcano',
+    'transmart',
+    'lingva',
+  ],
+  [
+    'microsoft',
+    'google',
+    'bing',
+    'mozhi',
+    'simply',
+    'mymemory',
+    'youdao',
+    'volcano',
+    'transmart',
+    'lingva',
+  ],
+  [
+    'google',
+    'microsoft',
+    'mozhi',
+    'simply',
+    'bing',
+    'mymemory',
+    'youdao',
+    'volcano',
+    'transmart',
+    'lingva',
+  ],
+];
+
+bool isLegacyDefaultTranslateOrder(List<String> order) =>
+    legacyDefaultTranslateOrders.any(
+      (legacy) =>
+          legacy.length == order.length &&
+          List.generate(
+            legacy.length,
+            (i) => legacy[i] == order[i],
+          ).every((e) => e),
+    );
 
 /// 已失效死线（研究报告实测）：永不入池。
 const deadTranslateEndpoints = <String>{
@@ -319,14 +384,16 @@ const deadTranslateEndpoints = <String>{
 
 Map<String, String> get translateEngineLabels => <String, String>{
   'bing': tr('必应翻译', 'Bing Translator'),
-  'youdao': tr('有道翻译', 'Youdao Translate'),
-  'microsoft': tr('微软翻译', 'Microsoft Translator'),
+  'youdao': tr('有道翻译（已失效）', 'Youdao Translate (dead)'),
+  'microsoft': tr('微软翻译（已失效）', 'Microsoft Translator (dead)'),
   'google': tr('Google 翻译', 'Google Translate'),
   'mozhi': 'Mozhi',
   'simply': 'SimplyTranslate',
   'mymemory': 'MyMemory',
   'volcano': tr('火山翻译（观察）', 'Volcano Translate (watch)'),
   'transmart': tr('腾讯 TranSmart（观察）', 'Tencent TranSmart (watch)'),
+  'lingva': 'Lingva（观察）',
+  'ai': tr('自定义 AI 翻译', 'Custom AI translation'),
 };
 
 Map<String, String> get translateEngineNotes => <String, String>{
@@ -362,11 +429,11 @@ Map<String, String> get translateEngineNotes => <String, String>{
   ),
 };
 
-/// 翻译目标语言选项（auto=跟随母语/系统语种，不跟随界面语种：
-/// 切界面英文、母语中文时中文仍不译）。标签用母语名，
-/// 哪个国家的人都能认出自己的语言。
+/// 翻译目标语言选项（auto=跟随界面语言，用户定版更正：
+/// 界面设英语简介就译英语，不再按母语/系统译回中文）。
+/// 标签用母语名，哪个国家的人都能认出自己的语言。
 Map<String, String> get translateTargetOptions => <String, String>{
-  'auto': tr('跟随母语/系统（自动）', 'Follow native language / system (Auto)'),
+  'auto': tr('跟随界面语言（自动）', 'Follow interface language (Auto)'),
   'zh-CN': '简体中文',
   'zh-TW': '繁體中文',
   'en': 'English',
@@ -393,11 +460,11 @@ Map<String, String> get translateTargetOptions => <String, String>{
   'ms': 'Bahasa Melayu',
 };
 
-/// 解析实际目标语种：显式选择优先；auto 时跟随母语（系统语种），
-/// 不跟随界面语种——不翻译母语（用户定版：切界面英文、母语中文
-/// 时中文内容仍不译，英文内容译回中文）。系统语种映射：繁体地区
-/// →繁體，其余支持语种直达；系统语种不支持时回落界面语种，
-/// 再不支持回落 English，保证各国用户都有可用目标。
+/// 解析实际目标语种：显式选择优先；auto 跟随界面语言
+/// （用户定版更正，取代旧跟随母语口径）：界面英语→en、
+/// 简体→zh-CN、繁體→zh-TW、其它支持语种直达；界面为
+/// system/不支持时回落系统语种，再不支持回落 English。
+/// 缓存键含目标语种、目标变化清缓存（Translator.configure）。
 String resolveTranslateTarget(
   String setting,
   String uiLanguage,
@@ -407,6 +474,9 @@ String resolveTranslateTarget(
   if (setting != 'auto' && translateTargetOptions.containsKey(setting)) {
     return setting;
   }
+  final ui = uiLanguage.trim();
+  if (ui == 'zh') return 'zh-CN';
+  if (translateTargetOptions.containsKey(ui)) return ui;
   final code = systemLanguageCode.toLowerCase();
   if (code == 'zh') {
     return const {'TW', 'HK', 'MO'}.contains(systemCountryCode.toUpperCase())
@@ -414,9 +484,6 @@ String resolveTranslateTarget(
         : 'zh-CN';
   }
   if (translateTargetOptions.containsKey(code)) return code;
-  // 系统语种不支持：回落界面语种（简体界面→zh-CN）。
-  if (uiLanguage == 'zh') return 'zh-CN';
-  if (translateTargetOptions.containsKey(uiLanguage)) return uiLanguage;
   return 'en';
 }
 
@@ -424,31 +491,29 @@ String resolveTranslateTarget(
 List<String> recommendedTranslateEngineOrder(String target) {
   if (target.startsWith('zh')) return List.of(defaultTranslateEngineOrder);
   if (target == 'ja' || target == 'ko') {
-    // 日韩：微软/Google 质量与可达性优先；有道仅中文源时可用排最后。
+    // 日韩：Google/必应质量与可达性优先（微软/有道死线已移出）。
     return [
-      'microsoft',
       'google',
       'bing',
       'mozhi',
       'simply',
       'mymemory',
-      'youdao',
       'volcano',
       'transmart',
+      'lingva',
     ];
   }
   // 英/德/法/西/葡/俄/阿/印/印尼/越/泰：国际多语种引擎优先，
   // 国内引擎（必应国内站/有道）对这些语向帮助小，靠后/跳过不白等。
   return [
     'google',
-    'microsoft',
     'mozhi',
     'simply',
     'bing',
     'mymemory',
-    'youdao',
     'volcano',
     'transmart',
+    'lingva',
   ];
 }
 
@@ -459,7 +524,8 @@ bool isDefaultTranslateOrder(List<String> order) {
       List.generate(a.length, (i) => a[i] == order[i]).every((e) => e);
   return eq(defaultTranslateEngineOrder) ||
       eq(recommendedTranslateEngineOrder('ja')) ||
-      eq(recommendedTranslateEngineOrder('en'));
+      eq(recommendedTranslateEngineOrder('en')) ||
+      isLegacyDefaultTranslateOrder(order);
 }
 
 /// 按配置解析实际引擎链：顺序去重补齐、去掉已关闭的。
@@ -475,7 +541,7 @@ List<String> resolveTranslateEngines(
   final seen = <String>{};
   return [
     for (final id in [...effective, ...defaultTranslateEngineOrder])
-      if (defaultTranslateEngineOrder.contains(id) &&
+      if (allTranslateEngines.contains(id) &&
           seen.add(id) &&
           !disabled.contains(id))
         id,
@@ -754,7 +820,7 @@ Duration translateCircuitCooldown(int consecutiveFail) {
 /// 自然分到不同节点，不再全挤首选单节点串行排队。
 String pickTranslateNode(List<String> ordered, Map<String, int> inUse) {
   final live = ordered
-      .where((id) => !observationTranslateEngines.contains(id))
+      .where((id) => id != 'ai' && !observationTranslateEngines.contains(id))
       .toList();
   final pool = live.isEmpty ? ordered : live;
   var best = pool.first;
@@ -823,7 +889,7 @@ class Translator {
 
   final HttpClient _client = HttpClient()
     ..connectionTimeout = const Duration(seconds: 10)
-    ..userAgent = 'GitApps/1.8.0.7 (Android)';
+    ..userAgent = 'GitApps/1.8.0.33 (Android)';
 
   /// 内存缓存（LRU，上限 2000 条）：原文 -> 译文。网页导航/按钮
   /// 等重复文案跨页复用，不重复联网；旧上限 300 条整页翻译一轮
@@ -1006,12 +1072,24 @@ class Translator {
   /// 失败节点本轮跳过并记熔断；全失败回退原顺序不阻断。
   Future<List<String>> _preProbe(List<String> ordered) async {
     final candidates = ordered
-        .where((id) => !observationTranslateEngines.contains(id))
+        .where((id) => id != 'ai' && !observationTranslateEngines.contains(id))
         .take(4)
         .toList();
     if (candidates.length < 2) return ordered;
     final now = DateTime.now();
+    // 有健康缓存跳探活（结构性提速）：近期连续成功且成功率
+    // 高的节点不再每轮探活抢带宽/拖首译，健康度本身就是
+    // 探活证据；无健康记录或近期失败才探。
+    bool healthyCached(String id) {
+      final h = _nodeHealth[id];
+      return h != null &&
+          h.consecutiveSuccess >= 2 &&
+          h.successRate >= 0.8 &&
+          h.consecutiveFail == 0;
+    }
+
     final stale = candidates.where((id) {
+      if (healthyCached(id)) return false;
       final c = _probeCache[id];
       return c == null || now.difference(c.at) > _probeCacheTtl;
     }).toList();
@@ -1041,7 +1119,7 @@ class Translator {
       }
     }
     final reachable = candidates
-        .where((id) => _probeCache[id]?.ok ?? true)
+        .where((id) => healthyCached(id) || (_probeCache[id]?.ok ?? true))
         .toList();
     if (reachable.isEmpty) return ordered;
     final rest = ordered.where((id) => !reachable.contains(id)).toList();
@@ -1152,11 +1230,9 @@ class Translator {
     final pending = _probeInFlight;
     if (pending != null) return pending;
     final future = () async {
-      final enabled = resolveTranslateEngines(
-        _order,
-        _disabled,
-        _target,
-      ).where((id) => !(id == 'youdao' && _target == 'zh-TW')).toList();
+      final enabled = resolveTranslateEngines(_order, _disabled, _target)
+          .where((id) => id != 'ai' && !(id == 'youdao' && _target == 'zh-TW'))
+          .toList();
       if (enabled.isEmpty) return <String, int>{};
       // 探针源语与目标错开：译中文用英文探针，其余用中文探针
       // （有道中文源语向也能测，不合语向的引擎如实测不通靠后）。
@@ -1211,11 +1287,22 @@ class Translator {
     'mymemory': _myMemory,
     'volcano': _volcano,
     'transmart': _transmart,
+    'lingva': _lingva,
+    'ai': _ai,
   };
 
   List<String> _order = List.of(defaultTranslateEngineOrder);
   List<String> _disabled = const [];
   String _target = 'zh-CN';
+  bool _aiEnabled = false;
+  String _aiBaseUrl = '';
+  String _aiModel = '';
+  String _aiKey = '';
+  bool get aiConfigured =>
+      _aiEnabled &&
+      _aiBaseUrl.isNotEmpty &&
+      _aiModel.isNotEmpty &&
+      _aiKey.isNotEmpty;
 
   /// 当前实际目标语种（设置 auto 已在状态层解析为具体语种）。
   String get target => _target;
@@ -1236,11 +1323,27 @@ class Translator {
     List<String> order,
     List<String> disabled, {
     String target = 'zh-CN',
+    bool aiEnabled = false,
+    String aiBaseUrl = '',
+    String aiModel = '',
+    String aiKey = '',
   }) {
+    final aiChanged =
+        _aiEnabled != aiEnabled ||
+        _aiBaseUrl != aiBaseUrl ||
+        _aiModel != aiModel ||
+        _aiKey != aiKey;
+    _aiEnabled = aiEnabled;
+    _aiBaseUrl = aiBaseUrl.trim();
+    _aiModel = aiModel.trim();
+    _aiKey = aiKey;
+    if (aiChanged) {
+      _engineCooldownUntil.remove('ai');
+    }
     final targetChanged = _target != target;
     final chainChanged =
         !_sameIds(_order, order) || !_sameIds(_disabled, disabled);
-    if (!targetChanged && !chainChanged) return;
+    if (!targetChanged && !chainChanged && !aiChanged) return;
     _order = List.of(order);
     _disabled = List.of(disabled);
     _target = target;
@@ -1614,11 +1717,14 @@ class Translator {
   }) async {
     final errors = <String>[];
     final runners = _runners();
-    final enabled = resolveTranslateEngines(
-      _order,
-      _disabled,
-      to,
-    ).where((id) => !(id == 'youdao' && to == 'zh-TW')).toList();
+    final enabled = [
+      ...resolveTranslateEngines(
+        _order,
+        _disabled,
+        to,
+      ).where((id) => !(id == 'youdao' && to == 'zh-TW')),
+      if (aiConfigured) 'ai',
+    ];
     if (enabled.isEmpty) {
       throw TranslateException(
         tr(
@@ -1705,6 +1811,7 @@ class Translator {
     // 任务不竞速省免费额度。观察节点不参与竞速抢跑。
     if (priority >= 2 &&
         ordered.length >= 2 &&
+        ordered[1] != 'ai' &&
         !observationTranslateEngines.contains(ordered[1])) {
       final raceToken = TranslateCancelToken();
       token.onCancel(raceToken.cancel);
@@ -1933,6 +2040,103 @@ class Translator {
     headers.forEach(request.headers.set);
     request.write(body);
     return _sendCapped(request, token, deadlineAt);
+  }
+
+  /// Lingva 公共实例（免费免注册观察档，链尾兜底）。
+  Future<String> _lingva(
+    String text,
+    String target,
+    TranslateCancelToken token,
+  ) async {
+    const hosts = [
+      'lingva.ml',
+      'translate.plausibility.cloud',
+      'lingva.thedaviddelta.com',
+    ];
+    // 分片不截断：旧实现超 500 字直接 substring 截掉后半，
+    // 长简介/更新日志译文静默缺尾。按 500 字分片逐片译后拼接。
+    final parts = <String>[];
+    for (final chunk in chunkText(text, 500)) {
+      if (token.isCancelled) throw TranslateCancelledException();
+      Object? last;
+      String? done;
+      for (final host in hosts) {
+        try {
+          final uri = Uri.https(
+            host,
+            '/api/v1/auto/$target/${Uri.encodeComponent(chunk)}',
+          );
+          final decoded = jsonDecode(await _getJson(uri, token));
+          final out = decoded is Map ? decoded['translation'] as String? : null;
+          if (out != null && out.trim().isNotEmpty) {
+            done = out;
+            break;
+          }
+          throw TranslateException(tr('响应为空', 'Empty response'));
+        } catch (e) {
+          if (e is TranslateCancelledException) rethrow;
+          last = e;
+        }
+      }
+      if (done == null) {
+        throw last ?? TranslateException(tr('响应为空', 'Empty response'));
+      }
+      parts.add(done);
+    }
+    return parts.join('\n');
+  }
+
+  /// 自定义 AI 翻译（OpenAI 兼容 chat/completions，Issue #9）。
+  /// 默认关、用户自填 base_url/模型/密钥；密钥只经 Authorization
+  /// 发往用户填的端点，不进日志/备份。http 明文端点系统默认拦截，
+  /// 设置页明示。
+  Future<String> _ai(
+    String text,
+    String target,
+    TranslateCancelToken token,
+  ) async {
+    if (!aiConfigured) {
+      throw TranslateException(
+        tr('自定义 AI 未配置完整', 'Custom AI not fully configured'),
+      );
+    }
+    var base = _aiBaseUrl.replaceAll(RegExp(r'/+$'), '');
+    final uri = Uri.parse(
+      base.endsWith('/chat/completions') ? base : '$base/chat/completions',
+    );
+    final body = jsonEncode({
+      'model': _aiModel,
+      'messages': [
+        {
+          'role': 'system',
+          'content':
+              'You are a translator. Translate the user text into language code $target. Output only the translation, no explanation.',
+        },
+        {'role': 'user', 'content': text},
+      ],
+      'temperature': 0,
+    });
+    final raw = await _post(
+      uri,
+      body,
+      'application/json',
+      headers: {'Authorization': 'Bearer $_aiKey'},
+      token: token,
+    );
+    final decoded = jsonDecode(raw);
+    String? out;
+    if (decoded is Map &&
+        decoded['choices'] is List &&
+        (decoded['choices'] as List).isNotEmpty) {
+      final first = (decoded['choices'] as List).first;
+      if (first is Map && first['message'] is Map) {
+        out = (first['message'] as Map)['content'] as String?;
+      }
+    }
+    if (out == null || out.trim().isEmpty) {
+      throw TranslateException(tr('响应为空', 'Empty response'));
+    }
+    return out.trim();
   }
 
   /// 取必应会话（缓存 10 分钟、并发只发一次请求）。

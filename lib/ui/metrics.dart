@@ -39,3 +39,19 @@ abstract final class AppListMetrics {
   static const double leadingSlot = 48;
   static const double leadingGap = 12;
 }
+
+/// 页面左右边距：与 prism ListInsets.margin 同值同线，
+/// 卡片/列表/标题/按钮组共用，禁止左12右16漂移。
+abstract final class AppPageMetrics {
+  static const double horizontal = 12;
+}
+
+/// 图标光学重心微调（24网格单位，随尺寸等比缩放）：
+/// 播放三角左胖右尖右移；星标/下载底部重上移；
+/// 爱心上部重下移与星标下载同列对齐。
+abstract final class AppOpticalOffset {
+  static const double playDx = 0.7;
+  static const double starDy = -0.5;
+  static const double downloadDy = -0.35;
+  static const double heartDy = 0.35;
+}

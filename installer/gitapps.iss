@@ -29,7 +29,7 @@ DefaultDirName={autopf}\{#AppName}
 DefaultGroupName={#AppName}
 DisableProgramGroupPage=yes
 AllowNoIcons=yes
-LicenseFile=..\LICENSE
+; 条款随安装语言切换：见 [Languages] 各行 LicenseFile（中文向导中文条款、英文向导英文 GPL 原文）
 OutputDir=..\dist
 OutputBaseFilename=GitApps-Setup-{#AppVersion}
 SetupIconFile=..\windows\runner\resources\app_icon.ico
@@ -38,6 +38,7 @@ UninstallDisplayName={#AppName}
 Compression=lzma2/ultra64
 SolidCompression=yes
 WizardStyle=modern
+ShowLanguageDialog=yes
 ; 装到 Program Files 需要管理员；协议写 HKLM 同理
 PrivilegesRequired=admin
 ; x64compatible（Inno 6.3+）：x64 Windows 原生 + ARM64 Windows 11 x64 仿真都放行；
@@ -52,9 +53,33 @@ RestartApplications=no
 ; 不签名：不设 SignTool
 
 [Languages]
-; Inno Setup 6 官方不带简体中文，语言文件随仓 vendored（MIT，见 ChineseSimplified-LICENSE.txt）
-Name: "chinesesimplified"; MessagesFile: "ChineseSimplified.isl"
-Name: "english"; MessagesFile: "compiler:Default.isl"
+; 与软件内 24 种界面语言一致（lib/engine/l10n.dart）；官方 isl 随 Inno 6.5+ 编译器，
+; 非官方 7 种 vendored 于 lang\（jrsoftware/issrc Unofficial，印地/孟加拉为旧版译文）；
+; 条款逐语言 LicenseFile，译文仅供参考、GPL-3.0 英文原文具法律效力
+Name: "chinesesimplified"; MessagesFile: "compiler:Languages\ChineseSimplified.isl"; LicenseFile: "License.zh-CN.txt"
+Name: "chinesetraditional"; MessagesFile: "compiler:Languages\ChineseTraditional.isl"; LicenseFile: "licenses\License.zh-TW.txt"
+Name: "english"; MessagesFile: "compiler:Default.isl"; LicenseFile: "..\LICENSE"
+Name: "japanese"; MessagesFile: "compiler:Languages\Japanese.isl"; LicenseFile: "licenses\License.ja.txt"
+Name: "korean"; MessagesFile: "compiler:Languages\Korean.isl"; LicenseFile: "licenses\License.ko.txt"
+Name: "german"; MessagesFile: "compiler:Languages\German.isl"; LicenseFile: "licenses\License.de.txt"
+Name: "french"; MessagesFile: "compiler:Languages\French.isl"; LicenseFile: "licenses\License.fr.txt"
+Name: "spanish"; MessagesFile: "compiler:Languages\Spanish.isl"; LicenseFile: "licenses\License.es.txt"
+Name: "portuguese"; MessagesFile: "compiler:Languages\BrazilianPortuguese.isl"; LicenseFile: "licenses\License.pt.txt"
+Name: "russian"; MessagesFile: "compiler:Languages\Russian.isl"; LicenseFile: "licenses\License.ru.txt"
+Name: "arabic"; MessagesFile: "compiler:Languages\Arabic.isl"; LicenseFile: "licenses\License.ar.txt"
+Name: "hindi"; MessagesFile: "lang\Hindi.isl"; LicenseFile: "licenses\License.hi.txt"
+Name: "indonesian"; MessagesFile: "lang\Indonesian.isl"; LicenseFile: "licenses\License.id.txt"
+Name: "vietnamese"; MessagesFile: "lang\Vietnamese.isl"; LicenseFile: "licenses\License.vi.txt"
+Name: "thai"; MessagesFile: "compiler:Languages\Thai.isl"; LicenseFile: "licenses\License.th.txt"
+Name: "italian"; MessagesFile: "compiler:Languages\Italian.isl"; LicenseFile: "licenses\License.it.txt"
+Name: "dutch"; MessagesFile: "compiler:Languages\Dutch.isl"; LicenseFile: "licenses\License.nl.txt"
+Name: "polish"; MessagesFile: "compiler:Languages\Polish.isl"; LicenseFile: "licenses\License.pl.txt"
+Name: "turkish"; MessagesFile: "compiler:Languages\Turkish.isl"; LicenseFile: "licenses\License.tr.txt"
+Name: "ukrainian"; MessagesFile: "compiler:Languages\Ukrainian.isl"; LicenseFile: "licenses\License.uk.txt"
+Name: "farsi"; MessagesFile: "lang\Farsi.isl"; LicenseFile: "licenses\License.fa.txt"
+Name: "urdu"; MessagesFile: "lang\Urdu.isl"; LicenseFile: "licenses\License.ur.txt"
+Name: "bengali"; MessagesFile: "lang\Bengali.isl"; LicenseFile: "licenses\License.bn.txt"
+Name: "malaysian"; MessagesFile: "lang\Malaysian.isl"; LicenseFile: "licenses\License.ms.txt"
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: checkedonce

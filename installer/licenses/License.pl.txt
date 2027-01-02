@@ -1,0 +1,3 @@
+Warunki licencji GitApps (wyjaśnienie po polsku)
+
+To oprogramowanie jest publikowane na licencji GNU General Public License w wersji 3 (GPL-3.0). Możesz je swobodnie uruchamiać, kopiować, rozpowszechniać i modyfikować. Rozpowszechniając, musisz udostępnić kod źródłowy, zachować informacje o prawach autorskich i niniejsze warunki, oznaczyć zmiany i przestrzegać GPL-3.0. Oprogramowanie jest dostarczane bez gwarancji; autorzy nie odpowiadają za szkody wynikające z użytkowania. To tłumaczenie ma charakter informacyjny; prawnie wiążący jest angielski tekst GPL-3.0: https://www.gnu.org/licenses/gpl-3.0.html

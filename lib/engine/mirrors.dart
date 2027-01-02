@@ -19,7 +19,46 @@ import 'l10n.dart';
 import 'models.dart';
 import 'perf.dart';
 
-List<Mirror> get builtinMirrors => <Mirror>[
+/// 内置镜像目录缓存：旧 getter 每访问重建 151 个 Mirror
+/// （含 tr 本地化），resolveMirrors 逐 id 调 mirrorById
+/// 即 O(n²) 构造（约 2.3 万/轮）。现按语言版本缓存单例：
+/// region/note 随界面语种与运行时译文变化，故缓存键 =
+/// L10n.effective + L10n.revision（切语言/译文批量到达
+/// 时 revision 递增自动重建），语义与旧 getter 一致。
+/// 返回不可变列表，调用方不得原地增删（旧代码均只读/
+/// 拷贝后排序，审计已核）。
+List<Mirror>? _builtinMirrorsCache;
+String _builtinMirrorsCacheKey = '';
+
+List<Mirror> get builtinMirrors {
+  final key = '${L10n.effective}|${L10n.revision.value}';
+  final cached = _builtinMirrorsCache;
+  if (cached != null && _builtinMirrorsCacheKey == key) return cached;
+  final built = List<Mirror>.unmodifiable(_buildBuiltinMirrors());
+  _builtinMirrorsCache = built;
+  _builtinMirrorsCacheKey = key;
+  _builtinMirrorByIdCache = {for (final m in built) m.id: m};
+  _builtinMirrorTemplatesCache = {for (final m in built) m.urlTemplate};
+  return built;
+}
+
+/// 内置镜像 id → Mirror 索引（与 [builtinMirrors] 同缓存
+/// 世代，O(1) 查；mirrorById/resolveMirrors 不再线性扫
+/// + 逐次重建目录）。
+Map<String, Mirror> _builtinMirrorByIdCache = const {};
+Map<String, Mirror> get builtinMirrorById {
+  builtinMirrors; // 触发按语言版本刷新缓存世代
+  return _builtinMirrorByIdCache;
+}
+
+/// 内置镜像模板集（判「是否内置模板」O(1)，替代 any 线性扫）。
+Set<String> _builtinMirrorTemplatesCache = const {};
+Set<String> get builtinMirrorTemplates {
+  builtinMirrors;
+  return _builtinMirrorTemplatesCache;
+}
+
+List<Mirror> _buildBuiltinMirrors() => <Mirror>[
   Mirror(
     id: 'edgeone_gh_proxy_org',
     name: 'edgeone.gh-proxy.org',
@@ -1904,7 +1943,7 @@ class CustomMirror {
     // 自定义 id 与内置重名一律拒绝：mirrorById 先查内置，
     // 重名自定义会被内置遮蔽（开关/顺序指向的不是用户
     // 填的模板），导入包也可借内置 id 冒充官方线路。
-    if (builtinMirrors.any((m) => m.id == id)) return null;
+    if (builtinMirrorById.containsKey(id)) return null;
     if (!isValidMirrorTemplate(template) || isBannedMirrorTemplate(template)) {
       return null;
     }
@@ -1934,7 +1973,7 @@ void syncCustomMirrors(List<CustomMirror> mirrors) {
   // 注册表入口同样拒绝与内置重名的自定义 id（不经
   // fromJson 直接构造/旧存档恢复的条目也不得遮蔽内置），
   // 自定义之间重名只保留第一条，防顺序/开关指向歧义。
-  final builtinIds = {for (final m in builtinMirrors) m.id};
+  final builtinIds = builtinMirrorById.keys.toSet();
   final seen = <String>{};
   customMirrorRegistry = List.unmodifiable([
     for (final m in mirrors)
@@ -2098,9 +2137,8 @@ void restoreWatchProbeStreaksJson(Map<String, dynamic> json) {
 }
 
 Mirror? mirrorById(String id) {
-  for (final m in builtinMirrors) {
-    if (m.id == id) return m;
-  }
+  final builtin = builtinMirrorById[id];
+  if (builtin != null) return builtin;
   for (final m in customMirrorRegistry) {
     if (m.id == id) return m.toMirror();
   }
@@ -2233,6 +2271,8 @@ String routeBucketKey(String transport, String operator) {
       return 'cellular:${op.isEmpty ? 'unknown' : op}';
     case 'other':
       return 'other';
+    case 'offline':
+      return 'offline';
     default:
       return 'unknown';
   }
@@ -2465,11 +2505,33 @@ List<Mirror> sortMirrorsByLatency(List<Mirror> mirrors) {
   return [for (final e in indexed) e.$2];
 }
 
+/// 复制下载链接弹窗的镜像候选（纯逻辑可单测）：按历史
+/// 延迟三档+吞吐评分（[sortMirrorsByLatency]，即测速排序）
+/// 取前 [limit] 条下载镜像，逐条以模板改写资产原始直链；
+/// 与原始直链相同或互相重复的改写结果去重，不带 Token
+/// （改写只拼模板与原始直链）。原始直链由调用方置顶。
+List<({Mirror mirror, String url, int? latencyMs})> topMirrorDownloadLinks(
+  String assetUrl,
+  List<Mirror> mirrors, {
+  int limit = 10,
+}) {
+  final seen = <String>{assetUrl};
+  final out = <({Mirror mirror, String url, int? latencyMs})>[];
+  for (final m in sortMirrorsByLatency(mirrors)) {
+    if (!m.supportsDownload) continue;
+    final url = m.apply(assetUrl);
+    if (!seen.add(url)) continue;
+    out.add((mirror: m, url: url, latencyMs: effectiveRouteLatencyMs(m.id)));
+    if (out.length >= limit) break;
+  }
+  return out;
+}
+
 /// 探针请求 UA：与 Api.userAgent 同值。api.dart 反向依赖
 /// mirrors/accelerator，本文件直引 Api 会成循环依赖，故在此
 /// 存同值常量供镜像/加速探针共用；升版本号改 Api.userAgent
 /// 时须同步改这里（translate.dart 的 UA 同理）。
-const routeProbeUserAgent = 'GitApps/1.8.0.7 (Windows)';
+const routeProbeUserAgent = 'GitApps/1.8.0.33 (Windows)';
 
 /// 探针判通判据（镜像/加速共用）：仅 HTTP 200/206 且响应
 /// 不是 text/html 才算通。旧判据只排除 403/429/5xx，404/

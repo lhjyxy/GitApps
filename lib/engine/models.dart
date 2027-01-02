@@ -260,6 +260,17 @@ class ReleaseAsset {
   bool get isApk => name.toLowerCase().endsWith('.apk');
 }
 
+/// 资产原始下载直链：只认 http(s) 的 browser_download_url 原样，
+/// 不做镜像改写、不拼 Token；无有效直链返回空，界面不显示复制入口。
+String assetDirectLink(ReleaseAsset asset) {
+  final url = asset.url.trim();
+  final uri = Uri.tryParse(url);
+  if (uri == null || (uri.scheme != 'https' && uri.scheme != 'http')) {
+    return '';
+  }
+  return url;
+}
+
 class Release {
   const Release({
     required this.tag,

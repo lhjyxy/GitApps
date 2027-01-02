@@ -1,0 +1,3 @@
+Condizioni di licenza GitApps (spiegazione in italiano)
+
+Questo software è pubblicato con la GNU General Public License versione 3 (GPL-3.0). Puoi eseguirlo, copiarlo, distribuirlo e modificarlo liberamente. Distribuendolo devi fornire il codice sorgente, mantenere gli avvisi di copyright e queste condizioni, indicare le modifiche e rispettare la GPL-3.0. Il software è fornito senza garanzia; gli autori non sono responsabili dei danni derivanti dall'uso. Questa traduzione è solo informativa; il testo legalmente valido è quello inglese della GPL-3.0: https://www.gnu.org/licenses/gpl-3.0.html

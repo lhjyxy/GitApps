@@ -1,4 +1,6 @@
 // GitApps · 作者 lhjyxy99（雪鉴憬潜）· github.com/lhjyxy
+/// 网站数据优先（1.8.0.27）：公开只读先走 github.com 网站
+/// 数据，API 只作补缺加速层，网站可用不发 API。
 /// P1 GitHub 公开只读请求：星标者/关注者/贡献者、Issues、评论、
 /// 安全公告、许可证、语言占比、README。
 ///
@@ -27,6 +29,7 @@ import 'api.dart';
 import 'github_models.dart';
 import 'l10n.dart';
 import 'models.dart';
+import 'web_data.dart';
 
 /// 一页列表结果：[items] 为过滤/解析后的条目，[rawCount] 为
 /// 服务端原始页条数（过滤 PR、跳过畸形元素之前），[hasMore]
@@ -173,6 +176,115 @@ List<({String tag, int downloads})> parseWebReleaseDownloads(String html) {
   return (tag: Uri.decodeComponent(tag), body: body);
 }
 
+String _htmlText(String html) => html
+    .replaceAll(RegExp(r'<[^>]+>'), ' ')
+    .replaceAll('&amp;', '&')
+    .replaceAll('&lt;', '<')
+    .replaceAll('&gt;', '>')
+    .replaceAll('&quot;', '"')
+    .replaceAll('&#39;', "'")
+    .replaceAll(RegExp(r'\s+'), ' ')
+    .trim();
+
+/// 网页问题列表解析（403 限流兜底）：issues 页锚点
+/// href="/o/r/issues/N" + 标题文本；内嵌 JSON
+/// {"number":N,"title":"..."} 形态一并认。只取本仓
+/// 链接、按编号去重，不编造作者/时间。
+List<GhIssue> parseWebIssues(
+  String html, {
+  required String owner,
+  required String repo,
+  String state = 'open',
+}) {
+  final found = <int, String>{};
+  final anchor = RegExp(
+    'href="/${RegExp.escape(owner)}/${RegExp.escape(repo)}/issues/(\\d+)"[^>]*>([\\s\\S]*?)</a>',
+    caseSensitive: false,
+  );
+  for (final m in anchor.allMatches(html)) {
+    final number = int.tryParse(m.group(1)!) ?? 0;
+    final title = _htmlText(m.group(2)!);
+    if (number <= 0 || title.isEmpty) continue;
+    // 同编号多锚点（评论数/标签）取最长标题。
+    if (title.length > (found[number]?.length ?? 0)) found[number] = title;
+  }
+  if (found.isEmpty) {
+    for (final m in RegExp(
+      r'"number"\s*:\s*(\d+)\s*,\s*"title"\s*:\s*"((?:[^"\\]|\\.)*)"',
+    ).allMatches(html)) {
+      final number = int.tryParse(m.group(1)!) ?? 0;
+      var title = m.group(2)!;
+      try {
+        title = jsonDecode('"$title"') as String;
+      } catch (_) {}
+      if (number > 0 && title.trim().isNotEmpty) {
+        found.putIfAbsent(number, () => title.trim());
+      }
+    }
+  }
+  final numbers = found.keys.toList()..sort((a, b) => b.compareTo(a));
+  return [
+    for (final n in numbers.take(30))
+      GhIssue(
+        number: n,
+        title: found[n]!,
+        state: state == 'all' ? 'open' : state,
+        htmlUrl: 'https://github.com/$owner/$repo/issues/$n',
+      ),
+  ];
+}
+
+/// 网页问题评论解析：markdown-body 块文本（去标签）。
+/// 首块常为问题正文，一并返回不冒充评论作者。
+List<GhComment> parseWebIssueComments(String html) {
+  final bodies = <String>[];
+  for (final m in RegExp(
+    r'<div[^>]*class="[^"]*markdown-body[^"]*"[^>]*>([\s\S]*?)</div>\s*</div>',
+  ).allMatches(html)) {
+    final text = _htmlText(m.group(1)!);
+    if (text.isNotEmpty && !bodies.contains(text)) bodies.add(text);
+  }
+  return [
+    for (var i = 0; i < bodies.length && i < 30; i++)
+      GhComment(id: i + 1, body: bodies[i]),
+  ];
+}
+
+/// 网页安全公告解析：GHSA 编号锚点 + 摘要文本。
+List<GhAdvisory> parseWebAdvisories(
+  String html, {
+  required String owner,
+  required String repo,
+}) {
+  final found = <String, String>{};
+  for (final m in RegExp(
+    'href="/${RegExp.escape(owner)}/${RegExp.escape(repo)}/security/advisories/(GHSA-[A-Za-z0-9-]+)"[^>]*>([\\s\\S]*?)</a>',
+    caseSensitive: false,
+  ).allMatches(html)) {
+    final id = m.group(1)!;
+    final summary = _htmlText(m.group(2)!);
+    if (summary.length > (found[id]?.length ?? 0)) found[id] = summary;
+  }
+  return [
+    for (final e in found.entries.take(30))
+      GhAdvisory(
+        ghsaId: e.key,
+        summary: e.value,
+        htmlUrl: 'https://github.com/$owner/$repo/security/advisories/${e.key}',
+      ),
+  ];
+}
+
+/// 网页许可证名解析：仓库页「GPL-3.0 license」类文本。
+String parseWebLicenseName(String html) {
+  final m = RegExp(
+    r'([A-Za-z0-9][A-Za-z0-9 .+-]{1,40}?)\s+license',
+    caseSensitive: false,
+  ).firstMatch(_htmlText(html));
+  final name = m?.group(1)?.trim() ?? '';
+  return name.length <= 40 ? name : '';
+}
+
 class GithubRead {
   GithubRead._()
     : _fetch = Api.instance.githubGetText,
@@ -187,7 +299,10 @@ class GithubRead {
     Future<String> Function(String url)? fetchRaw,
     Future<String> Function(String url)? fetchWeb,
   }) : _fetchRaw = fetchRaw ?? _defaultFetchRaw,
-       _fetchWeb = fetchWeb ?? _defaultFetchWeb;
+       // 测试未注入网站取数时立即失败走 API 注入，不打真网络。
+       _fetchWeb =
+           fetchWeb ??
+           ((_) async => throw ApiException('web not injected in test'));
 
   static final GithubRead instance = GithubRead._();
 
@@ -200,21 +315,23 @@ class GithubRead {
   /// API 限流（匿名共享出口配额耗尽）时用网站数据，
   /// 已登录也不把令牌发给镜像。
   static Future<String> _defaultFetchWeb(String url) async {
-    final accelerated = Accelerator.instance.webUrl(url);
-    try {
-      return await httpGetTextCapped(
-        accelerated,
-        timeout: const Duration(seconds: 25),
-        maxBytes: 4 * 1024 * 1024,
-      );
-    } catch (_) {
-      if (accelerated == url) rethrow;
-      return httpGetTextCapped(
-        url,
-        timeout: const Duration(seconds: 25),
-        maxBytes: 4 * 1024 * 1024,
-      );
+    // 逐条换线：任一线路回 410/403/5xx/超时只淘汰该线，
+    // 继续下一条加速线，最后直连；全部失败才抛最后错误
+    // （作者主页 410 死页根因：旧口径只试一条线+直连）。
+    final attempts = Accelerator.instance.dataWebAttemptUrls(url);
+    Object? lastError;
+    for (final attempt in attempts) {
+      try {
+        return await httpGetTextCapped(
+          attempt,
+          timeout: const Duration(seconds: 15),
+          maxBytes: 4 * 1024 * 1024,
+        );
+      } catch (e) {
+        lastError = e;
+      }
     }
+    throw lastError ?? ApiException(tr('网络连接失败', 'Network failed'));
   }
 
   String _webRepo(String owner, String repo) =>
@@ -232,6 +349,15 @@ class GithubRead {
 
   @visibleForTesting
   void clearCacheForTest() => _cache.clear();
+
+  /// 测试把缓存整体做旧（过期缓存限流兜底单测）。
+  @visibleForTesting
+  void ageCacheForTest(Duration age) {
+    for (final k in _cache.keys.toList()) {
+      final v = _cache[k]!;
+      _cache[k] = (at: v.at.subtract(age), text: v.text, ttl: v.ttl);
+    }
+  }
 
   /// raw 正文默认通道：现有 Accelerator.rawUrl 改写（加速
   /// 开关/镜像禁用自动生效）+ httpGetTextCapped（真截止+
@@ -277,8 +403,24 @@ class GithubRead {
         // 缓存坏体逐出，落到下面真重取，不把错误粘住。
       }
     }
-    // 失败直接抛、绝不入缓存：下次进页真重试。
-    final text = await _fetch(path);
+    // 过期缓存留作限流兜底：配额耗尽时给旧数据不白屏
+    // （与搜索侧 stale 口径一致）；其他失败仍真抛。
+    final stale = hit;
+    final String text;
+    try {
+      text = await _fetch(path);
+    } on ApiException catch (e) {
+      if (e.rateLimited && stale != null) {
+        try {
+          final result = parse(stale.text);
+          _cache[path] = stale;
+          return result;
+        } catch (_) {
+          // 过期缓存也是坏体：抛原始限流错。
+        }
+      }
+      rethrow;
+    }
     if (text.trim().isEmpty) {
       // 204 空体：空状态，不缓存（下次仍真取，不粘空结果）。
       return parse(text);
@@ -354,7 +496,17 @@ class GithubRead {
   /// 52 周真实数据）。官方计算中回 202 空体：返回空
   /// 列表且不缓存，下次再取；全零也按无数据返回空，
   /// UI 不画假曲线。
-  Future<List<int>> commitActivity(String owner, String repo) async {
+  Future<List<int>> commitActivity(String owner, String repo) {
+    return webFirstThenApi(
+      web: () async => parseWebCommitActivity(
+        await _fetchWeb('${_webRepo(owner, repo)}/graphs/commit-activity'),
+      ),
+      api: () => _commitActivityApi(owner, repo),
+      usable: (v) => v.isNotEmpty,
+    );
+  }
+
+  Future<List<int>> _commitActivityApi(String owner, String repo) async {
     // 两路并行竞速（优化：旧串行重试 3 次+延时，慢网
     // 整组曲线等到超时判暂无数据）：commit_activity 与
     // participation 同时取，先到非空者胜；都空/失败才
@@ -424,20 +576,14 @@ class GithubRead {
   /// 全零（近一年无新增）抛错不缓存，下次真重试。
   static const starHistoryWeeks = 52;
 
-  Future<List<int>> starHistory(String owner, String repo) async {
-    try {
-      return await _starHistoryWindow(owner, repo);
-    } catch (_) {
-      // 网页端兜底：graphs 数据 JSON 同形解析，不留无数据。
-      try {
-        final web = parseWebCommitActivity(
-          await _fetchWeb('${_webRepo(owner, repo)}/graphs/stargazers'),
-        );
-        if (web.isNotEmpty) return web;
-      } catch (_) {}
-      await Future<void>.delayed(const Duration(seconds: 2));
-      return _starHistoryWindow(owner, repo);
-    }
+  Future<List<int>> starHistory(String owner, String repo) {
+    return webFirstThenApi(
+      web: () async => parseWebCommitActivity(
+        await _fetchWeb('${_webRepo(owner, repo)}/graphs/stargazers'),
+      ),
+      api: () => _starHistoryWindow(owner, repo),
+      usable: (v) => v.isNotEmpty,
+    );
   }
 
   Future<List<int>> _starHistoryWindow(String owner, String repo) async {
@@ -479,15 +625,13 @@ class GithubRead {
     String owner,
     String repo,
   ) async {
-    try {
-      return await _releaseDownloadsApi(owner, repo);
-    } catch (_) {
-      final web = parseWebReleaseDownloads(
+    return webFirstThenApi(
+      web: () async => parseWebReleaseDownloads(
         await _fetchWeb('${_webRepo(owner, repo)}/releases'),
-      );
-      if (web.isNotEmpty) return web;
-      rethrow;
-    }
+      ),
+      api: () => _releaseDownloadsApi(owner, repo),
+      usable: (v) => v.isNotEmpty,
+    );
   }
 
   Future<List<({String tag, int downloads})>> _releaseDownloadsApi(
@@ -523,15 +667,13 @@ class GithubRead {
     String owner,
     String repo,
   ) async {
-    try {
-      return await _latestReleaseNotesApi(owner, repo);
-    } catch (_) {
-      final web = parseWebReleaseNotes(
+    return webFirstThenApi<({String tag, String body})?>(
+      web: () async => parseWebReleaseNotes(
         await _fetchWeb('${_webRepo(owner, repo)}/releases/latest'),
-      );
-      if (web != null) return web;
-      rethrow;
-    }
+      ),
+      api: () => _latestReleaseNotesApi(owner, repo),
+      usable: (v) => v != null && v.body.isNotEmpty,
+    ).then((v) => v!);
   }
 
   Future<({String tag, String body})> _latestReleaseNotesApi(
@@ -551,9 +693,82 @@ class GithubRead {
     }, ttl: const Duration(hours: 3));
   }
 
+  /// 最新版资产清单（名称/大小/下载量）：与
+  /// [latestReleaseNotes] 同一 path（releases?per_page=1），
+  /// 缓存按 path 共享，两块同开只发一次请求不增配额。
+  Future<List<({String name, int size, int downloads})>> latestReleaseAssets(
+    String owner,
+    String repo,
+  ) async {
+    // 网站优先：releases 页资产直链解析名称，大小/下载量
+    // 网页无可靠值如实 0；网站无资产才走 API 补缺。
+    return webFirstThenApi(
+      web: () async {
+        final html = await _fetchWeb('${_webRepo(owner, repo)}/releases');
+        final names = <String>{};
+        for (final m in RegExp(
+          r'/releases/download/[^"/]+/([^"/]+)',
+        ).allMatches(html)) {
+          names.add(Uri.decodeComponent(m.group(1)!));
+        }
+        return [
+          for (final name in names.take(20))
+            (name: name, size: 0, downloads: 0),
+        ];
+      },
+      api: () => _latestReleaseAssetsApi(owner, repo),
+      usable: (v) => v.isNotEmpty,
+    );
+  }
+
+  Future<List<({String name, int size, int downloads})>>
+  _latestReleaseAssetsApi(String owner, String repo) {
+    return _getParsed('${_repo(owner, repo)}/releases?per_page=1&page=1', (
+      text,
+    ) {
+      if (text.trim().isEmpty) return const [];
+      final raw = _listOf(text);
+      if (raw.maps.isEmpty) return const [];
+      final assets = raw.maps.first['assets'];
+      if (assets is! List) return const [];
+      return [
+        for (final a in assets)
+          if (safeMap(a) case final am?)
+            (
+              name: safeStr(am['name']),
+              size: safeInt(am['size']),
+              downloads: safeInt(am['download_count']),
+            ),
+      ].where((e) => e.name.isNotEmpty).toList();
+    }, ttl: const Duration(hours: 3));
+  }
+
   /// 语言占比（官方 languages 字节数算百分比），
-  /// 降序前 4，缓存 7 天。
+  /// 降序前 4 + 其余合并「其他」一段，合计恒为 100%：
+  /// 条形图按段归一满宽，文字百分比与条长同口径，
+  /// 不再出现前 4 合计不到 100、条却撑满的对不上。
+  /// 缓存 7 天。
   Future<List<({String name, double pct})>> languageShares(
+    String owner,
+    String repo,
+  ) {
+    return webFirstThenApi(
+      web: () async {
+        final web = parseWebLanguages(await _fetchWeb(_webRepo(owner, repo)));
+        if (web.isEmpty) return const <({String name, double pct})>[];
+        final top = web.take(4).toList();
+        final restPct = 100 - top.fold(0.0, (a, e) => a + e.percent);
+        return [
+          for (final e in top) (name: e.name, pct: e.percent / 100),
+          if (restPct > 0.1) (name: tr('其他', 'Other'), pct: restPct / 100),
+        ];
+      },
+      api: () => _languageSharesApi(owner, repo),
+      usable: (v) => v.isNotEmpty,
+    );
+  }
+
+  Future<List<({String name, double pct})>> _languageSharesApi(
     String owner,
     String repo,
   ) async {
@@ -567,16 +782,23 @@ class GithubRead {
         ]..sort((a, b) => b.bytes.compareTo(a.bytes));
         final total = entries.fold(0, (a, e) => a + e.bytes);
         if (total <= 0) return const [];
+        final rest = entries.skip(4).fold(0, (a, e) => a + e.bytes);
         return [
           for (final e in entries.take(4)) (name: e.name, pct: e.bytes / total),
+          if (rest > 0) (name: tr('其他', 'Other'), pct: rest / total),
         ];
       }, ttl: const Duration(days: 7));
     } catch (_) {
       // API 限流兜底：解析仓库网站语言占比。
       final web = parseWebLanguages(await _fetchWeb(_webRepo(owner, repo)));
       if (web.isEmpty) rethrow;
+      final top = web.take(4).toList();
+      // 网站百分比合计不足 100 的余量即未列语言，合并
+      // 「其他」使条与数字同口径；余量在舍入噪声内不加。
+      final restPct = 100 - top.fold(0.0, (a, e) => a + e.percent);
       return [
-        for (final e in web.take(4)) (name: e.name, pct: e.percent / 100),
+        for (final e in top) (name: e.name, pct: e.percent / 100),
+        if (restPct > 0.1) (name: tr('其他', 'Other'), pct: restPct / 100),
       ];
     }
   }
@@ -599,16 +821,21 @@ class GithubRead {
   }
 
   /// 星标者（第 [page] 页，每页 30）。
-  /// 开发者详情：API users/{login} 优先，失败网站兜底
-  /// （github.com/{login} 公开页 og 描述/关注数解析）。
+  /// 开发者详情：网站公开页优先，API users/{login} 补缺。
   Future<GhDeveloper> developer(String login) async {
     try {
-      return await _getParsed('users/${Uri.encodeComponent(login)}', (text) {
+      return await _developerWeb(login);
+    } catch (_) {
+      return _getParsed('users/${Uri.encodeComponent(login)}', (text) {
         final map = _mapOf(text);
         if (map == null) throw _formatError();
         return GhDeveloper.fromJson(map);
       });
-    } catch (_) {
+    }
+  }
+
+  Future<GhDeveloper> _developerWeb(String login) async {
+    {
       final html = await _fetchWeb(
         'https://github.com/${Uri.encodeComponent(login)}',
       );
@@ -627,11 +854,11 @@ class GithubRead {
           ) ??
           0;
       final desc = meta('og:description');
-      if (desc.isEmpty && !html.contains(login)) rethrow;
+      if (desc.isEmpty && !html.contains(login)) throw _formatError();
       return GhDeveloper(
         login: login,
         name: meta('og:title').split('(').first.trim(),
-        avatarUrl: meta('og:image'),
+        avatarUrl: githubAvatarUrlForLogin(login),
         htmlUrl: 'https://github.com/$login',
         bio: desc,
         publicRepos: () {
@@ -653,6 +880,59 @@ class GithubRead {
       );
     }
   }
+
+  /// 网站仓库统计板块：提交/分支/标签/发布/贡献者/关注。
+  Future<
+    ({
+      int commits,
+      int branches,
+      int tags,
+      int releases,
+      int contributors,
+      int watching,
+    })
+  >
+  repoWebStats(String owner, String repo) async =>
+      parseWebRepoStats(await _fetchWeb(_webRepo(owner, repo)));
+
+  /// PR 列表网站优先，API pulls 补缺。
+  Future<List<({int number, String title})>> pullRequests(
+    String owner,
+    String repo,
+  ) {
+    return webFirstThenApi(
+      web: () async => parseWebPullRequests(
+        await _fetchWeb('${_webRepo(owner, repo)}/pulls'),
+        owner: owner,
+        repo: repo,
+      ),
+      api: () => _getParsed(
+        '${_repo(owner, repo)}/pulls?state=open&per_page=$perPage&page=1',
+        (text) => [
+          for (final m in _listOf(text).maps)
+            (number: safeInt(m['number']), title: safeStr(m['title'])),
+        ],
+      ),
+      usable: (v) => v.isNotEmpty,
+    );
+  }
+
+  /// 讨论列表网站数据（API 无公开匿名等价入口）。
+  Future<List<({int number, String title})>> discussions(
+    String owner,
+    String repo,
+  ) async => parseWebDiscussions(
+    await _fetchWeb('${_webRepo(owner, repo)}/discussions'),
+    owner: owner,
+    repo: repo,
+  );
+
+  /// 作者扩展资料网站数据：组织/置顶/贡献总数。
+  Future<({List<String> orgs, List<String> pinned, int contributions})>
+  profileWebExtras(String login) async => parseWebProfileExtras(
+    await _fetchWeb('https://github.com/${Uri.encodeComponent(login)}'),
+    login: login,
+  );
 
   /// API 状态概览（未登录可看）：rate_limit 核心/搜索配额，
   /// API 失败返回空概览由 UI 如实显示，不编造。
@@ -678,24 +958,23 @@ class GithubRead {
     }
   }
 
-  Future<GhPage<GhUser>> stargazers(String owner, String repo, int page) async {
-    try {
-      return await _users(owner, repo, 'stargazers', page);
-    } catch (_) {
-      // API 限流兜底：解析网站 stargazers 页，星标界面
-      // 能打开不报错。
-      final users = parseWebStargazers(
-        await _fetchWeb(
-          '${_webRepo(owner, repo)}/stargazers?page=${_page(page)}',
-        ),
-      );
-      if (users.isEmpty) rethrow;
-      return GhPage(
-        items: users,
-        rawCount: users.length,
-        hasMore: users.length >= perPage,
-      );
-    }
+  Future<GhPage<GhUser>> stargazers(String owner, String repo, int page) {
+    return webFirstThenApi(
+      web: () async {
+        final users = parseWebStargazers(
+          await _fetchWeb(
+            '${_webRepo(owner, repo)}/stargazers?page=${_page(page)}',
+          ),
+        );
+        return GhPage(
+          items: users,
+          rawCount: users.length,
+          hasMore: users.length >= perPage,
+        );
+      },
+      api: () => _users(owner, repo, 'stargazers', page),
+      usable: (v) => v.items.isNotEmpty,
+    );
   }
 
   Future<GhPage<GhUser>> _usersWebFallback(
@@ -704,17 +983,17 @@ class GithubRead {
     String kind,
     String webPath,
     int page,
-  ) async {
-    try {
-      return await _users(owner, repo, kind, page);
-    } catch (_) {
-      // 403/限流网站兜底：解析公开页面头像，不白屏。
-      final users = parseWebStargazers(
-        await _fetchWeb('${_webRepo(owner, repo)}/$webPath'),
-      );
-      if (users.isEmpty) rethrow;
-      return GhPage(items: users, rawCount: users.length, hasMore: false);
-    }
+  ) {
+    return webFirstThenApi(
+      web: () async {
+        final users = parseWebStargazers(
+          await _fetchWeb('${_webRepo(owner, repo)}/$webPath'),
+        );
+        return GhPage(items: users, rawCount: users.length, hasMore: false);
+      },
+      api: () => _users(owner, repo, kind, page),
+      usable: (v) => v.items.isNotEmpty,
+    );
   }
 
   /// 关注者（Watch 的 subscribers），403 网站兜底 watchers 页。
@@ -744,6 +1023,31 @@ class GithubRead {
     int page = 1,
   }) {
     final s = (state == 'closed' || state == 'all') ? state : 'open';
+    final q = s == 'all' ? 'is:issue' : 'is:issue is:$s';
+    return webFirstThenApi(
+      web: () async {
+        final items = parseWebIssues(
+          await _fetchWeb(
+            '${_webRepo(owner, repo)}/issues'
+            '?q=${Uri.encodeQueryComponent(q)}&page=${_page(page)}',
+          ),
+          owner: owner,
+          repo: repo,
+          state: s,
+        );
+        return GhPage(items: items, rawCount: items.length, hasMore: false);
+      },
+      api: () => _issuesApi(owner, repo, s, page),
+      usable: (v) => v.items.isNotEmpty,
+    );
+  }
+
+  Future<GhPage<GhIssue>> _issuesApi(
+    String owner,
+    String repo,
+    String s,
+    int page,
+  ) {
     return _getParsed(
       '${_repo(owner, repo)}/issues?state=$s&per_page=$perPage&page=${_page(page)}',
       (text) {
@@ -769,16 +1073,40 @@ class GithubRead {
     int number,
     int page,
   ) {
-    return _getParsed(
-      '${_repo(owner, repo)}/issues/$number/comments'
-      '?per_page=$perPage&page=${_page(page)}',
-      (text) => _pageOf(_listOf(text), GhComment.fromJson),
+    return webFirstThenApi(
+      web: () async {
+        final items = parseWebIssueComments(
+          await _fetchWeb('${_webRepo(owner, repo)}/issues/$number'),
+        );
+        return GhPage(items: items, rawCount: items.length, hasMore: false);
+      },
+      api: () => _getParsed(
+        '${_repo(owner, repo)}/issues/$number/comments'
+        '?per_page=$perPage&page=${_page(page)}',
+        (text) => _pageOf(_listOf(text), GhComment.fromJson),
+      ),
+      usable: (v) => v.items.isNotEmpty,
     );
   }
 
   /// 仓库安全公告。仓库未启用公告/无权限时官方回 404，
   /// 口径返回空页（UI 不显示假错误）；其他失败照常抛。
-  Future<GhPage<GhAdvisory>> advisories(
+  Future<GhPage<GhAdvisory>> advisories(String owner, String repo, int page) {
+    return webFirstThenApi(
+      web: () async {
+        final items = parseWebAdvisories(
+          await _fetchWeb('${_webRepo(owner, repo)}/security/advisories'),
+          owner: owner,
+          repo: repo,
+        );
+        return GhPage(items: items, rawCount: items.length, hasMore: false);
+      },
+      api: () => _advisoriesApi(owner, repo, page),
+      usable: (v) => v.items.isNotEmpty,
+    );
+  }
+
+  Future<GhPage<GhAdvisory>> _advisoriesApi(
     String owner,
     String repo,
     int page,
@@ -791,6 +1119,17 @@ class GithubRead {
       );
     } on ApiException catch (e) {
       if (e.statusCode == 404) return const GhPage.empty();
+      // 403 限流网页兜底：安全公告页解析 GHSA 列表。
+      try {
+        final items = parseWebAdvisories(
+          await _fetchWeb('${_webRepo(owner, repo)}/security/advisories'),
+          owner: owner,
+          repo: repo,
+        );
+        if (items.isNotEmpty) {
+          return GhPage(items: items, rawCount: items.length, hasMore: false);
+        }
+      } catch (_) {}
       rethrow;
     }
   }
@@ -799,7 +1138,25 @@ class GithubRead {
   /// 口径返回 null（UI 空状态）；其他失败照常抛。响应是
   /// 对象但不带任何已知字段（如镜像把错误对象以 200
   /// 返回）按格式错误抛且不缓存，不粘住假空。
-  Future<GhLicense?> license(String owner, String repo) async {
+  Future<GhLicense?> license(String owner, String repo) {
+    return webFirstThenApi<GhLicense?>(
+      web: () async {
+        final name = parseWebLicenseName(
+          await _fetchWeb(_webRepo(owner, repo)),
+        );
+        return name.isEmpty
+            ? null
+            : GhLicense(
+                name: name,
+                htmlUrl: '${_webRepo(owner, repo)}/blob/HEAD/LICENSE',
+              );
+      },
+      api: () => _licenseApi(owner, repo),
+      usable: (v) => v != null && v.name.isNotEmpty,
+    );
+  }
+
+  Future<GhLicense?> _licenseApi(String owner, String repo) async {
     try {
       return await _getParsed('${_repo(owner, repo)}/license', (text) {
         final map = _mapOf(text);
@@ -816,6 +1173,19 @@ class GithubRead {
       });
     } on ApiException catch (e) {
       if (e.statusCode == 404) return null;
+      // 403 限流网页兜底：仓库页许可证名（全文缺失
+      // 如实只给名称+网页链接，不编造正文）。
+      try {
+        final name = parseWebLicenseName(
+          await _fetchWeb(_webRepo(owner, repo)),
+        );
+        if (name.isNotEmpty) {
+          return GhLicense(
+            name: name,
+            htmlUrl: '${_webRepo(owner, repo)}/blob/HEAD/LICENSE',
+          );
+        }
+      } catch (_) {}
       rethrow;
     }
   }
@@ -823,7 +1193,16 @@ class GithubRead {
   /// 语言占比（按字节降序，percent 为 0~100）。空体 204
   /// 返回空列表；非对象、或对象里一个数值都没有（错误
   /// 对象冒充）抛格式错误不假空、不缓存。
-  Future<List<LanguageStat>> languages(String owner, String repo) async {
+  Future<List<LanguageStat>> languages(String owner, String repo) {
+    return webFirstThenApi(
+      web: () async =>
+          parseWebLanguages(await _fetchWeb(_webRepo(owner, repo))),
+      api: () => _languagesApi(owner, repo),
+      usable: (v) => v.isNotEmpty,
+    );
+  }
+
+  Future<List<LanguageStat>> _languagesApi(String owner, String repo) async {
     try {
       return await _getParsed('${_repo(owner, repo)}/languages', (text) {
         final map = _mapOf(text);
@@ -848,7 +1227,33 @@ class GithubRead {
   /// download_url 只接受 https 的 githubusercontent 域名，
   /// 不跟任意地址走。兜底全失败照常抛错并逐出元数据
   /// 缓存，下次真重试，不粘住。
-  Future<String> readme(String owner, String repo) async {
+  Future<String> readme(String owner, String repo) {
+    return webFirstThenApi(
+      web: () async {
+        for (final name in const [
+          'README.md',
+          'readme.md',
+          'README',
+          'README.rst',
+          'README.txt',
+        ]) {
+          try {
+            final raw = await _getRaw(
+              'https://raw.githubusercontent.com/'
+              '${Uri.encodeComponent(owner)}/${Uri.encodeComponent(repo)}'
+              '/HEAD/$name',
+            );
+            if (raw.trim().isNotEmpty) return raw;
+          } catch (_) {}
+        }
+        return '';
+      },
+      api: () => _readmeApi(owner, repo),
+      usable: (v) => v.trim().isNotEmpty,
+    );
+  }
+
+  Future<String> _readmeApi(String owner, String repo) async {
     final path = '${_repo(owner, repo)}/readme';
     final Map<String, dynamic>? map;
     try {
@@ -863,6 +1268,24 @@ class GithubRead {
       });
     } on ApiException catch (e) {
       if (e.statusCode == 404) return ''; // 无 README：空状态不报错
+      // 403 限流网页/raw 兜底：常见 README 文件名逐个
+      // 走 raw 通道（加速改写），不猜分支用 HEAD。
+      for (final name in const [
+        'README.md',
+        'readme.md',
+        'README',
+        'README.rst',
+        'README.txt',
+      ]) {
+        try {
+          final raw = await _getRaw(
+            'https://raw.githubusercontent.com/'
+            '${Uri.encodeComponent(owner)}/${Uri.encodeComponent(repo)}'
+            '/HEAD/$name',
+          );
+          if (raw.trim().isNotEmpty) return raw;
+        } catch (_) {}
+      }
       rethrow;
     }
     if (map == null) return ''; // 204 空体：空状态

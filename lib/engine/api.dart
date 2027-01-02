@@ -9,7 +9,7 @@
 /// 不绕过兜底；匿名 GitHub 兜底带缓存与限流冷却，不串结果、不缓存空结果。
 library;
 
-import 'package:flutter/foundation.dart' show visibleForTesting;
+import 'package:flutter/foundation.dart' show compute, visibleForTesting;
 
 import 'l10n.dart';
 
@@ -18,6 +18,7 @@ export 'l10n.dart' show rateLimitRecoveryHint;
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data' show BytesBuilder, Uint8List;
 
 import 'accelerator.dart';
 import 'downloader.dart';
@@ -32,6 +33,7 @@ import 'search_logic.dart';
 import 'tag_taxonomy.dart';
 import 'update_logic.dart';
 import 'translate.dart';
+import 'web_data.dart';
 
 class ApiException implements Exception {
   ApiException(
@@ -72,9 +74,19 @@ class ApiException implements Exception {
 /// 只有可能靠重试恢复的失败才进入等待：断网/握手中断/超时
 /// （statusCode=0）、408 与 5xx。404/401/403 等确定性失败立即报，
 /// 不让用户白等，也不反复打服务器。
+/// 搜索增量回调（渐进加载）：任一路先到先发一帧融合快照，
+/// UI 已上屏顺序冻结、只追加新条目；最终结果仍由 Future 返回。
+typedef SearchPartialCallback = void Function(
+  ({List<Repo> items, int total, String source}) partial,
+);
+
 bool isRetryableLoadFailure(ApiException e) =>
     !e.cancelled &&
-    (e.statusCode == 0 || e.statusCode == 408 || e.statusCode >= 500);
+    // 410 多为镜像线下线/不支持路径，换线可恢复，不当确定性失败。
+    (e.statusCode == 0 ||
+        e.statusCode == 408 ||
+        e.statusCode == 410 ||
+        e.statusCode >= 500);
 
 /// 加载失败等待（默认 5 秒，设置可调 0~30 秒）：瞬时联网失败时
 /// 不立刻弹「加载失败」，在等待窗口内退避自动重试整条加载链
@@ -102,8 +114,8 @@ Future<T> withLoadFailureGrace<T>(
       final remaining = wait - watch.elapsed;
       if (remaining <= Duration.zero) rethrow;
       if (retryDelay >= remaining) {
-        // 等满窗口再报失败，期间不再发起新请求。
-        await Future<void>.delayed(remaining);
+        // 窗口内已不够一次退避+重试：立即抛错，不纯睡眠
+        // 等满窗口让首屏死等（1.8.0.19）。
         rethrow;
       }
       await Future<void>.delayed(retryDelay);
@@ -234,6 +246,40 @@ Repo mergeRepoFreshness(Repo? backend, Repo? github) {
     homepage: pick('homepage', github.homepage, backend.homepage),
     isFork: github.isFork ?? backend.isFork,
     archived: github.archived ?? backend.archived,
+  );
+}
+
+/// 网站详情与 API/后端合并结果补全（纯函数可单测，
+/// 1.8.0.33 详情页信息补全）：网站解析只填简介/计数/
+/// 标签/语言/许可，最新版/更新时间/主页/分支/下载量
+/// 恒空——旧逻辑网站可用即整包返回，这些字段永远
+/// 显示不出来。现以 API/后端合并结果为底（字段齐全、
+/// 真 0 以 presentFields 为准不被网站旧值覆盖），
+/// 网站只补底座缺失的字段；底座全失败时网站结果
+/// 作兜底整包返回，详情能打开不死页。
+Repo mergeWebRepoDetail(Repo? web, Repo? merged) {
+  if (web == null) return merged!;
+  if (merged == null) return web;
+  bool present(String f) => merged.presentFields.contains(f);
+  String fill(String f, String base, String webValue) =>
+      base.isNotEmpty || present(f) ? base : webValue;
+  int fillNum(String f, int base, int webValue) =>
+      base > 0 || present(f) ? base : webValue;
+  return merged.copyWith(
+    description: fill('description', merged.description, web.description),
+    ownerAvatar: fill('ownerAvatar', merged.ownerAvatar, web.ownerAvatar),
+    stars: fillNum('stars', merged.stars, web.stars),
+    forks: fillNum('forks', merged.forks, web.forks),
+    openIssues: fillNum('openIssues', merged.openIssues, web.openIssues),
+    language: fill('language', merged.language, web.language),
+    licenseName: fill('licenseName', merged.licenseName, web.licenseName),
+    topics: merged.topics.isNotEmpty || present('topics')
+        ? merged.topics
+        : web.topics,
+    // 安装包标记以底座为准：网站恒未知，不能把后端已
+    // 确认有包/无包打回未知。
+    hasAndroidInstaller: merged.hasAndroidInstaller,
+    installerUnknown: merged.installerUnknown,
   );
 }
 
@@ -545,6 +591,55 @@ ApiException cancelledApiException() =>
 
 bool isCancelledApiError(Object e) => e is ApiException && e.cancelled;
 
+/// 大 JSON 后台 isolate 解析阈值（字符数≈字节下限）：
+/// 超过走官方 compute，主 isolate 不卡帧；小响应同步
+/// 解析省 isolate 启动/拷贝开销。搜索 per_page=100、
+/// releases/详情大响应常超此线（审计批B）。
+const largeJsonIsolateThresholdChars = 256 * 1024;
+
+/// compute 入口（顶层函数）：JSON 文本 → 对象图。
+Object? decodeJsonTextIsolate(String text) => jsonDecode(text);
+
+/// compute 入口（顶层函数）：UTF-8 字节 → 文本。
+String decodeUtf8BytesIsolate(Uint8List bytes) => utf8.decode(bytes);
+
+/// JSON 解码统一入口：大文本 compute 后台解析，畸形数据
+/// 抛 ApiException（兜底链不被绕过）；isolate 启动失败
+/// 回退同步解析，不因优化丢结果。
+Future<Object?> decodeApiJson(String text) async {
+  if (text.length <= largeJsonIsolateThresholdChars) {
+    try {
+      return jsonDecode(text);
+    } catch (_) {
+      throw ApiException(
+        tr(
+          '服务器返回的数据格式异常',
+          'The data format returned by the server is abnormal',
+        ),
+      );
+    }
+  }
+  try {
+    return await compute(decodeJsonTextIsolate, text);
+  } on FormatException {
+    throw ApiException(
+      tr('服务器返回的数据格式异常', 'The data format returned by the server is abnormal'),
+    );
+  } catch (_) {
+    // isolate 不可用（极低运存等）：同步兜底，口径不变。
+    try {
+      return jsonDecode(text);
+    } catch (_) {
+      throw ApiException(
+        tr(
+          '服务器返回的数据格式异常',
+          'The data format returned by the server is abnormal',
+        ),
+      );
+    }
+  }
+}
+
 /// 同 URL 在途请求合并（coalescing，大陆慢网零风险小项）：
 /// 同 key 并发只发一份底层请求，订阅者共享结果；单个订阅者
 /// 取消/等待超时只脱离自己，最后一个订阅者离开才取消底层
@@ -798,18 +893,33 @@ Future<String> httpGetTextCapped(
             tr('服务器返回的数据过大，已中断', 'Server response too large, aborted'),
           );
         }
-        final bytes = <int>[];
+        // BytesBuilder 分块持有（旧 <int>[] addAll 逐字节
+        // 装箱拷贝，大响应运存/CPU 双爆）；超阈值 UTF-8
+        // 解码走 compute 后台 isolate，不占主线程帧。
+        final builder = BytesBuilder();
+        var received = 0;
         await for (final chunk in response) {
           if (cancelled()) {
             abortRequest();
             throw cancelError();
           }
-          bytes.addAll(chunk);
-          if (bytes.length > maxBytes) {
+          received += chunk.length;
+          if (received > maxBytes) {
             abortRequest();
             throw ApiException(
               tr('服务器返回的数据过大，已中断', 'Server response too large, aborted'),
             );
+          }
+          builder.add(chunk);
+        }
+        final bytes = builder.takeBytes();
+        if (bytes.length > largeJsonIsolateThresholdChars) {
+          try {
+            return await compute(decodeUtf8BytesIsolate, bytes);
+          } on FormatException {
+            rethrow;
+          } catch (_) {
+            return utf8.decode(bytes);
           }
         }
         return utf8.decode(bytes);
@@ -838,6 +948,127 @@ Future<String> httpGetTextCapped(
 /// 全局）三档稳定排序；直连已测死（-1）时绝不排第一
 /// ——有其它线路时剔除，只剩直连时才保留作最后尝试。
 /// 手动指定线路保持首位，其余按分桶延迟排。
+/// 网页端 Release 资产解析（配额耗尽下载兜底）：解析
+/// github.com/{o}/{r}/releases/expanded_assets/{tag} 片段
+/// 里的下载直链，不依赖 API 配额。只收本仓库本 tag 的
+/// /releases/download/ 链接，去重保序；大小解析不到记 0
+/// （下载引擎 HEAD 探活补），不编造。
+@visibleForTesting
+List<ReleaseAsset> parseWebReleaseAssets(
+  String html, {
+  required String owner,
+  required String name,
+  required String tag,
+}) {
+  final prefix =
+      '/${Uri.encodeComponent(owner)}/${Uri.encodeComponent(name)}'
+      '/releases/download/${Uri.encodeComponent(tag)}/';
+  final seen = <String>{};
+  final assets = <ReleaseAsset>[];
+  for (final m in RegExp(
+    r'href="([^"]+/releases/download/[^"]+)"',
+  ).allMatches(html)) {
+    final href = m.group(1)!.replaceAll('&amp;', '&');
+    if (!href.startsWith(prefix)) continue;
+    final file = href.substring(prefix.length).split('/').first;
+    if (file.isEmpty || !seen.add(file)) continue;
+    // 资产行附近的大小文本（expanded_assets 形态
+    // <span>24.3 MB</span>），只取紧邻窗口防串行。
+    final window = html.substring(m.end, (m.end + 600).clamp(0, html.length));
+    final sizeMatch = RegExp(r'([0-9]+(?:\.[0-9]+)?)\s*(KB|MB|GB)\b')
+        .firstMatch(window);
+    var size = 0;
+    if (sizeMatch != null) {
+      final value = double.tryParse(sizeMatch.group(1)!) ?? 0;
+      final mult = switch (sizeMatch.group(2)) {
+        'KB' => 1024,
+        'MB' => 1024 * 1024,
+        _ => 1024 * 1024 * 1024,
+      };
+      size = (value * mult).round();
+    }
+    assets.add(
+      ReleaseAsset(
+        name: Uri.decodeComponent(file),
+        size: size,
+        url: 'https://github.com$href',
+      ),
+    );
+  }
+  return assets;
+}
+
+/// 网页端 Release tag 列表解析（releases 页保序去重）。
+@visibleForTesting
+List<String> parseWebReleaseTags(
+  String html, {
+  required String owner,
+  required String name,
+}) {
+  final pattern = RegExp(
+    '/${RegExp.escape(owner)}/${RegExp.escape(name)}/releases/tag/([^"/]+)',
+  );
+  final seen = <String>{};
+  return [
+    for (final m in pattern.allMatches(html))
+      if (seen.add(Uri.decodeComponent(m.group(1)!)))
+        Uri.decodeComponent(m.group(1)!),
+  ];
+}
+
+/// 网页端作者仓库解析（403 限流兜底）：repositories
+/// 页锚点 href="/owner/repo"，排除功能路径，去重保序。
+@visibleForTesting
+List<Repo> parseWebOwnerRepos(String html, {required String owner}) {
+  const reserved = {
+    'followers',
+    'following',
+    'repositories',
+    'projects',
+    'packages',
+    'stars',
+    'sponsors',
+    'tab',
+    'achievements',
+    'organizations',
+  };
+  final seen = <String>{};
+  final repos = <Repo>[];
+  for (final m in RegExp(
+    'href="/${RegExp.escape(owner)}/([A-Za-z0-9_.-]+)"',
+    caseSensitive: false,
+  ).allMatches(html)) {
+    final name = m.group(1)!;
+    if (reserved.contains(name.toLowerCase())) continue;
+    if (!seen.add(name.toLowerCase())) continue;
+    repos.add(
+      Repo(
+        name: name,
+        fullName: '$owner/$name',
+        ownerLogin: owner,
+        htmlUrl: 'https://github.com/$owner/$name',
+        installerUnknown: true,
+      ),
+    );
+  }
+  return repos;
+}
+
+/// 直连 core 配额冷却期路由重排（纯逻辑可单测）：匿名
+/// core 配额按出口 IP 计，直连耗尽后冷却期内把直连垫底、
+/// 代理出口优先，不再每请求先撞直连 403；无代理线时
+/// 原样（只能直连等恢复/网页兜底）。
+List<AccelRoute> demoteDirectDuringCoreCooldown(
+  List<AccelRoute> routes, {
+  required bool coolingDown,
+}) {
+  if (!coolingDown || !routes.any((r) => !r.isDirect)) return routes;
+  return [
+    ...routes.where((r) => !r.isDirect),
+    ...routes.where((r) => r.isDirect),
+  ];
+}
+
 List<AccelRoute> orderApiAttemptRoutes(
   List<AccelRoute> routes, {
   String manualFirstId = '',
@@ -871,8 +1102,11 @@ List<AccelRoute> orderApiAttemptRoutes(
 /// 尝试顺序，首线立即发，[hedgeDelay] 无结果发下一条，
 /// 最多 [maxInFlight] 条在途；先成功者胜、其余取消。
 /// 某线明确失败立即补发下一条（不空等 hedge 间隔）。
-/// 任一线回真限流（429，或带限流头的 403）即停止新发、只等在途结果，
-/// 不放大请求量。直连 404/401 是确定性结论立即定案
+/// 任一线回真限流（429，或带限流头的 403）只淘汰该线：
+/// 匿名配额按出口 IP 计，换线路即换出口/另一份配额
+/// （1.8.0.20 用户定版换线），继续发其他线路；线路总数
+/// 有界（apiAttemptOrder ≤6）不放大失控。直连 404/401
+/// 是确定性结论立即定案
 /// 并取消其余；代理的确定性错误码只淘汰该线、继续
 /// 其他线（代理不支持 API 也回 404/401）。全部失败
 /// 抛最后一次错误。
@@ -892,7 +1126,6 @@ Future<String> raceApiRoutes(
   var started = 0;
   var inFlight = 0;
   var settled = false;
-  var stopLaunching = false;
   Object? lastError;
   Timer? hedgeTimer;
   void Function()? unregisterCancel;
@@ -908,13 +1141,13 @@ Future<String> raceApiRoutes(
   }
 
   void maybeSettleError() {
-    if (inFlight == 0 && (stopLaunching || started >= routes.length)) {
+    if (inFlight == 0 && started >= routes.length) {
       settleError();
     }
   }
 
   void launchNext() {
-    if (settled || stopLaunching || started >= routes.length) return;
+    if (settled || started >= routes.length) return;
     if (cancelToken?.isCancelled ?? false) return;
     if (inFlight >= maxInFlight) return; // 某线失败腾位时再补发。
     final route = routes[started++];
@@ -936,7 +1169,13 @@ Future<String> raceApiRoutes(
       onError: (Object e) {
         inFlight--;
         if (settled) return;
-        lastError = e;
+        // 错误定案不被镜像 410 盖住：410 只说明该线下线/
+        // 不支持路径，其余线路的真实错误（限流/直连失败）
+        // 更有信息量；全线 410 时才报 410。
+        final prev = lastError;
+        final prev410 = prev is ApiException && prev.statusCode == 410;
+        final new410 = e is ApiException && e.statusCode == 410;
+        if (prev == null || prev410 || !new410) lastError = e;
         // 只有直连的 404/401 才是确定性结论，立即定案；
         // 代理的确定性错误码一律换下一条（直连垫底）。
         if (route.isDirect &&
@@ -949,10 +1188,10 @@ Future<String> raceApiRoutes(
           return;
         }
         if (e is ApiException && e.rateLimited) {
-          // 真限流：停止新发，只等在途线路出结果。
-          // 权限型 403 不在此列，照常补发其他线路（104）。
-          stopLaunching = true;
-          hedgeTimer?.cancel();
+          // 真限流只淘汰该出口：匿名配额按出口 IP 计，
+          // 换线路换配额，继续补发其他线路（1.8.0.20）。
+          // 全部线路都限流才抛限流错（带恢复时刻）。
+          launchNext();
           maybeSettleError();
           return;
         }
@@ -962,7 +1201,7 @@ Future<String> raceApiRoutes(
       },
     );
     hedgeTimer?.cancel();
-    if (!stopLaunching && started < routes.length) {
+    if (started < routes.length) {
       hedgeTimer = Timer(hedgeDelay, launchNext);
     }
   }
@@ -1087,6 +1326,10 @@ class Api {
   /// 登录 Token 提供者（AppState 注入）：只发官方 api.github.com
   /// 直连，镜像/后端/重定向跨 host 一律不带（铁律）。
   String? Function()? authTokenProvider;
+  // 搜索开关（设置注入，默认全开）：词库近义词/多语种/模糊。
+  bool searchThesaurus = true;
+  bool searchMultilingual = true;
+  bool searchFuzzy = true;
   bool get isLoggedIn => (authTokenProvider?.call() ?? '').isNotEmpty;
 
   static const _backend = 'https://api.github-store.org/v1/';
@@ -1109,7 +1352,34 @@ class Api {
       '/${Uri.encodeComponent(name)}?page=1&per_page=$releasesPerPage';
 
   /// HTTP 头只允许 ASCII，UA 含中文会 FormatException（预览版3 真机 bug）。
-  static const userAgent = 'GitApps/1.8.0.7 (Windows)';
+  static const userAgent = 'GitApps/1.8.0.33 (Windows)';
+
+  /// 应用内提 Issue（Issue #10）：已登录单发 POST 官方 API，
+  /// 不重试防重复提交；Token 只发 api.github.com。
+  Future<String> createIssue(String title, String body) async {
+    final token = authTokenProvider?.call() ?? '';
+    if (token.isEmpty) throw StateError('not signed in');
+    final client = HttpClient();
+    try {
+      final req = await client.postUrl(
+        Uri.parse('${_github}repos/lhjyxy/GitApps/issues'),
+      );
+      req.headers.set(HttpHeaders.acceptHeader, 'application/vnd.github+json');
+      req.headers.set(HttpHeaders.userAgentHeader, userAgent);
+      req.headers.set(HttpHeaders.authorizationHeader, 'Bearer $token');
+      req.headers.contentType = ContentType.json;
+      req.write(jsonEncode({'title': title, 'body': body}));
+      final resp = await req.close().timeout(const Duration(seconds: 20));
+      final text = await resp.transform(utf8.decoder).join();
+      if (resp.statusCode != 201) {
+        throw HttpException('GitHub ${resp.statusCode}');
+      }
+      final decoded = jsonDecode(text);
+      return decoded is Map ? (decoded['html_url'] as String? ?? '') : '';
+    } finally {
+      client.close(force: true);
+    }
+  }
 
   // 匿名 GitHub 搜索兜底缓存：key=归一查询，TTL 5 分钟，上限 20 条；
   // 只缓存非空结果，空结果/失败不缓存，避免串结果与空结果粘住。
@@ -1117,16 +1387,38 @@ class Api {
   _ghSearchCache = {};
   DateTime? _ghCooldownUntil;
 
-  // 搜索限流预算：未认证 search API 10 次/分钟，本地令牌桶
-  // 上限 8 次/分钟留余量；缓存命中不计。超预算跳过 GitHub 路
-  // 保留后端结果，不撞 403 冷却。
+  /// 直连 core 配额耗尽冷却截止（直连线回真限流时记）：
+  /// 冷却期内匿名 core 请求直连垫底换代理出口；search
+  /// 独立桶不受影响。恢复时刻封顶见 rateLimitCooldownUntil。
+  DateTime? _coreDirectCooldownUntil;
+
+  // 搜索限流预算：官方 search API 认证 30 次/分钟、未认证
+  // 10 次/分钟（按 IP），本地预算分登录留余量（24/8，见
+  // searchBudgetPerMinute）；缓存命中不计。旧实现不分登录
+  // 恒 8，单次首屏 7 路吃满、第二次搜索本地误报频繁。
+  // 预算在 _githubSearchPage 直连处统一扣：全部直连搜索
+  // （主搜索/兜底/场景/识别/发现对冲）同账，镜像异 IP 不计。
   final List<DateTime> _ghSearchStamps = [];
-  bool _reserveSearchBudget() {
+
+  /// 扣一次搜索预算；超预算返回恢复时刻（最早一笔满 60 秒），
+  /// 未超返回 null 并记账。stamp 供取消时退还：请求被本地
+  /// 取消（新查询取代旧查询/预取取消）根本没到服务器或已
+  /// 断开，不该占预算把下一次搜索误报频繁。
+  ({DateTime? resetAt, DateTime? stamp}) _reserveSearchBudget() {
     final now = DateTime.now();
     _ghSearchStamps.removeWhere((t) => now.difference(t).inSeconds >= 60);
-    if (_ghSearchStamps.length >= 8) return false;
+    if (_ghSearchStamps.length >= searchBudgetPerMinute(loggedIn: isLoggedIn)) {
+      return (
+        resetAt: _ghSearchStamps.first.add(const Duration(seconds: 60)),
+        stamp: null,
+      );
+    }
     _ghSearchStamps.add(now);
-    return true;
+    return (resetAt: null, stamp: now);
+  }
+
+  void _refundSearchBudget(DateTime? stamp) {
+    if (stamp != null) _ghSearchStamps.remove(stamp);
   }
 
   // 用户镜像优先级（设置页配置，state 启动/改设置/导入时同步）。
@@ -1193,7 +1485,7 @@ class Api {
       // （非内置），无自填即空、搜索真直连。自填模板本身
       // 是用户显式配置，不受总开关抹除。
       if (preferredTemplate.isNotEmpty &&
-          !builtinMirrors.any((m) => m.urlTemplate == preferredTemplate)) {
+          !builtinMirrorTemplates.contains(preferredTemplate)) {
         return [
           Mirror(
             id: 'preferred',
@@ -1228,8 +1520,7 @@ class Api {
     if (preferredTemplate.isNotEmpty) {
       final i = ordered.indexWhere((m) => m.urlTemplate == preferredTemplate);
       if (i > 0) ordered.insert(0, ordered.removeAt(i));
-      if (i < 0 &&
-          !builtinMirrors.any((m) => m.urlTemplate == preferredTemplate)) {
+      if (i < 0 && !builtinMirrorTemplates.contains(preferredTemplate)) {
         ordered.insert(
           0,
           Mirror(
@@ -1299,7 +1590,8 @@ class Api {
     // 不被先发者的慢请求无限拖住（超时回退）。
     final racing = url.startsWith(_github) && Accelerator.instance.enabled;
     return _coalesced.run(
-      coalescedKey(url, timeout, _currentConfigGeneration()),
+      '${isLoggedIn ? 'auth' : 'anon'}|'
+      '${coalescedKey(url, timeout, _currentConfigGeneration())}',
       (token) => _getTextUncoalesced(url, timeout: timeout, cancelToken: token),
       cancelToken: cancelToken,
       waitTimeout: racing && timeout < apiTotalDeadline
@@ -1334,28 +1626,59 @@ class Api {
       // 竞速下每条线路启动时按总截止剩余重算预算，迟启动
       // 的线路预算随之收紧，总长不超 30 秒。
       final deadline = DateTime.now().add(apiTotalDeadline);
-      return raceApiRoutes(
-        orderApiAttemptRoutes(
-          Accelerator.instance.apiAttemptOrder(),
-          manualFirstId: Accelerator.instance.config.manualRouteId,
-        ),
-        (route, token) {
-          final budget = apiRouteBudget(
-            requested: timeout,
-            remain: deadline.difference(DateTime.now()),
-          );
-          if (budget <= Duration.zero) {
-            throw ApiException(tr('网络连接超时', 'Network connection timed out'));
-          }
-          return _getTextOnce(
-            route.apply(url),
-            timeout: budget,
-            serviceKey: route.serviceKey,
-            cancelToken: token,
-          );
-        },
-        cancelToken: cancelToken,
+      var attemptRoutes = orderApiAttemptRoutes(
+        Accelerator.instance.apiAttemptOrder(),
+        manualFirstId: Accelerator.instance.config.manualRouteId,
       );
+      // 登录搜索直连优先：Token 只发 api.github.com 本跳，
+      // 加速线路 host 不同必然剥离 Token、变匿名共享出口
+      // （10/分钟与他人共享），登录额度 30/分钟享不到。
+      // 直连排首、加速线路 hedge 兜底（直连慢/断 1.4 秒后
+      // 补发），Token 铁律不变。手动指定线路时尊重用户选择。
+      // 直连 core 配额冷却期：直连垫底、代理出口优先
+      // （search 独立桶不连带；登录搜索直连优先逻辑在下）。
+      if (!url.startsWith('${_github}search/')) {
+        final until = _coreDirectCooldownUntil;
+        attemptRoutes = demoteDirectDuringCoreCooldown(
+          attemptRoutes,
+          coolingDown: until != null && DateTime.now().isBefore(until),
+        );
+      }
+      if (isLoggedIn &&
+          url.startsWith('${_github}search/repositories') &&
+          Accelerator.instance.config.manualRouteId.isEmpty) {
+        attemptRoutes = [
+          Accelerator.directRoute,
+          ...attemptRoutes.where((r) => !r.isDirect),
+        ];
+      }
+      return raceApiRoutes(attemptRoutes, (route, token) {
+        final budget = apiRouteBudget(
+          requested: timeout,
+          remain: deadline.difference(DateTime.now()),
+        );
+        if (budget <= Duration.zero) {
+          throw ApiException(tr('网络连接超时', 'Network connection timed out'));
+        }
+        return _getTextOnce(
+          route.apply(url),
+          timeout: budget,
+          serviceKey: route.serviceKey,
+          cancelToken: token,
+        ).catchError((Object e) {
+          // 直连 core 真限流记冷却：后续请求换代理出口，
+          // 不反复撞直连 403。search 独立桶不记。
+          if (route.isDirect &&
+              !url.startsWith('${_github}search/') &&
+              e is ApiException &&
+              e.rateLimited) {
+            _coreDirectCooldownUntil = rateLimitCooldownUntil(
+              e.rateLimitResetAt,
+            );
+          }
+          throw e;
+        });
+      }, cancelToken: cancelToken);
     }
     return _getTextOnce(url, timeout: timeout, cancelToken: cancelToken);
   }
@@ -1374,19 +1697,9 @@ class Api {
     cancelToken: cancelToken,
   );
 
-  /// 安全 JSON 解码：畸形数据抛 ApiException，兜底链不被绕过。
-  Object? _decode(String text) {
-    try {
-      return jsonDecode(text);
-    } catch (_) {
-      throw ApiException(
-        tr(
-          '服务器返回的数据格式异常',
-          'The data format returned by the server is abnormal',
-        ),
-      );
-    }
-  }
+  /// 安全 JSON 解码：大文本走 compute 后台 isolate
+  /// （见 [decodeApiJson]），畸形数据抛 ApiException。
+  Future<Object?> _decode(String text) => decodeApiJson(text);
 
   Map<String, dynamic> _mapOf(Object? v) {
     final map = safeMap(v);
@@ -1413,7 +1726,7 @@ class Api {
       cancelToken: cancelToken,
       backend: (token) async {
         final o = _mapOf(
-          _decode(
+          await _decode(
             await _getText(
               '${_backend}feed?platform=android&page=$page&limit=40',
               timeout: backendShortTimeout,
@@ -1446,7 +1759,7 @@ class Api {
     return raceBackendWithGithub(
       cancelToken: cancelToken,
       backend: (token) async {
-        final decoded = _decode(
+        final decoded = await _decode(
           await _getText(
             '${_backend}categories/${Uri.encodeComponent(category)}/android',
             timeout: backendShortTimeout,
@@ -1476,7 +1789,7 @@ class Api {
     return raceBackendWithGithub(
       backend: (token) async {
         final o = _mapOf(
-          _decode(
+          await _decode(
             await _getText(
               '${_backend}search?platform=android&limit=30&offset=$offset'
               '&sort=${Uri.encodeQueryComponent(sort)}',
@@ -1533,7 +1846,7 @@ class Api {
 
   Future<List<Repo>> _backendCategory(String category) async {
     // 后端短超时：热门词两榜并行，后端慢不拖 25 秒才退 GitHub。
-    final decoded = _decode(
+    final decoded = await _decode(
       await _getText(
         '${_backend}categories/${Uri.encodeComponent(category)}/android',
         timeout: backendShortTimeout,
@@ -1627,6 +1940,7 @@ class Api {
     String topic = '',
     Repo? relatedRepo,
     HttpCancelToken? cancelToken,
+    SearchPartialCallback? onPartial,
   }) async {
     // 场景搜索：点标签按 topic: 精确召回该主题下仓库；
     // 详情相关应用按共同主题/语言多路召回再按相关度排。
@@ -1638,6 +1952,7 @@ class Api {
         searchMirror: searchMirror,
         preferredMirrorTemplate: preferredMirrorTemplate,
         cancelToken: cancelToken,
+        onPartial: onPartial,
       );
     }
     // 翻译扩展：中文/母语词 → 英文扩展词组（如文件管理器 →
@@ -1696,10 +2011,16 @@ class Api {
     // 母语概念词典（离线）：任意母语类别词 → 英文关键词+topic，
     // 不依赖在线翻译开关的词典命中也扩（只扩查询词不外发新数据）。
     final concept = conceptExpansion(query);
-    for (final t in concept.keywords) {
+    for (final t in searchThesaurus ? concept.keywords : const <String>[]) {
       if (!expansionTerms.contains(t)) expansionTerms.add(t);
     }
     final conceptTopics = concept.topics;
+    // 多语种扩展：近义词译成常见外语逐种搜索融合去重。
+    for (final t in searchMultilingual
+        ? multilingualExpansion(query)
+        : const <String>[]) {
+      if (!expansionTerms.contains(t)) expansionTerms.add(t);
+    }
     final recallQueries = <String>[];
     for (final q in [...expansionTerms, query.trim()]) {
       final t = q.trim();
@@ -1711,17 +2032,24 @@ class Api {
     // 原词原样；绝不拼 OR 括号分组。
     String githubQueryOf(String q) =>
         expansionTerms.contains(q) ? GitHubQueryBuilder.escapeTerm(q) : q;
-    final page = offset ~/ 30 + 1;
+    // 融合池无上限续载：UI offset 是已返回条数，反推召回页码；
+    // 后端每页 50 条按页推进（首屏已消费后端第 0 页），
+    // GitHub/网页端同页推进，接口触顶换排序变体（见 search_logic）。
+    final page = searchContinuationPage(offset);
+    final apiVariant = searchApiPageVariant(page);
+    final backendOffset = (page - 1) * 50;
 
     Future<({List<Repo> items, int total})> backendSearch(
       String q,
-      int off,
-    ) async {
+      int off, {
+      bool platformFilter = true,
+    }) async {
       final o = _mapOf(
-        _decode(
+        await _decode(
           await _getText(
             '${_backend}search?q=${Uri.encodeQueryComponent(q)}'
-            '&platform=android&limit=30&offset=$off',
+            '${platformFilter ? '&platform=android' : ''}'
+            '&limit=50&offset=$off',
             // 后端短超时：慢/死 5 秒内进 GitHub/镜像链，
             // 不再单线等满 25 秒（合并语义不变）。
             timeout: backendShortTimeout,
@@ -1733,9 +2061,18 @@ class Api {
     }
 
     try {
-      var result = await backendSearch(primaryQuery, offset);
+      var result = await backendSearch(primaryQuery, backendOffset);
       var items = result.items;
       var total = result.total;
+      // 渐进上屏：后端首路先到先显，不等扩展路/GitHub/网页端
+      // 全等齐；后续帧 UI 冻结已看顺序只追加。
+      if (items.isNotEmpty) {
+        onPartial?.call((
+          items: List.of(items),
+          total: total,
+          source: 'backend',
+        ));
+      }
       // 中文扩展首屏多路合并：原词路与扩展路并行后端召回
       // 合并去重，不再首路命中即停漏中文简介仓库。
       if (offset == 0 && expansionTerms.isNotEmpty) {
@@ -1758,6 +2095,13 @@ class Api {
           }
           if (r.total > total) total = r.total;
         }
+        if (items.isNotEmpty) {
+          onPartial?.call((
+            items: List.of(items),
+            total: total,
+            source: 'backend',
+          ));
+        }
       }
       // 首路（扩展词）后端无结果：依次试其余召回词（原词兜底）。
       if (offset == 0 && items.isEmpty) {
@@ -1774,21 +2118,52 @@ class Api {
           }
         }
       }
+      // 后端小池补无平台池（magpie 案例：android 平台池
+      // 只有 5 条、无平台池 15 条，GitHub 同词 5923 条）：
+      // 首屏池太小时多查一路无平台后端合并去重，无安卓包
+      // 条目由「仅显示有安卓包」筛选/核实口径处理，不误放行。
+      if (offset == 0 && searchPoolTooSmall(items.length)) {
+        try {
+          final extra = await backendSearch(
+            primaryQuery,
+            0,
+            platformFilter: false,
+          );
+          final seen = items.map((r) => r.fullName.toLowerCase()).toSet();
+          for (final repo in extra.items) {
+            if (seen.add(repo.fullName.toLowerCase())) items.add(repo);
+          }
+          if (extra.total > total) total = extra.total;
+          if (items.isNotEmpty) {
+            onPartial?.call((
+              items: List.of(items),
+              total: total,
+              source: 'backend',
+            ));
+          }
+        } catch (_) {
+          // 补召回失败不拖整单，GitHub/镜像路继续补。
+        }
+      }
+      if (cancelToken?.isCancelled ?? false) {
+        throw cancelledApiException();
+      }
       final qc = compactQuery(query);
       final hasExact = items.any((r) => compactQuery(r.repoName) == qc);
       // GitHub 多路补召回（P0）：无精确命中必补（母语扩展同理，
       // 旧条件 expansionTerms 非空永不补是搜太少主因）；后端
       // 结果少于 10 即使有精确也补。预算/缓存防撞限流。
-      final needGithub = items.isEmpty || !hasExact || items.length < 10;
-      if (offset == 0 && qc.isNotEmpty && needGithub) {
+      // 首屏与续载恒双路融合：融合池无上限，下滑一批续载一批
+      // （后端/GitHub/网页端同页推进，缓存/预算防限流）。
+      if (qc.isNotEmpty) {
         // 路由表：原词 in:name（低星同名不被高星简介提及埋掉）
         // + 原词裸词 best-match + 扩展短语 + topic 限定路。
         // 全部 best-match（sort 空）per_page=100，RRF 融合。
-        final routes = <({String q, double weight})>[];
-        void addRoute(String q, double w) {
+        final routes = <({String q, double weight, String sort})>[];
+        void addRoute(String q, double w, {String sort = ''}) {
           final t = q.trim();
-          if (t.isNotEmpty && !routes.any((r) => r.q == t)) {
-            routes.add((q: t, weight: w));
+          if (t.isNotEmpty && !routes.any((r) => r.q == t && r.sort == sort)) {
+            routes.add((q: t, weight: w, sort: sort));
           }
         }
 
@@ -1808,62 +2183,229 @@ class Api {
         for (final t in conceptTopics.take(2)) {
           addRoute('topic:$t', isCategory ? 1.0 : 0.7);
         }
+        // 类别词高星召回（搜音乐反馈）：best-match 路池子
+        // 里高星相关应用常不在首屏，按星标排序再召回一路
+        // topic/扩展词，融合后高星本体进池；只首屏加，
+        // 续载靠排序变体轮换，不烧配额。
+        if (isCategory && offset == 0) {
+          if (conceptTopics.isNotEmpty) {
+            addRoute('topic:${conceptTopics.first}', 1.35, sort: 'stars');
+          }
+          if (expansionTerms.isNotEmpty) {
+            addRoute(
+              GitHubQueryBuilder.escapeTerm(expansionTerms.first),
+              1.25,
+              sort: 'stars',
+            );
+          }
+        }
+        // 拼写容错路：无精确命中且单词查询时补纠错/词干路，
+        // 错一字母仍召回正确项目（至多 2 路、走缓存与预算）。
+        if (searchFuzzy && offset == 0 && !hasExact && isExactName) {
+          for (final t in typoRecallQueries(query.trim())) {
+            addRoute(t, 1.1);
+          }
+        }
         final ghRoutes = <({List<Repo> items, double weight})>[];
         var ghTotal = 0;
+        // 网页端双路融合：GitHub 网页搜索召回量大排序好，
+        // 与 API 并行、任一路失败另一路顶上，解析失败不卡。
+        void emitFusionPartial() {
+          if (ghRoutes.isEmpty && items.isEmpty) return;
+          onPartial?.call((
+            items: rrfFuse(
+              query,
+              [(items: items, weight: 1.0), ...ghRoutes],
+              limit: offset == 0
+                  ? searchFirstBatchSize
+                  : searchContinuationBatchSize,
+            ),
+            total: total,
+            source: items.isEmpty ? 'github' : 'backend+github',
+          ));
+        }
+
+        var webFailed = false;
+        // 网站搜索多路并行（原词/in:name/扩展/topic/星标序），
+        // 每路先到先融合；全灭才记 webFailed。
+        final webQueries = webSearchQueries(
+          query.trim(),
+          expansionTerms: expansionTerms,
+          topics: conceptTopics,
+        );
+        var webAny = false;
+        // 网站全量分页：原词/in:name 首屏连抓 4 页（竞品
+        // 四五页量级），其余路抓当前页；模糊变体（纠错/
+        // 去重/截断）也走网站路。全部并行先到先融合。
+        final webJobs = <({String q, double weight, bool stars, int page})>[];
+        for (var i = 0; i < webQueries.length; i++) {
+          final wq = webQueries[i];
+          final pages = (offset == 0 && i < 2) ? 4 : 1;
+          for (var p = 0; p < pages; p++) {
+            webJobs.add((
+              q: wq.q,
+              weight: wq.weight - p * 0.05,
+              stars: wq.starsSort,
+              page: page + p,
+            ));
+          }
+        }
+        if (searchFuzzy && offset == 0 && isExactName) {
+          for (final t in typoRecallQueries(query.trim())) {
+            webJobs.add((q: t, weight: 1.1, stars: false, page: page));
+          }
+        }
+        final webFuture = Future.wait([
+          for (final job in webJobs)
+            _githubWebSearch(
+              job.q,
+              page: job.page,
+              starsSort: job.stars,
+              cancelToken: cancelToken,
+            ).then<void>(
+              (r) {
+                if (r.isNotEmpty) {
+                  webAny = true;
+                  ghRoutes.add((items: r, weight: job.weight));
+                  emitFusionPartial();
+                }
+              },
+              onError: (_) {},
+            ),
+        ]).then((_) {
+          if (!webAny) webFailed = true;
+        });
         var ghFailed = false;
-        final results = await Future.wait([
-          for (final route in routes.take(5))
-            () async {
-              try {
-                final r = await _githubSearchCachedFull(route.q);
-                return (items: r.items, total: r.total, weight: route.weight);
-              } on ApiException {
-                return null;
+        var ghRateLimited = false;
+        // 路数按登录态收敛并按权重选路（见 searchRouteLimit）；
+        // 并发上限 2 降 secondary limit 突发，信号量池慢路
+        // 不阻塞整批。缓存命中路也占名额但瞬时返回。
+        final selectedRoutes = selectSearchRoutes(
+          routes,
+          searchRouteLimit(loggedIn: isLoggedIn, firstPage: offset == 0),
+        );
+        final results =
+            List<({List<Repo> items, int total, double weight})?>.filled(
+              selectedRoutes.length,
+              null,
+            );
+        var nextRoute = 0;
+        Future<void> routeWorker() async {
+          while (nextRoute < selectedRoutes.length) {
+            final index = nextRoute++;
+            final route = selectedRoutes[index];
+            try {
+              final r = await _githubSearchCachedFull(
+                route.q,
+                page: apiVariant.apiPage,
+                sort: route.sort.isNotEmpty ? route.sort : apiVariant.sort,
+                cancelToken: cancelToken,
+              );
+              results[index] = (
+                items: r.items,
+                total: r.total,
+                weight: route.weight,
+              );
+              // 任一 GitHub 路先到先融合上屏（增量帧），
+              // 不等其余路/网页端等齐。
+              if (r.items.isNotEmpty) {
+                ghRoutes.add((items: r.items, weight: route.weight));
+                emitFusionPartial();
               }
-            }(),
+            } on ApiException catch (e) {
+              // 取消不吞：旧搜索整单停，不再进镜像兜底烧配额。
+              if (e.cancelled || (cancelToken?.isCancelled ?? false)) {
+                rethrow;
+              }
+              if (e.rateLimited) ghRateLimited = true;
+              results[index] = null;
+            }
+          }
+        }
+
+        await Future.wait([
+          for (var i = 0; i < 2 && i < selectedRoutes.length; i++)
+            routeWorker(),
         ]);
+        await webFuture;
         for (final r in results) {
           if (r == null) {
             ghFailed = true;
             continue;
           }
-          if (r.items.isNotEmpty) {
-            ghRoutes.add((items: r.items, weight: r.weight));
-          }
           if (r.total > ghTotal) ghTotal = r.total;
         }
-        if (ghRoutes.isEmpty && searchMirror) {
+        // 镜像补召回（magpie 案例根因环）：旧口径真限流
+        // 主动跳过镜像，GitHub 路全灭时只剩后端小池 5 条。
+        // 镜像是不同出口/另一份配额，限流时更该换线；
+        // 融合池太小时即使已有网页端几条也补镜像大池。
+        final pooledUnique = <String>{
+          for (final r in items) r.fullName.toLowerCase(),
+          for (final route in ghRoutes)
+            for (final r in route.items) r.fullName.toLowerCase(),
+        }.length;
+        if (searchMirror &&
+            (ghRoutes.isEmpty || searchPoolTooSmall(pooledUnique))) {
           for (final route in routes.take(3)) {
             try {
               final m = await _mirrorSearchPage(
                 route.q,
-                page: 1,
+                page: apiVariant.apiPage,
                 preferredMirrorTemplate: preferredMirrorTemplate,
                 cancelToken: cancelToken,
+                perPage: 100,
               );
               if (m.items.isNotEmpty) {
                 ghRoutes.add((items: m.items, weight: route.weight));
                 if (m.total > ghTotal) ghTotal = m.total;
+                emitFusionPartial();
                 break;
               }
-            } on ApiException {
+            } on ApiException catch (e) {
+              if (e.cancelled || (cancelToken?.isCancelled ?? false)) {
+                rethrow;
+              }
               /* 单路镜像失败继续 */
             }
           }
         }
-        if (ghRoutes.isNotEmpty) {
-          // RRF 融合后端路+GitHub 多路，首屏 50 条（旧 take(30)
-          // 后端占满挤掉 GitHub 结果）；total 取两源并集估计。
-          final merged = rrfFuse(query, [
-            (items: items, weight: 1.0),
-            ...ghRoutes,
-          ], limit: 50);
-          final unionTotal = total + ghTotal > merged.length
-              ? total + ghTotal
-              : merged.length;
+        if (ghRoutes.isNotEmpty || items.isNotEmpty) {
+          // RRF 融合后端路+GitHub/网页端多路：首屏 100 条，
+          // 续载每批 50 条，池子不设上限。任一路满页或报告
+          // 总量未耗尽即视为还有更多，total 用哨兵保 hasMore；
+          // 各路都枯竭才收敛收尾（空批由 UI 标 exhausted）。
+          final merged = rrfFuse(
+            query,
+            [(items: items, weight: 1.0), ...ghRoutes],
+            limit: offset == 0
+                ? searchFirstBatchSize
+                : searchContinuationBatchSize,
+          );
+          final backendMore =
+              items.length >= 50 || total > backendOffset + items.length;
+          final ghMore =
+              ghRoutes.any((r) => r.items.length >= 50) ||
+              ghTotal > apiVariant.apiPage * 100;
+          final unionTotal = total + ghTotal;
           return (
             items: merged,
-            total: unionTotal,
+            total: searchContinuationTotal(
+              offset: offset,
+              returned: merged.length,
+              reportedTotal: unionTotal,
+              // 补召回路失败保续载：下滑换下一批页重试，
+              // 不卡死首屏几条（magpie 5 条案例）。
+              hasMore: searchContinuationHasMore(
+                backendMore: backendMore,
+                ghMore: ghMore,
+                supplementFailed: ghFailed || ghRateLimited || webFailed,
+                mergedCount: merged.length,
+                // 未知条目多时筛选后可见可能只剩几条（Maggie 3 条）：
+                // 保 hasMore 让自动续载扩池找已确认条目，不假死。
+                unknownInstallerCount:
+                    merged.where((r) => r.installerUnknown).length,
+              ),
+            ),
             source: items.isEmpty ? 'github' : 'backend+github',
           );
         }
@@ -1871,7 +2413,18 @@ class Api {
           // 无结果且无镜像：保留空结果口径，页面给纠错提示。
         }
       }
-      return (items: items, total: total, source: 'backend');
+      return (
+        items: items,
+        total: searchContinuationTotal(
+          offset: offset,
+          returned: items.length,
+          reportedTotal: total,
+          hasMore:
+              items.isNotEmpty &&
+              (items.length >= 50 || total > backendOffset + items.length),
+        ),
+        source: 'backend',
+      );
     } on ApiException catch (backendError) {
       // 预取取消不进兜底链：直接抛取消，带宽立即让出。
       if (backendError.cancelled || (cancelToken?.isCancelled ?? false)) {
@@ -1885,11 +2438,16 @@ class Api {
         try {
           final r = await _githubSearchPage(
             githubQueryOf(q),
-            page: page,
+            page: apiVariant.apiPage,
+            sort: apiVariant.sort.isEmpty ? 'stars' : apiVariant.sort,
+            perPage: 50,
             cancelToken: cancelToken,
           );
           if (r.items.isNotEmpty || q == routes.last) {
-            if (r.items.isNotEmpty) return r;
+            if (r.items.isNotEmpty) {
+              onPartial?.call(r);
+              return r;
+            }
           }
         } on ApiException catch (e) {
           ghError = e;
@@ -1901,11 +2459,14 @@ class Api {
           try {
             final m = await _mirrorSearchPage(
               githubQueryOf(q),
-              page: page,
+              page: apiVariant.apiPage,
               preferredMirrorTemplate: preferredMirrorTemplate,
               cancelToken: cancelToken,
             );
-            if (m.items.isNotEmpty) return m;
+            if (m.items.isNotEmpty) {
+              onPartial?.call(m);
+              return m;
+            }
           } on ApiException catch (e) {
             ghError ??= e;
           }
@@ -1984,8 +2545,11 @@ class Api {
     return null;
   }
 
-  /// 场景搜索多路召回：每路 GitHub 直连（缓存）→ 镜像 → 后端关键词，
-  /// 合并去重后按主题/相关度排序；全部失败才抛错，不假成功。
+  /// 场景搜索多路召回：各路并发（旧实现串行 4 路、滑到
+  /// 相关推荐才启动且等齐），每路 GitHub 直连（缓存）→
+  /// 镜像兜底，后端关键词补召回与直连同路并行；任一路
+  /// 先到先发增量帧，合并去重后按主题/相关度排序；
+  /// 全部失败才抛错，不假成功。
   Future<({List<Repo> items, int total, String source})> _sceneSearch(
     int offset, {
     required String topic,
@@ -1993,6 +2557,7 @@ class Api {
     required bool searchMirror,
     required String preferredMirrorTemplate,
     HttpCancelToken? cancelToken,
+    SearchPartialCallback? onPartial,
   }) async {
     final queries = relatedRepo != null
         ? relatedSceneQueries(relatedRepo)
@@ -2003,11 +2568,47 @@ class Api {
     var source = relatedRepo != null ? 'related' : 'topic';
     ApiException? lastError;
     var anySuccess = false;
-    for (final q in queries) {
+
+    List<Repo> ranked() {
+      final items = merged.values.toList();
+      return (relatedRepo != null
+              ? relatedRank(relatedRepo, items)
+              : topicRank(topic, items))
+          .take(30)
+          .toList();
+    }
+
+    void emitPartial() {
+      if (merged.isEmpty) return;
+      onPartial?.call((items: ranked(), total: total, source: source));
+    }
+
+    Future<void> runQuery(String q) async {
+      // 后端补召回与 GitHub 路并行起跑（只用普通词，不带
+      // topic:/language: 限定符），失败不阻断本路。
+      final backendFuture = (page == 1 && !q.contains(':'))
+          ? () async {
+              try {
+                final o = _mapOf(
+                  await _decode(
+                    await _getText(
+                      '${_backend}search?q=${Uri.encodeQueryComponent(q)}'
+                      '&platform=android&limit=30&offset=0',
+                      timeout: backendShortTimeout,
+                      cancelToken: cancelToken,
+                    ),
+                  ),
+                );
+                return _toRepos(o['items']);
+              } catch (_) {
+                return const <Repo>[];
+              }
+            }()
+          : Future.value(const <Repo>[]);
       List<Repo> items = const [];
       try {
         if (page == 1) {
-          items = await _githubSearchCached(q);
+          items = await _githubSearchCached(q, cancelToken: cancelToken);
         } else {
           final r = await _githubSearchPage(
             q,
@@ -2019,6 +2620,8 @@ class Api {
         }
         anySuccess = true;
       } on ApiException catch (e) {
+        // 取消整单停：不逐路进镜像/后端继续烧配额。
+        if (e.cancelled || (cancelToken?.isCancelled ?? false)) rethrow;
         lastError = e;
         if (searchMirror) {
           try {
@@ -2037,32 +2640,16 @@ class Api {
           }
         }
       }
-      // 后端索引补召回（只用普通词，不带 topic:/language: 限定符）：
-      // 后端条目带安装包标记，与直连合并更完整。
-      if (page == 1 && !q.contains(':')) {
-        try {
-          final o = _mapOf(
-            _decode(
-              await _getText(
-                '${_backend}search?q=${Uri.encodeQueryComponent(q)}'
-                '&platform=android&limit=30&offset=0',
-                // 补召回失败不阻断：短超时不拖场景搜索。
-                timeout: backendShortTimeout,
-                cancelToken: cancelToken,
-              ),
-            ),
-          );
-          final backendItems = _toRepos(o['items']);
-          if (backendItems.isNotEmpty) anySuccess = true;
-          items = [...items, ...backendItems];
-        } catch (_) {
-          // 后端补召回失败不阻断直连/镜像结果。
-        }
-      }
-      for (final r in items) {
+      final backendItems = await backendFuture;
+      if (backendItems.isNotEmpty) anySuccess = true;
+      for (final r in [...items, ...backendItems]) {
         merged.putIfAbsent(r.fullName.toLowerCase(), () => r);
       }
+      // 本路先到先出增量帧，不等其余路等齐。
+      emitPartial();
     }
+
+    await Future.wait([for (final q in queries) runQuery(q)]);
     if (!anySuccess && merged.isEmpty) {
       throw lastError ??
           ApiException(
@@ -2072,19 +2659,25 @@ class Api {
             ),
           );
     }
-    var items = merged.values.toList();
-    items = relatedRepo != null
-        ? relatedRank(relatedRepo, items)
-        : topicRank(topic, items);
+    final items = ranked();
     return (
-      items: items.take(30).toList(),
-      total: total > items.length ? total : items.length,
+      items: items,
+      // 场景搜索同样续载不设池上限：本页合并量超过一页即
+      // 表明下一页还有，total 哨兵保 hasMore。
+      total: searchContinuationTotal(
+        offset: offset,
+        returned: items.length,
+        reportedTotal: total,
+        hasMore: merged.length > 30 || total > offset + 30,
+      ),
       source: source,
     );
   }
 
   /// 镜像搜索：逐个镜像代理 api.github.com 搜索，单镜像 12 秒超时；
   /// 返回空结果时继续试下一个，全部失败抛错由调用方决定口径。
+  /// 整链总截止 20 秒（含刷新镜像列表）：候选再多也不逐个
+  /// 12 秒串行等到几分钟，用户早就以为搜索卡死。
   Future<({List<Repo> items, int total, String source})> _mirrorSearchPage(
     String query, {
     required int page,
@@ -2093,6 +2686,7 @@ class Api {
     String sort = 'stars',
     int perPage = 30,
   }) async {
+    final deadline = DateTime.now().add(const Duration(seconds: 20));
     // 后端还活着时先刷新镜像列表（拿不到用缓存/内置，不阻断）。
     if (_mirrorCache.isEmpty) {
       try {
@@ -2104,6 +2698,11 @@ class Api {
     for (final mirror in searchMirrorCandidates(
       preferredTemplate: preferredMirrorTemplate,
     )) {
+      final remaining = deadline.difference(DateTime.now());
+      if (remaining <= Duration.zero) break;
+      if (cancelToken?.isCancelled ?? false) {
+        throw cancelledApiException();
+      }
       try {
         final result = await _githubSearchPage(
           query,
@@ -2113,6 +2712,9 @@ class Api {
           wrap: mirror.apply,
           viaMirror: true,
           cancelToken: cancelToken,
+          requestTimeout: remaining < const Duration(seconds: 12)
+              ? remaining
+              : const Duration(seconds: 12),
         );
         final tagged = (
           items: result.items,
@@ -2122,6 +2724,7 @@ class Api {
         if (result.items.isNotEmpty) return tagged;
         empty ??= tagged;
       } on ApiException catch (e) {
+        if (e.cancelled) rethrow;
         last = e;
       }
     }
@@ -2131,18 +2734,30 @@ class Api {
 
   /// 匿名 GitHub 搜索（带缓存/冷却）：命中缓存不烧配额；
   /// 限流后冷却期内直接抛错由调用方切镜像/保留后端结果。
-  Future<List<Repo>> _githubSearchCached(String query) async =>
-      (await _githubSearchCachedFull(query)).items;
+  Future<List<Repo>> _githubSearchCached(
+    String query, {
+    HttpCancelToken? cancelToken,
+  }) async =>
+      (await _githubSearchCachedFull(query, cancelToken: cancelToken)).items;
 
   Future<({List<Repo> items, int total})> _githubSearchCachedFull(
-    String query,
-  ) async {
+    String query, {
+    int page = 1,
+    String sort = '',
+    HttpCancelToken? cancelToken,
+  }) async {
+    // 旧搜索已取消：查缓存/扣预算/发请求之前直接停，
+    // 不烧搜索配额、不抢新搜索带宽（审计批B）。
+    if (cancelToken?.isCancelled ?? false) {
+      throw cancelledApiException();
+    }
     // 缓存键只做大小写/空白归一，保留标点与限定符：旧 compactQuery
     // 键把 -_/ 与空格全抹掉，foo-bar / foo bar / foo/bar / foobar、
     // "file manager" 短语与普通词、topic:x 与 topic x 会串同一份
-    // 缓存结果。页码/排序在本入口固定（page 1、stars 序），
-    // 故键只需区分查询本身。
-    final key = query.trim().replaceAll(RegExp(r'\s+'), ' ').toLowerCase();
+    // 缓存结果。续载分页后键须再区分页码与排序变体，防串页。
+    final key =
+        '${query.trim().replaceAll(RegExp(r'\s+'), ' ').toLowerCase()}'
+        '|p$page|s$sort';
     final cached = _ghSearchCache[key];
     // 正缓存 TTL 10 分钟；负缓存（空结果）TTL 2 分钟防反复撞配额，
     // 过期自动重查不粘住。
@@ -2155,27 +2770,27 @@ class Api {
       return (items: List.of(cached.items), total: cached.total);
     }
     final stale = cached; // 过期缓存留作限流兜底，不先删。
-    if (!_reserveSearchBudget()) {
-      throw ApiException(
-        tr(
-          '搜索请求过于频繁，稍后再试',
-          'Search requests are too frequent, try again later',
-        ),
-        statusCode: 429,
-      );
-    }
+    // 预算统一在 _githubSearchPage 直连处扣（见该处），
+    // 超预算抛 rateLimited 带恢复时刻，下面过期缓存兜底。
     // best-match + per_page=100：小仓不被 stars 序埋掉。
     late final ({List<Repo> items, int total, String source}) result;
     try {
-      result = await _githubSearchPage(query, page: 1, sort: '', perPage: 100);
+      result = await _githubSearchPage(
+        query,
+        page: page,
+        sort: sort,
+        perPage: 100,
+        cancelToken: cancelToken,
+      );
     } on ApiException catch (e) {
+      if (e.cancelled || (cancelToken?.isCancelled ?? false)) rethrow;
       // 限流缓存兜底：有旧结果先给旧结果，不报错糊脸。
       if (e.rateLimited && stale != null && stale.items.isNotEmpty) {
         return (items: List.of(stale.items), total: stale.total);
       }
       rethrow;
     }
-    while (_ghSearchCache.length >= 60) {
+    while (_ghSearchCache.length >= 120) {
       _ghSearchCache.remove(_ghSearchCache.keys.first);
     }
     _ghSearchCache[key] = (
@@ -2186,6 +2801,46 @@ class Api {
     return (items: result.items, total: result.total);
   }
 
+  /// 网页数据多线路取数：逐条换加速线、直连垫底，
+  /// 任一线 403/410/超时只淘汰该线（与 GithubRead
+  /// 网页兜底同口径，不再单线死页）。
+  Future<String> _fetchWebMulti(
+    String url, {
+    HttpCancelToken? cancelToken,
+  }) async {
+    Object? lastError;
+    for (final attempt in Accelerator.instance.dataWebAttemptUrls(url)) {
+      try {
+        return await httpGetTextCapped(
+          attempt,
+          timeout: const Duration(seconds: 15),
+          maxBytes: 4 * 1024 * 1024,
+          cancelToken: cancelToken,
+        );
+      } catch (e) {
+        if (e is ApiException && e.cancelled) rethrow;
+        lastError = e;
+      }
+    }
+    throw lastError ?? ApiException(tr('网络连接失败', 'Network failed'));
+  }
+
+  /// GitHub 网页搜索（匿名、不带 Token）：召回池补充路，
+  /// 超时 12 秒、解析不出返回空由调用方融合兜底。
+  Future<List<Repo>> _githubWebSearch(
+    String query, {
+    required int page,
+    bool starsSort = false,
+    HttpCancelToken? cancelToken,
+  }) async {
+    final url =
+        'https://github.com/search?q=${Uri.encodeQueryComponent(query)}'
+        '&type=repositories&p=$page'
+        '${starsSort ? '&s=stars&o=desc' : ''}';
+    final html = await _fetchWebMulti(url, cancelToken: cancelToken);
+    return parseGitHubWebSearchRepos(html);
+  }
+
   Future<({List<Repo> items, int total, String source})> _githubSearchPage(
     String query, {
     required int page,
@@ -2194,7 +2849,13 @@ class Api {
     String Function(String url)? wrap,
     bool viaMirror = false,
     HttpCancelToken? cancelToken,
+    Duration? requestTimeout,
   }) async {
+    // 已取消先停：不扣预算、不发请求（直连兜底路此前漏检）。
+    if (cancelToken?.isCancelled ?? false) {
+      throw cancelledApiException();
+    }
+    DateTime? budgetStamp;
     if (!viaMirror) {
       final cooldown = _ghCooldownUntil;
       if (cooldown != null && DateTime.now().isBefore(cooldown)) {
@@ -2216,6 +2877,28 @@ class Api {
         );
       }
     }
+    if (!viaMirror) {
+      final reserved = _reserveSearchBudget();
+      budgetStamp = reserved.stamp;
+      final budgetResetAt = reserved.resetAt;
+      if (budgetResetAt != null) {
+        final recovery = rateLimitRecoveryHint(budgetResetAt);
+        throw ApiException(
+          isLoggedIn
+              ? tr(
+                  '搜索请求过于频繁$recovery，稍后再试',
+                  'Search requests are too frequent$recovery; try again later',
+                )
+              : tr(
+                  '搜索请求过于频繁$recovery，稍后再试；登录 GitHub 可提高额度',
+                  'Search requests are too frequent$recovery; try again later, or sign in to GitHub for a higher limit',
+                ),
+          statusCode: 429,
+          rateLimited: true,
+          rateLimitResetAt: budgetResetAt,
+        );
+      }
+    }
     // sort 为空 = GitHub best match（不传 sort/order），
     // 识别搜索用：sort=stars 会把小仓真仓库埋掉。
     final url =
@@ -2225,12 +2908,14 @@ class Api {
         '&per_page=$perPage&page=$page';
     try {
       final o = _mapOf(
-        _decode(
+        await _decode(
           await _getText(
             wrap == null ? url : wrap(url),
-            timeout: viaMirror
-                ? const Duration(seconds: 12)
-                : const Duration(seconds: 25),
+            timeout:
+                requestTimeout ??
+                (viaMirror
+                    ? const Duration(seconds: 12)
+                    : const Duration(seconds: 25)),
             cancelToken: cancelToken,
           ),
         ),
@@ -2250,6 +2935,10 @@ class Api {
         source: viaMirror ? 'mirror' : 'github',
       );
     } on ApiException catch (e) {
+      // 本地取消退还预算：没真消耗服务器配额。
+      if (e.cancelled || (cancelToken?.isCancelled ?? false)) {
+        _refundSearchBudget(budgetStamp);
+      }
       // 只有真限流进冷却（小改进 104）：权限型 403 不锁
       // 搜索 60 秒；冷却时长按恢复时刻封顶（小改进 6）。
       if (!viaMirror && e.rateLimited) {
@@ -2291,7 +2980,7 @@ class Api {
     Future<List<dynamic>> fetchPage(String url) async {
       Object? decoded;
       try {
-        decoded = _decode(await _getText(url, cancelToken: cancelToken));
+        decoded = await _decode(await _getText(url, cancelToken: cancelToken));
         if (decoded is! List) {
           throw ApiException(
             tr(
@@ -2307,7 +2996,7 @@ class Api {
           preferredTemplate: preferredMirrorTemplate,
         )) {
           try {
-            final d = _decode(
+            final d = await _decode(
               await _getText(
                 mirror.apply(url),
                 timeout: const Duration(seconds: 12),
@@ -2340,21 +3029,53 @@ class Api {
     }
 
     List<Repo> items;
+    // 网站优先：作者 repositories 页先行，API 补缺。
     try {
-      items = await fetchAll(false);
-      if (items.isEmpty) {
-        // 可能是组织名：users 接口对组织可能空回，切 orgs 再试；
-        // orgs 也空/失败则保留空结果不误报。
-        try {
-          final orgItems = await fetchAll(true);
-          if (orgItems.isNotEmpty) items = orgItems;
-        } on ApiException {
-          // 保持 users 空结果。
+      items = parseWebOwnerRepos(
+        await _fetchWebMulti(
+          'https://github.com/${Uri.encodeComponent(owner)}'
+          '?tab=repositories',
+          cancelToken: cancelToken,
+        ).timeout(const Duration(seconds: 10)),
+        owner: owner,
+      );
+    } catch (_) {
+      items = const [];
+    }
+    if (items.isEmpty) {
+      try {
+        items = await fetchAll(false);
+        if (items.isEmpty) {
+          // 可能是组织名：users 接口对组织可能空回，切 orgs 再试；
+          // orgs 也空/失败则保留空结果不误报。
+          try {
+            final orgItems = await fetchAll(true);
+            if (orgItems.isNotEmpty) items = orgItems;
+          } on ApiException {
+            // 保持 users 空结果。
+          }
+        }
+      } on ApiException catch (e) {
+        if (e.statusCode == 404) {
+          items = await fetchAll(true);
+        } else {
+          // 403 限流网页兜底：作者 repositories 页解析，
+          // 不报错死页（组织页同路径形态）。
+          try {
+            items = parseWebOwnerRepos(
+              await _fetchWebMulti(
+                'https://github.com/${Uri.encodeComponent(owner)}'
+                '?tab=repositories',
+                cancelToken: cancelToken,
+              ),
+              owner: owner,
+            );
+          } catch (_) {
+            items = const [];
+          }
+          if (items.isEmpty) rethrow;
         }
       }
-    } on ApiException catch (e) {
-      if (e.statusCode != 404) rethrow;
-      items = await fetchAll(true);
     }
     int rank(Repo r) =>
         r.hasAndroidInstaller ? 0 : (r.installerUnknown ? 1 : 2);
@@ -2372,6 +3093,26 @@ class Api {
     Duration timeout = const Duration(seconds: 25),
     HttpCancelToken? cancelToken,
   }) async {
+    // 网站与后端+API 并行：网站结果只补缺/兜底，不再
+    // 可用即整包返回（1.8.0.33：网站解析缺最新版/更新
+    // 时间/主页/下载量等字段，整包返回详情页大片空白）。
+    // 并行不串行等网站，详情完整度与速度都不牺牲。
+    Future<Repo?> webFuture = () async {
+      try {
+        return parseWebRepoDetail(
+          await _fetchWebMulti(
+            'https://github.com/${Uri.encodeComponent(owner)}'
+            '/${Uri.encodeComponent(name)}',
+            cancelToken: cancelToken,
+          ).timeout(const Duration(seconds: 10)),
+          owner: owner,
+          name: name,
+        );
+      } catch (e) {
+        if (e is ApiException && e.cancelled) rethrow;
+        return null;
+      }
+    }();
     // 后端索引与 GitHub 官方并行拉、合并（见 mergeRepoFreshness）：
     // 只用后端会显示滞后的星标/简介，只用 GitHub 又缺下载量/
     // 最新版/安装包标记。一侧失败用另一侧，两侧都失败才抛错。
@@ -2392,7 +3133,7 @@ class Api {
     final backendFuture = attempt(() async {
       final repo = _parseBackendRepo(
         _mapOf(
-          _decode(
+          await _decode(
             await _getText(
               '${_backend}repo/${Uri.encodeComponent(owner)}'
               '/${Uri.encodeComponent(name)}',
@@ -2412,7 +3153,7 @@ class Api {
     final githubFuture = attempt(() async {
       final repo = _parseGithubRepo(
         _mapOf(
-          _decode(
+          await _decode(
             await _getText(
               _repoPath(owner, name),
               timeout: timeout,
@@ -2467,9 +3208,27 @@ class Api {
     unregisterBackend?.call();
     if (backend == null && github == null) {
       if (cancelToken?.isCancelled ?? false) throw cancelledApiException();
+      // API/后端全失败（403 限流等）：并行网站结果兜底，
+      // 详情能打开不死页（字段缺失如实为空不编造），
+      // 不再重复抓一遍仓库页。
+      final webRepo = await webFuture;
+      if (webRepo != null) return webRepo;
       throw ApiException(tr('仓库数据加载失败', 'Failed to load repository data'));
     }
-    return mergeRepoFreshness(backend, github);
+    final merged = mergeRepoFreshness(backend, github);
+    // 网站补缺：底座字段已齐时不等网站慢线（短护栏），
+    // 缺简介/计数/语言等才等网站结果补上。
+    final needsWeb =
+        merged.description.isEmpty ||
+        merged.stars == 0 ||
+        merged.language.isEmpty ||
+        merged.topics.isEmpty;
+    if (!needsWeb) return merged;
+    final webRepo = await webFuture.timeout(
+      const Duration(seconds: 3),
+      onTimeout: () => null,
+    );
+    return mergeWebRepoDetail(webRepo, merged);
   }
 
   Future<List<Release>> releases(
@@ -2478,6 +3237,18 @@ class Api {
     Duration timeout = const Duration(seconds: 25),
     HttpCancelToken? cancelToken,
   }) async {
+    // 网站优先：releases/expanded_assets 先行（12 秒护栏），
+    // 有资产即返回不烧配额；网站无结果才走 API/后端补缺。
+    try {
+      final web = await _webReleases(
+        owner,
+        name,
+        cancelToken: cancelToken,
+      ).timeout(const Duration(seconds: 12));
+      if (web.isNotEmpty) return web;
+    } catch (e) {
+      if (e is ApiException && e.cancelled) rethrow;
+    }
     // GitHub 官方为准：后端索引滞后时最新版/下载量停在旧值
     // （2026-12-25 真机最新发布还显示上一版）。官方成功即用
     // （空列表也是真空，不拿后端旧列表复活已删版本）；
@@ -2497,7 +3268,7 @@ class Api {
           timeout: timeout,
           cancelToken: backendToken,
         );
-        return _toReleases(_decode(text));
+        return _toReleases(await _decode(text));
       }();
       // 官方成功取消后端时其错误无人消费，吞一份防未处理异常。
       unawaited(backendFuture!.then((_) {}, onError: (_) {}));
@@ -2528,7 +3299,7 @@ class Api {
         fallback = backendFuture != null
             ? await backendFuture!
             : _toReleases(
-                _decode(
+                await _decode(
                   await _getText(
                     '$_backend${backendReleasesPath(owner, name)}',
                     timeout: timeout,
@@ -2548,12 +3319,19 @@ class Api {
       // 「没有发布版」。抛官方真实错误（限流带恢复时刻），
       // 上层显示加载失败可重试；官方成功返回的空列表才是
       // 真空（上方已直接 return）。
-      if (fallback == null || fallback.isEmpty) {
-        // 抛官方错误 e（不是后端兜底错误，不能 rethrow）。
-        final githubError = e;
-        throw githubError;
+      if (fallback != null && fallback.isNotEmpty) return fallback;
+      // 配额耗尽下载闭环（1.8.0.20）：官方 API 与后端
+      // 索引都拿不到时走网页端 releases/expanded_assets
+      // 解析资产直链，不依赖 API 配额，下载照常闭环。
+      try {
+        final web = await _webReleases(owner, name, cancelToken: cancelToken);
+        if (web.isNotEmpty) return web;
+      } on ApiException catch (webError) {
+        if (webError.cancelled) rethrow;
       }
-      return fallback;
+      // 抛官方错误 e（不是后端/网页兜底错误，不能 rethrow）。
+      final githubError = e;
+      throw githubError;
     }
   }
 
@@ -2563,8 +3341,64 @@ class Api {
     String name, {
     Duration timeout = const Duration(seconds: 25),
     HttpCancelToken? cancelToken,
-  }) =>
-      _githubReleases(owner, name, timeout: timeout, cancelToken: cancelToken);
+  }) async {
+    try {
+      return await _githubReleases(
+        owner,
+        name,
+        timeout: timeout,
+        cancelToken: cancelToken,
+      );
+    } on ApiException catch (e) {
+      // 自更新配额耗尽同样走网页端资产兜底，不卡死。
+      if (e.cancelled) rethrow;
+      final web = await _webReleases(owner, name, cancelToken: cancelToken);
+      if (web.isNotEmpty) return web;
+      rethrow;
+    }
+  }
+
+  /// 网页端 Release 列表（不依赖 API 配额）：releases 页
+  /// 取最近 tag（至多 3 版），逐版 expanded_assets 解析
+  /// 资产直链。网页取数走加速整站镜像、失败回退直连。
+  Future<List<Release>> _webReleases(
+    String owner,
+    String name, {
+    HttpCancelToken? cancelToken,
+  }) async {
+    Future<String> fetchWeb(String url) =>
+        _fetchWebMulti(url, cancelToken: cancelToken);
+
+    final base =
+        'https://github.com/${Uri.encodeComponent(owner)}'
+        '/${Uri.encodeComponent(name)}';
+    final tags = parseWebReleaseTags(
+      await fetchWeb('$base/releases'),
+      owner: owner,
+      name: name,
+    ).take(3);
+    final releases = <Release>[];
+    for (final tag in tags) {
+      final assets = parseWebReleaseAssets(
+        await fetchWeb(
+          '$base/releases/expanded_assets/${Uri.encodeComponent(tag)}',
+        ),
+        owner: owner,
+        name: name,
+        tag: tag,
+      );
+      if (assets.isEmpty) continue;
+      releases.add(
+        Release(
+          tag: tag,
+          prerelease: isPrereleaseVersionTag(tag),
+          htmlUrl: '$base/releases/tag/${Uri.encodeComponent(tag)}',
+          assets: assets,
+        ),
+      );
+    }
+    return releases;
+  }
 
   // ---- 仓库探索：分支 / Fork 主仓与同源分支 / 开源依赖 ----
   // 全部 GitHub 官方 API 匿名只读，不带 Token、不经后端/镜像；
@@ -2612,11 +3446,35 @@ class Api {
     final key = '${owner.toLowerCase()}/${name.toLowerCase()}';
     final cached = _freshExplore(_branchesCache, key);
     if (cached != null) return cached;
-    final text = await _getText(
-      '${_repoPath(owner, name)}/branches?per_page=100',
-      cancelToken: cancelToken,
-    );
-    final branches = parseBranches(_decode(text), defaultBranch: defaultBranch);
+    List<RepoBranch> branches;
+    try {
+      final text = await _getText(
+        '${_repoPath(owner, name)}/branches?per_page=100',
+        cancelToken: cancelToken,
+      );
+      branches = parseBranches(
+        await _decode(text),
+        defaultBranch: defaultBranch,
+      );
+    } on ApiException catch (e) {
+      if (e.cancelled) rethrow;
+      // 403 限流网页兜底：branches/all 页 /tree/ 链接。
+      final html = await _fetchWebMulti(
+        'https://github.com/${Uri.encodeComponent(owner)}'
+        '/${Uri.encodeComponent(name)}/branches/all',
+        cancelToken: cancelToken,
+      );
+      final seen = <String>{};
+      branches = [
+        for (final m in RegExp(
+          '/${RegExp.escape(owner)}/${RegExp.escape(name)}/tree/([^"/]+)',
+          caseSensitive: false,
+        ).allMatches(html))
+          if (seen.add(Uri.decodeComponent(m.group(1)!).toLowerCase()))
+            RepoBranch(name: Uri.decodeComponent(m.group(1)!)),
+      ];
+      if (branches.isEmpty) rethrow;
+    }
     _putExplore(_branchesCache, key, branches);
     return branches;
   }
@@ -2638,7 +3496,7 @@ class Api {
     if (cached != null) return cached;
     try {
       final detail = _mapOf(
-        _decode(
+        await _decode(
           await _getText(_repoPath(owner, name), cancelToken: cancelToken),
         ),
       );
@@ -2665,7 +3523,9 @@ class Api {
     final cached = _freshExplore(_forkNetworkCache, key);
     if (cached != null) return cached;
     final detail = _mapOf(
-      _decode(await _getText(_repoPath(owner, name), cancelToken: cancelToken)),
+      await _decode(
+        await _getText(_repoPath(owner, name), cancelToken: cancelToken),
+      ),
     );
     Repo? parseOrNull(Object? raw) {
       final map = safeMap(raw);
@@ -2690,7 +3550,7 @@ class Api {
         '${_repoPath(baseOwner, baseName)}/forks?sort=stargazers&per_page=30',
         cancelToken: cancelToken,
       );
-      final raw = _decode(text);
+      final raw = await _decode(text);
       forks = (raw is List ? raw : const [])
           .map(safeMap)
           .whereType<Map<String, dynamic>>()
@@ -2739,7 +3599,7 @@ class Api {
         '${_repoPath(owner, name)}/dependency-graph/sbom',
         cancelToken: cancelToken,
       );
-      deps = parseSbomDeps(_decode(text), selfFullName: '$owner/$name');
+      deps = parseSbomDeps(await _decode(text), selfFullName: '$owner/$name');
     } on ApiException catch (e) {
       if (e.cancelled) rethrow; // 取消后不再逐个试清单文件。
       deps = const [];
@@ -2756,7 +3616,7 @@ class Api {
             '${_repoPath(owner, name)}/contents/$path',
             cancelToken: cancelToken,
           );
-          final map = _mapOf(_decode(text));
+          final map = _mapOf(await _decode(text));
           final encoded = safeStr(map['content']).replaceAll(RegExp(r'\s'), '');
           if (encoded.isEmpty) continue;
           final content = utf8.decode(
@@ -2794,17 +3654,42 @@ class Api {
   /// 搜索「有安卓安装包」筛选对未知条目逐个调用，核实失败按没有
   /// 处理（不冒充有），结果缓存避免重复烧配额。
   Future<bool> verifyAndroidInstaller(String owner, String name) async {
+    try {
+      return await verifyAndroidInstallerOrThrow(owner, name);
+    } on ApiException {
+      return false;
+    }
+  }
+
+  /// 核实有无安卓包（失败抛错版，调用方区分失败与没有）：
+  /// 后端索引优先（hasInstallersAndroid 已知即用，不烧
+  /// GitHub 配额——1.8.0.27 熔断根因：逐仓查 Release 核实
+  /// 100 条烧光匿名配额、失败全隐藏，可见只剩几条）；
+  /// 后端未知/失败才查 Release 资产。
+  Future<bool> verifyAndroidInstallerOrThrow(String owner, String name) async {
     final key = '${owner.toLowerCase()}/${name.toLowerCase()}';
     final cached = _freshExplore(_installerVerified, key);
     if (cached != null) return cached;
-    var has = false;
+    bool? has;
     try {
+      final o = _mapOf(
+        await _decode(
+          await _getText(
+            '${_backend}repo/${Uri.encodeComponent(owner)}'
+            '/${Uri.encodeComponent(name)}',
+            timeout: backendShortTimeout,
+          ),
+        ),
+      );
+      if (o['hasInstallersAndroid'] is bool) {
+        has = o['hasInstallersAndroid'] as bool;
+      }
+    } catch (_) {
+      // 后端不可用走 Release 核实，不整单失败。
+    }
+    if (has == null) {
       final rels = await releases(owner, name);
       has = rels.any((r) => r.apkAssets.isNotEmpty);
-    } on ApiException {
-      // 核实失败（断网/限流）不缓存，下次开筛选可重试，
-      // 不把失败永久误杀成「没有安装包」。
-      return false;
     }
     if (_installerVerified.length >= 200 &&
         !_installerVerified.containsKey(key)) {
@@ -2812,6 +3697,48 @@ class Api {
     }
     _installerVerified[key] = (at: DateTime.now(), value: has);
     return has;
+  }
+
+  /// 核实中条目渐进核实（仅显示有安卓包定版配套）：未知
+  /// 条目逐个查 Release 确认，确认后回调上屏；核实失败
+  /// 保持未知不回调（不误放行、下次入口重试）。3 路并发、
+  /// 单次至多 60 条，缓存与 verifyAndroidInstaller 共享。
+  Future<void> verifyInstallersProgressive(
+    List<Repo> repos, {
+    required void Function(Repo resolved) onResolved,
+    bool Function()? shouldContinue,
+  }) async {
+    final pending = [
+      for (final r in repos)
+        if (r.installerUnknown && !r.hasAndroidInstaller) r,
+    ].take(60).toList();
+    var next = 0;
+    Future<void> worker() async {
+      while (next < pending.length) {
+        if (shouldContinue != null && !shouldContinue()) return;
+        final repo = pending[next++];
+        try {
+          final has = await verifyAndroidInstallerOrThrow(
+            repo.owner,
+            repo.repoName,
+          );
+          if (_installerVerified.length >= 200) {
+            _installerVerified.remove(_installerVerified.keys.first);
+          }
+          _installerVerified[repo.fullName.toLowerCase()] = (
+            at: DateTime.now(),
+            value: has,
+          );
+          onResolved(
+            repo.copyWith(hasAndroidInstaller: has, installerUnknown: false),
+          );
+        } catch (_) {
+          // 失败保持核实中隐藏，不误放行。
+        }
+      }
+    }
+
+    await Future.wait([for (var i = 0; i < 3; i++) worker()]);
   }
 
   Future<List<Release>> _githubReleases(
@@ -2825,7 +3752,7 @@ class Api {
       timeout: timeout,
       cancelToken: cancelToken,
     );
-    return _toReleases(_decode(text));
+    return _toReleases(await _decode(text));
   }
 
   // ---- 已装自动识别（上游 external-match，匿名；不带 Token） ----
@@ -2864,7 +3791,7 @@ class Api {
       buildExternalMatchBody(candidates, stripped: stripped),
     );
     final text = await _postJson('${_backend}external-match', body);
-    final o = _mapOf(_decode(text));
+    final o = _mapOf(await _decode(text));
     final result = <String, List<MatchCandidate>>{};
     final matches = o['matches'];
     if (matches is! List) return result;
@@ -3053,7 +3980,7 @@ class Api {
       mirrorsBackendFetchCount++;
       // 后端短超时：镜像列表拿不到用内置目录，不等满 25 秒。
       final o = _mapOf(
-        _decode(
+        await _decode(
           await _getText(
             '${_backend}mirrors/list',
             timeout: backendShortTimeout,

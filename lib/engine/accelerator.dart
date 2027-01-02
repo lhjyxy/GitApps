@@ -1068,6 +1068,38 @@ class Accelerator {
     return route.apply(url);
   }
 
+  /// 匿名网页数据兜底的尝试地址序（作者主页 410 根因修复）：
+  /// 旧口径只试 webUrl 一条加速线+直连，选中镜像回 410
+  /// （镜像下线/不支持该路径）且直连不通时整页死。数据
+  /// 读取不带 Cookie/凭据，与 API 竞速同口径：加速开即
+  /// 按 web 候选序逐条换线（测死线跳过、至多 5 条），
+  /// 直连垫底；手动指定直连/加速关只直连。
+  List<String> dataWebAttemptUrls(String url) {
+    if (!enabled || config.manualRouteId == 'direct') return [url];
+    final uri = Uri.tryParse(url);
+    if (uri == null ||
+        uri.scheme != 'https' ||
+        uri.host.toLowerCase() != 'github.com' ||
+        isCredentialWebPath(uri.path)) {
+      return [url];
+    }
+    final urls = <String>[];
+    void add(String u) {
+      if (u.isNotEmpty && !urls.contains(u)) urls.add(u);
+    }
+
+    final first = selected(AccelUse.web);
+    if (!first.isDirect) add(first.apply(url));
+    for (final r in candidates(AccelUse.web)) {
+      if (urls.length >= 5) break;
+      final lat = accelLatencyOf(r.id);
+      if (lat != null && lat < 0) continue;
+      add(r.apply(url));
+    }
+    add(url);
+    return urls;
+  }
+
   /// raw/图片地址改写（头像等）：加速开且选中非直连线路时
   /// 改写，失败由调用方回退原地址。
   String rawUrl(String url) {

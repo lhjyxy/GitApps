@@ -26,6 +26,7 @@ import '../engine/update_logic.dart';
 import '../engine/windows_install.dart';
 import '../engine/perf.dart';
 import '../engine/platform.dart';
+import '../engine/progressive_loading.dart';
 import '../engine/downloader.dart';
 import '../engine/state.dart';
 import '../engine/tiers.dart';
@@ -60,6 +61,86 @@ bool landscapeTwoPane(BuildContext context) {
 /// 故联动默认关、首页显式 sync: true；其余界面两页
 /// 各自独立滑动。联动时滑任意一页另一页同步相同偏移
 /// （按各自可滚范围钳制，短页到底停住不锁死长页）。
+/// 长标题统一机制（用户定版：缩字体保证显示完全、不省略）：
+/// 单行放不下先等比缩字号，缩到可读下限（基准的 62%、且
+/// 不低于 11）仍放不下才换行多行完整显示。根因：顶栏等
+/// 定高容器里 maxLines 多行 Text 会被 ClipRect 纵向裁掉
+/// （JMComic3-APK-NO-Ads 多行溢出被裁），缩字单行/下限
+/// 换行从源头消除裁切。全界面长名（顶栏/卡片/应用库/
+/// 刷项目）统一走此件，不再各处 maxLines 硬扛。
+class ShrinkingTitle extends StatelessWidget {
+  const ShrinkingTitle(
+    this.text, {
+    super.key,
+    this.style,
+    this.maxWrapLines = 3,
+    this.textAlign,
+  });
+
+  final String text;
+  final TextStyle? style;
+
+  /// 缩到下限换行时的最大行数（仍不省略：超长名按词/连
+  /// 字符断行，行数给足；定高顶栏传 2 并靠缩字先行）。
+  final int maxWrapLines;
+  final TextAlign? textAlign;
+
+  @override
+  Widget build(BuildContext context) {
+    final base = style ?? DefaultTextStyle.of(context).style;
+    final baseSize = base.fontSize ?? 17;
+    final minSize = (baseSize * 0.62).clamp(11.0, baseSize);
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final avail = constraints.maxWidth;
+        if (!avail.isFinite || avail <= 0) {
+          return Text(text, style: base, softWrap: true, textAlign: textAlign);
+        }
+        final scaler = MediaQuery.textScalerOf(context);
+        final painter = TextPainter(
+          text: TextSpan(text: text, style: base),
+          textDirection: Directionality.of(context),
+          textScaler: scaler,
+          maxLines: 1,
+        )..layout();
+        final widthAtBase = painter.width;
+        painter.dispose();
+        final size = fittedTitleFontSize(
+          textWidthAtBase: widthAtBase,
+          availableWidth: avail,
+          baseFontSize: baseSize,
+          minFontSize: minSize,
+        );
+        final wrap = titleNeedsWrap(
+          textWidthAtBase: widthAtBase,
+          availableWidth: avail,
+          baseFontSize: baseSize,
+          minFontSize: minSize,
+        );
+        // 换行时按行数反推继续缩字（浏览器超长标题）：保证
+        // maxWrapLines 行内完整显示，定高顶栏不裁中间行。
+        final effectiveSize = wrap
+            ? wrappedTitleFontSize(
+                textWidthAtBase: widthAtBase,
+                availableWidth: avail,
+                baseFontSize: baseSize,
+                minFontSize: minSize,
+                maxLines: maxWrapLines,
+              )
+            : size;
+        return Text(
+          text,
+          style: base.copyWith(fontSize: effectiveSize, height: 1.1),
+          softWrap: wrap,
+          maxLines: wrap ? maxWrapLines : 1,
+          textAlign: textAlign,
+        );
+      },
+    );
+  }
+}
+
+
 class LinkedScrollGroup {
   LinkedScrollGroup({this.sync = false});
 

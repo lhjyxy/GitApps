@@ -690,18 +690,29 @@ String foldDiacritics(String s) {
 }
 
 /// 母语查询命中概念：返回英文关键词路 + topic 路（去重保序）。
+List<List<String>>? _foldedNativesCache;
+String? _conceptCacheQuery;
+({List<String> keywords, List<String> topics})? _conceptCacheValue;
+
 ({List<String> keywords, List<String> topics}) conceptExpansion(String query) {
   final q = foldDiacritics(query.trim());
   if (q.isEmpty) return (keywords: const [], topics: const []);
+  if (_conceptCacheQuery == q && _conceptCacheValue != null) {
+    return _conceptCacheValue!;
+  }
+  // 母语词折叠形只算一次（旧实现每查询对全部母语词重跑
+  // foldDiacritics 的数十次 replaceAll）。
+  final folded = _foldedNativesCache ??= [
+    for (final c in searchConcepts)
+      [for (final n in c.native) foldDiacritics(n)],
+  ];
   final keywords = <String>[];
   final topics = <String>[];
-  // 长词优先：避免「文件」先于「文件管理器」抢路（概念表内
-  // 按 native 最长命中排序）。
   final hits = <(int, SearchConcept)>[];
-  for (final c in searchConcepts) {
+  for (var ci = 0; ci < searchConcepts.length; ci++) {
+    final c = searchConcepts[ci];
     var best = 0;
-    for (final n in c.native) {
-      final nn = foldDiacritics(n);
+    for (final nn in folded[ci]) {
       if (nn.length >= 2 && (q.contains(nn) || nn.contains(q))) {
         if (nn.length > best) best = nn.length;
       }
@@ -717,5 +728,50 @@ String foldDiacritics(String s) {
       if (!topics.contains(t)) topics.add(t);
     }
   }
-  return (keywords: keywords, topics: topics);
+  final result = (keywords: keywords, topics: topics);
+  _conceptCacheQuery = q;
+  _conceptCacheValue = result;
+  return result;
+}
+
+/// 多语种扩展召回（用户定版）：搜索词先经词库扩展近义词
+/// （概念英文关键词），每个近义词再翻译成外语——概念的
+/// 各母语词表即多语种译名（中/日/韩/俄/阿/西/法/德/
+/// 葡/印地），全部离线内置、无登录无配置。每种语言都
+/// 搜索并进结果融合去重（调用方 RRF）。排除原词本身，
+/// 上限 14 防路数爆炸。
+List<String> multilingualExpansion(String query) {
+  final q = foldDiacritics(query.trim());
+  if (q.isEmpty) return const [];
+  final out = <String>[];
+  for (final c in searchConcepts) {
+    final hit = c.native.any((n) {
+      final nn = foldDiacritics(n);
+      return nn.length >= 2 && (q.contains(nn) || nn.contains(q));
+    }) || c.keywords.any((k) => foldDiacritics(k) == q);
+    if (!hit) continue;
+    // 外语近义词：英文关键词的同义变体一并召回。
+    const enSynonyms = {
+      'player': 'playback',
+      'manager': 'explorer',
+      'browser': 'web browser',
+      'downloader': 'download manager',
+      'editor': 'studio',
+      'viewer': 'reader',
+      'recorder': 'capture',
+      'converter': 'transcoder',
+    };
+    final synonymTerms = <String>[
+      for (final k in c.keywords)
+        for (final e in enSynonyms.entries)
+          if (k.contains(e.key)) k.replaceAll(e.key, e.value),
+    ];
+    for (final term in [...c.keywords, ...synonymTerms, ...c.native]) {
+      if (foldDiacritics(term) != q && !out.contains(term)) {
+        out.add(term);
+      }
+    }
+    if (out.length >= 14) break;
+  }
+  return out.take(14).toList();
 }

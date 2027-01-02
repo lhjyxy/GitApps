@@ -1,0 +1,3 @@
+Điều khoản giấy phép GitApps (giải thích tiếng Việt)
+
+Phần mềm này được phát hành theo GNU General Public License phiên bản 3 (GPL-3.0). Bạn có thể tự do chạy, sao chép, phân phối và sửa đổi. Khi phân phối, bạn phải cung cấp mã nguồn, giữ thông báo bản quyền và các điều khoản này, ghi rõ thay đổi và tuân thủ GPL-3.0. Phần mềm được cung cấp không kèm bảo đảm; tác giả không chịu trách nhiệm về thiệt hại do sử dụng. Bản dịch này chỉ để tham khảo; văn bản có hiệu lực pháp lý là bản tiếng Anh của GPL-3.0: https://www.gnu.org/licenses/gpl-3.0.html

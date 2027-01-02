@@ -28,6 +28,7 @@ import 'package:flutter/foundation.dart' show visibleForTesting;
 
 import 'accelerator.dart';
 import 'models.dart';
+import 'web_data.dart';
 
 class GithubAuthException implements Exception {
   GithubAuthException(
@@ -80,6 +81,107 @@ Future<List<int>> readCappedBody(Stream<List<int>> body, int maxBytes) async {
   return (stripAccelKey: true, stripAuthorization: crossHost);
 }
 
+/// OAuth 凭据束：access_token 可能 8 小时过期（GitHub
+/// 开启 expiring tokens 时），refresh_token 必须一并保存
+/// 并在过期前刷新。旧实现只存 access、丢 refresh，
+/// 是「账号老是掉」根因。存安全存储同一键：有 refresh
+/// 时存 JSON 束，无 refresh（PAT/旧存档）存纯 token，
+/// 读时两种形态都认，覆盖升级不掉登录。
+class GithubCredential {
+  const GithubCredential({
+    required this.accessToken,
+    this.refreshToken = '',
+    this.expiresAtMs = 0,
+    this.refreshExpiresAtMs = 0,
+  });
+
+  final String accessToken;
+  final String refreshToken;
+  final int expiresAtMs;
+  final int refreshExpiresAtMs;
+
+  bool get hasRefresh => refreshToken.isNotEmpty;
+
+  /// 过期判定纯函数（时钟可注入，假 OAuth 全链路测试
+  /// 直接断言）：过期前 5 分钟起算临过期；无过期时刻
+  /// （PAT/旧存档）不判临过期。
+  bool expiringSoonAt(int nowMs) =>
+      expiresAtMs > 0 && nowMs > expiresAtMs - 5 * 60 * 1000;
+
+  bool get expiringSoon =>
+      expiringSoonAt(DateTime.now().millisecondsSinceEpoch);
+
+  factory GithubCredential.fromOAuthJson(Map<String, dynamic> j) {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final exp = safeInt(j['expires_in']);
+    final rexp = safeInt(j['refresh_token_expires_in']);
+    return GithubCredential(
+      accessToken: safeStr(j['access_token']),
+      refreshToken: safeStr(j['refresh_token']),
+      expiresAtMs: exp > 0 ? now + exp * 1000 : 0,
+      refreshExpiresAtMs: rexp > 0 ? now + rexp * 1000 : 0,
+    );
+  }
+
+  String encode() => hasRefresh || expiresAtMs > 0
+      ? jsonEncode({
+          'a': accessToken,
+          'r': refreshToken,
+          'e': expiresAtMs,
+          're': refreshExpiresAtMs,
+        })
+      : accessToken;
+
+  static GithubCredential? decode(String? raw) {
+    if (raw == null || raw.isEmpty) return null;
+    if (!raw.startsWith('{')) return GithubCredential(accessToken: raw);
+    try {
+      final j = jsonDecode(raw);
+      if (j is! Map) return GithubCredential(accessToken: raw);
+      final a = safeStr(j['a']);
+      if (a.isEmpty) return null;
+      return GithubCredential(
+        accessToken: a,
+        refreshToken: safeStr(j['r']),
+        expiresAtMs: safeInt(j['e']),
+        refreshExpiresAtMs: safeInt(j['re']),
+      );
+    } catch (_) {
+      return GithubCredential(accessToken: raw);
+    }
+  }
+}
+
+/// 是否该刷新凭据（纯判断）：无 refresh 永不刷（旧存档
+/// 须重新登录一次）；force（401 后）有 refresh 即刷；
+/// 否则临过期才刷。
+bool shouldRefreshCredential(
+  GithubCredential credential, {
+  required int nowMs,
+  bool force = false,
+}) => credential.hasRefresh && (force || credential.expiringSoonAt(nowMs));
+
+/// 刷新应答合并（纯判断）：应答给了新 refresh 用新的
+/// （轮换制旧的已失效）；没给则保留旧 refresh 与其
+/// 过期时刻，不因缺字段丢刷新能力。
+GithubCredential mergeRefreshedCredential(
+  GithubCredential old,
+  GithubCredential next,
+) => next.hasRefresh
+    ? next
+    : GithubCredential(
+        accessToken: next.accessToken,
+        refreshToken: old.refreshToken,
+        expiresAtMs: next.expiresAtMs,
+        refreshExpiresAtMs: old.refreshExpiresAtMs,
+      );
+
+/// 刷新错误是否定案需重新登录（纯判断）：只有
+/// bad_refresh_token/invalid_grant 定案，其余错误
+/// 保留原凭据换线重试，绝不误判掉登录。
+bool refreshErrorNeedsRelogin(String error) =>
+    error == 'bad_refresh_token' || error == 'invalid_grant';
+
 class GithubUser {
   const GithubUser({
     required this.login,
@@ -104,7 +206,12 @@ class GithubUser {
   factory GithubUser.fromJson(Map<String, dynamic> j) => GithubUser(
     login: safeStr(j['login']),
     name: safeStr(j['name']),
-    avatarUrl: safeStr(j['avatar_url']),
+    // 旧存档可能存了 og:image 社交卡片地址（白名单外
+    // 永远加载不出）：回读即归一化为官方头像地址自愈。
+    avatarUrl: normalizeGithubAvatarUrl(
+      safeStr(j['avatar_url']),
+      safeStr(j['login']),
+    ),
     htmlUrl: safeStr(j['html_url']),
     bio: safeStr(j['bio']),
     company: safeStr(j['company']),
@@ -255,10 +362,12 @@ int deviceFlowFailureBackoffInterval({
   final channels = channelCount < 1 ? 1 : channelCount;
   final rounds = (consecutiveFailures - 1) ~/ channels;
   var interval = base;
-  for (var i = 0; i < rounds && interval < 60; i++) {
+  // 封顶 15 秒：授权成功后尽快完成登录，不让退避拖到一分钟。
+  for (var i = 0; i < rounds && interval < 15; i++) {
     interval *= 2;
   }
-  return interval.clamp(base, 60);
+  if (interval > 15 && base <= 15) interval = 15;
+  return interval < base ? base : interval;
 }
 
 /// 本轮等待时长（纯逻辑可单测）：间隔与登录码剩余有效期
@@ -611,6 +720,11 @@ class GithubAuth {
 
   bool _polling = false;
   int _pollGeneration = 0;
+  // 跨轮询代次的限频记忆：回前台/点刷新新建轮询不得绕过
+  // GitHub interval 立即再发，否则必触发 slow_down 升到 10 秒。
+  DateTime? _lastPollSentAt;
+  int _pollMinInterval = 5;
+  String _pollMinIntervalCode = '';
 
   /// 取消代次：只被 [cancelPolling] 递增。会话申请时记录它，
   /// 申请途中被取消的会话作废；新轮询取代旧轮询只递增
@@ -1394,7 +1508,7 @@ class GithubAuth {
   /// 终止轮询、不按失败次数放弃（找茬 P1-9），退避轮换
   /// 重试直到登录码过期（expires_in）才停，弱网下用户
   /// 输完码回来不因 21 次失败看到登录已中止。
-  Future<String> pollToken(
+  Future<GithubCredential> pollCredential(
     DeviceFlowSession session, {
     required bool Function() cancelled,
     void Function(String stage)? onStage,
@@ -1415,6 +1529,10 @@ class GithubAuth {
       // authorization_pending 回到基线，不回落到旧间隔
       // 反复触发 slow_down。
       var baseInterval = session.interval.clamp(1, 60);
+      if (_pollMinIntervalCode == session.deviceCode &&
+          _pollMinInterval > baseInterval) {
+        baseInterval = _pollMinInterval;
+      }
       var interval = baseInterval;
       final deadline = DateTime.now().add(Duration(seconds: session.expiresIn));
       var networkFailures = 0;
@@ -1426,6 +1544,19 @@ class GithubAuth {
         channel = deviceFlowChannelDirect;
       }
       final order = deviceFlowPollChannelOrder(channel).toList();
+      // 全部加速档（已弹窗警告确认）：轮询线路不只胜出
+      // 一条，网络失败逐条换其它已通/候选线路（与浏览器
+      // 本地转发同批整站/{url} 线路），全换完才落直连/
+      // 备用解析；安全档恒直连+备用解析，凭据不给第三方
+      // 定版不变。串行单在途，不并行撒 device_code。
+      final pollRoutes = <AccelRoute>[
+        if (session.pollRoute != null) session.pollRoute!,
+        for (final r in Accelerator.instance.authAttemptRoutes())
+          if (r.id != session.pollRoute?.id) r,
+      ].take(8).toList();
+      var pollRouteIndex = 0;
+      AccelRoute? currentRoute() =>
+          pollRoutes.isEmpty ? session.pollRoute : pollRoutes[pollRouteIndex];
       while (DateTime.now().isBefore(deadline)) {
         // 分片等待，取消即时生效，不等满 interval；等待夹到
         // 登录码过期时刻，不越过 expires_in 再发一轮。
@@ -1458,11 +1589,17 @@ class GithubAuth {
         // 关加速/禁用时剔除线路通道，本轮改发直连（仍是
         // 单通道），device_code 不发给不被允许的第三方。
         if (channel == deviceFlowChannelRoute &&
-            (session.pollRoute == null ||
-                Accelerator.instance.revalidateAuthRoute(session.pollRoute!) ==
+            (currentRoute() == null ||
+                Accelerator.instance.revalidateAuthRoute(currentRoute()!) ==
                     null)) {
-          order.remove(deviceFlowChannelRoute);
-          channel = order.isEmpty ? deviceFlowChannelDirect : order.first;
+          // 当前线路被停用：先换下一条候选线路，无候选才
+          // 落直连/备用解析。
+          if (pollRouteIndex + 1 < pollRoutes.length) {
+            pollRouteIndex++;
+          } else {
+            order.remove(deviceFlowChannelRoute);
+            channel = order.isEmpty ? deviceFlowChannelDirect : order.first;
+          }
           if (_authRouteUsed?.id == session.pollRoute?.id) {
             _authRouteUsed = null;
           }
@@ -1471,13 +1608,31 @@ class GithubAuth {
         try {
           // 全局单在途：排队等前一个轮询请求结束，执行前
           // 复查代次，被取代/已取消的排队请求不发送。
+          // 限频闸门：距上次发送不足基线间隔先等满（回前台
+          // immediate 也不绕过），避免 slow_down。
+          final lastSent = _lastPollSentAt;
+          if (lastSent != null) {
+            final earliest = lastSent.add(Duration(seconds: baseInterval));
+            while (DateTime.now().isBefore(earliest)) {
+              if (isCancelled()) {
+                throw GithubAuthException(tr('已取消登录', 'Login canceled'));
+              }
+              final remain = earliest.difference(DateTime.now());
+              await Future<void>.delayed(
+                remain < const Duration(milliseconds: 250)
+                    ? remain
+                    : const Duration(milliseconds: 250),
+              );
+            }
+          }
+          _lastPollSentAt = DateTime.now();
           j = await _serializedPoll(() async {
             if (isCancelled()) {
               throw GithubAuthException(tr('已取消登录', 'Login canceled'));
             }
             return _postFormSingle(
               channel,
-              session.pollRoute,
+              currentRoute(),
               'https://github.com/login/oauth/access_token',
               {
                 'client_id': clientId,
@@ -1495,11 +1650,21 @@ class GithubAuth {
           // 一直重试到登录码过期。失败次数与下次间隔回传
           // UI，不再假装无响应。
           networkFailures++;
-          channel = nextDeviceFlowPollChannel(order, channel);
+          // 线路失败先逐条换下一条线路（走通线路自动换线），
+          // 线路换完才轮换直连/备用解析，之后循环回线路首条。
+          if (channel == deviceFlowChannelRoute &&
+              pollRouteIndex + 1 < pollRoutes.length) {
+            pollRouteIndex++;
+          } else {
+            channel = nextDeviceFlowPollChannel(order, channel);
+            if (channel == deviceFlowChannelRoute) pollRouteIndex = 0;
+          }
           interval = deviceFlowFailureBackoffInterval(
             baseInterval: baseInterval,
             consecutiveFailures: networkFailures,
-            channelCount: order.length,
+            channelCount:
+                order.length +
+                (pollRoutes.length > 1 ? pollRoutes.length - 1 : 0),
           );
           onStage?.call(
             tr(
@@ -1513,7 +1678,7 @@ class GithubAuth {
           throw GithubAuthException(tr('已取消登录', 'Login canceled'));
         }
         final token = safeStr(j['access_token']);
-        if (token.isNotEmpty) return token;
+        if (token.isNotEmpty) return GithubCredential.fromOAuthJson(j);
         // 空 token 不算登录成功，继续按 error 状态处理。
         switch (safeStr(j['error'])) {
           case 'authorization_pending':
@@ -1528,6 +1693,8 @@ class GithubAuth {
               responseInterval: j['interval'],
             );
             interval = baseInterval;
+            _pollMinInterval = baseInterval;
+            _pollMinIntervalCode = session.deviceCode;
             onStage?.call(
               tr(
                 '请求过于频繁，按 GitHub 要求间隔 $interval 秒重试…',
@@ -1561,6 +1728,81 @@ class GithubAuth {
       // 不得把新轮询的 _polling 误清。
       if (generation == _pollGeneration) _polling = false;
     }
+  }
+
+  Future<String> pollToken(
+    DeviceFlowSession session, {
+    required bool Function() cancelled,
+    void Function(String stage)? onStage,
+    bool immediateFirst = false,
+  }) async => (await pollCredential(
+    session,
+    cancelled: cancelled,
+    onStage: onStage,
+    immediateFirst: immediateFirst,
+  )).accessToken;
+
+  /// 刷新过期 access_token：refresh_token 轮换制，绝不
+  /// 并行撒多通道（旧 refresh 用一次即失效，并行会互相
+  /// 作废）。串行直连→备用解析→加速线路逐条，拿到真
+  /// 应答即定案；bad_refresh_token 明示需重新登录。
+  Future<GithubCredential> refreshCredential(
+    GithubCredential credential,
+  ) async {
+    if (!credential.hasRefresh) {
+      throw GithubAuthException(
+        tr('登录已过期，请重新登录', 'Sign-in expired; please sign in again'),
+        statusCode: 401,
+      );
+    }
+    final form = {
+      'client_id': clientId,
+      'grant_type': 'refresh_token',
+      'refresh_token': credential.refreshToken,
+    };
+    const url = 'https://github.com/login/oauth/access_token';
+    final channels = <(String, AccelRoute?)>[
+      (deviceFlowChannelDirect, null),
+      (deviceFlowChannelDoh, null),
+      for (final r in Accelerator.instance.authAttemptRoutes().take(4))
+        (deviceFlowChannelRoute, r),
+    ];
+    Object? lastError;
+    for (final (channel, route) in channels) {
+      try {
+        final j = await _serializedPoll(
+          () => _postFormSingle(channel, route, url, form),
+        );
+        if (safeStr(j['access_token']).isNotEmpty) {
+          return mergeRefreshedCredential(
+            credential,
+            GithubCredential.fromOAuthJson(j),
+          );
+        }
+        final error = safeStr(j['error']);
+        if (refreshErrorNeedsRelogin(error)) {
+          throw GithubAuthException(
+            tr('登录已过期，请重新登录', 'Sign-in expired; please sign in again'),
+            statusCode: 401,
+          );
+        }
+        lastError = GithubAuthException(
+          tr('刷新登录失败：$error', 'Refreshing sign-in failed: $error'),
+          isNetwork: true,
+        );
+      } on GithubAuthException catch (e) {
+        if (e.statusCode == 401) rethrow;
+        lastError = e;
+      }
+    }
+    throw lastError ??
+        GithubAuthException(
+          tr(
+            '刷新登录失败，请检查网络后重试',
+            'Refreshing sign-in failed; check network and retry',
+          ),
+          isNetwork: true,
+        );
   }
 
   /// 全部加速档选一条真通的 API 线路：申请码胜出的线路
@@ -1989,8 +2231,8 @@ class GithubAuth {
     var r = await _apiRequest(token, method, path, directOnly: directOnly);
     if (r.status == 401 && !directOnly) {
       // 线路回 401 可能是代理剥头/误报：直连复核一次，
-      // 只有直连也 401 才判登录失效删 Token；直连不通
-      // 抛网络错保留登录，下次再验。
+      // 只有直连也 401 才抛 401 给上层留痕（上层保留
+      // 账号/凭据不删不切号）；直连不通抛网络错保留登录。
       r = await _apiRequest(token, method, path, directOnly: true);
     }
     if (r.status == 401) {
@@ -2070,12 +2312,34 @@ class GithubAuth {
   @visibleForTesting
   Future<GithubUser> Function(String token)? debugFetchUserOverride;
 
+  /// 网站公开资料页匿名取数（不带令牌/Cookie，直连官方）。
+  Future<String> _fetchPublicProfileHtml(String login) async {
+    final client = HttpClient()..connectionTimeout = const Duration(seconds: 8);
+    try {
+      final req = await client.getUrl(
+        Uri.parse('https://github.com/${Uri.encodeComponent(login)}'),
+      );
+      req.headers.set(HttpHeaders.userAgentHeader, 'GitApps');
+      final resp = await req.close();
+      if (resp.statusCode != 200) {
+        throw GithubAuthException('web profile ${resp.statusCode}');
+      }
+      return await resp.transform(utf8.decoder).join();
+    } finally {
+      client.close(force: true);
+    }
+  }
+
   Future<GithubUser> fetchUser(String token, {bool directOnly = false}) async {
     final override = debugFetchUserOverride;
     if (override != null) return override(token);
     if (token.isEmpty) {
       throw GithubAuthException(tr('未登录', 'Not signed in'), statusCode: 401);
     }
+    // 登录数据网站优先：授权在 github.com 官方页完成，
+    // 资料先从网站公开页取；API /user 只作令牌有效性
+    // 校验与补缺（凭据安全定版：令牌只直连官方，
+    // 网站取数匿名不带令牌/Cookie）。
     final raw = await _api(token, 'GET', '/user', directOnly: directOnly);
     final j = safeMap(raw);
     if (j == null || safeStr(j['login']).isEmpty) {
@@ -2084,7 +2348,48 @@ class GithubAuth {
         statusCode: 401,
       );
     }
-    return GithubUser.fromJson(j);
+    final apiUser = GithubUser.fromJson(j);
+    try {
+      final html = await _fetchPublicProfileHtml(apiUser.login)
+          .timeout(const Duration(seconds: 8));
+      if (parseWebLoginStatus(html).isNotEmpty &&
+          parseWebLoginStatus(html).toLowerCase() !=
+              apiUser.login.toLowerCase()) {
+        return apiUser;
+      }
+      String meta(String property) =>
+          RegExp('<meta[^>]+property="$property"[^>]+content="([^"]*)"')
+              .firstMatch(html)
+              ?.group(1)
+              ?.replaceAll('&amp;', '&') ??
+          '';
+      final webName = meta('og:title').split('(').first.trim();
+      final webBio = meta('og:description');
+      final webAvatar = meta('og:image');
+      return GithubUser(
+        login: apiUser.login,
+        name: webName.isNotEmpty ? webName : apiUser.name,
+        avatarUrl: normalizeGithubAvatarUrl(
+          apiUser.avatarUrl.isNotEmpty ? apiUser.avatarUrl : webAvatar,
+          apiUser.login,
+        ),
+        htmlUrl: apiUser.htmlUrl,
+        bio: webBio.isNotEmpty ? webBio : apiUser.bio,
+        company: apiUser.company,
+        location: apiUser.location,
+        blog: apiUser.blog,
+        email: apiUser.email,
+        twitterUsername: apiUser.twitterUsername,
+        followers: apiUser.followers,
+        following: apiUser.following,
+        publicRepos: apiUser.publicRepos,
+        publicGists: apiUser.publicGists,
+        createdAt: apiUser.createdAt,
+        updatedAt: apiUser.updatedAt,
+      );
+    } catch (_) {
+      return apiUser;
+    }
   }
 
   /// 我的全部星标（分页拉完为止，大小写去重）。旧上限 10 页/

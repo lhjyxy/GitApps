@@ -1,0 +1,3 @@
+Syarat lesen GitApps (penjelasan Bahasa Melayu)
+
+Perisian ini diterbitkan di bawah GNU General Public License versi 3 (GPL-3.0). Anda bebas menjalankan, menyalin, mengedarkan dan mengubahnya. Semasa mengedarkan, anda mesti menyediakan kod sumber, mengekalkan notis hak cipta dan syarat ini, menyatakan perubahan dan mematuhi GPL-3.0. Perisian disediakan tanpa jaminan; penulis tidak bertanggungjawab atas kerugian akibat penggunaan. Terjemahan ini hanya untuk maklumat; teks yang sah di sisi undang-undang ialah teks Inggeris GPL-3.0: https://www.gnu.org/licenses/gpl-3.0.html

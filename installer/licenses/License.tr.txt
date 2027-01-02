@@ -1,0 +1,3 @@
+GitApps lisans koşulları (Türkçe açıklama)
+
+Bu yazılım GNU General Public License sürüm 3 (GPL-3.0) ile yayımlanır. Özgürce çalıştırabilir, kopyalayabilir, dağıtabilir ve değiştirebilirsiniz. Dağıtırken kaynak kodu sağlamalı, telif bildirimlerini ve bu koşulları korumalı, değişiklikleri belirtmeli ve GPL-3.0'a uymalısınız. Yazılım garanti olmadan sunulur; yazarlar kullanım zararlarından sorumlu değildir. Bu çeviri yalnızca bilgi amaçlıdır; hukuken geçerli metin GPL-3.0'ın İngilizce aslıdır: https://www.gnu.org/licenses/gpl-3.0.html

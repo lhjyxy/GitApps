@@ -113,6 +113,19 @@ int editDistance(String a, String b) {
   return prev[b.length];
 }
 
+/// 有界星标分：0 星 0 分，100 星约 14，1k 约 21，
+/// 10k 约 28，50k 约 33，封顶 42。
+int popularityScore(int stars) {
+  if (stars <= 0) return 0;
+  var v = 0;
+  var n = stars;
+  while (n >= 10) {
+    n ~/= 10;
+    v += 7;
+  }
+  return (v + n).clamp(0, 42);
+}
+
 /// 模糊分：全名/名称精确包含最高，词元命中次之，子序列兜底。
 int fuzzyScore(String query, Repo repo) {
   final q = normalizeQuery(query);
@@ -140,23 +153,35 @@ int fuzzyScore(String query, Repo repo) {
   for (final token in q.split(' ')) {
     if (token.isEmpty) continue;
     if (name.contains(token)) score += 20;
+    // 模糊前缀：名称词元以查询词开头/查询词以词元开头
+    // （magp→magpie、magpies→magpie）给分，短查询也召回排序。
+    if (token.length >= 3 &&
+        name.split(' ').any(
+          (w) => w.startsWith(token) || token.startsWith(w) && w.length >= 3,
+        )) {
+      score += 18;
+    }
     if (topics.contains(token)) score += 12;
     if (desc.contains(token)) score += 6;
   }
   // 翻译扩展词命中：中文搜英文仓库时名称/主题/简介含扩展短语
   // 给分，否则英文结果全是 0 分、相关度排序形同虚设。
+  // 扩展词总分封顶：多个同义词重复命中同一名称不叠加
+  // 碾压高星本体（搜音乐 music-tiny 曾压过 5 万星应用）。
+  var expansionScore = 0;
   for (final term in queryExpansionTerms(query)) {
     final t = normalizeQuery(term);
     final words = t.split(' ').where((w) => w.isNotEmpty).toList();
     if (words.isEmpty) continue;
-    if (words.every(name.contains)) score += 45;
-    if (topics.contains(t)) score += 30;
-    if (desc.contains(t)) score += 20;
+    if (words.every(name.contains)) expansionScore += 45;
+    if (topics.contains(t)) expansionScore += 30;
+    if (desc.contains(t)) expansionScore += 20;
     for (final w in words) {
-      if (name.contains(w)) score += 8;
-      if (desc.contains(w)) score += 3;
+      if (name.contains(w)) expansionScore += 8;
+      if (desc.contains(w)) expansionScore += 3;
     }
   }
+  score += expansionScore.clamp(0, 70);
   // 子序列模糊分级（fzf/sahilm 思想，FuzzyScorer）：连续/词首命中
   // 高于跳字命中，名称命中高于全名命中，不再一刀切固定分。
   if (qc.length >= 3) {
@@ -171,15 +196,65 @@ int fuzzyScore(String query, Repo repo) {
     }
   }
   // Damerau 编辑距离拼写容错（换位计 1）：距离越小分越高。
+  // 整名与名称词元都比（termuxx 对 termux-app 的词元 termux
+  // 只差 1，整名紧凑形差 4 旧实现直接超限漏排）。
   if (qc.length >= 3) {
     final tolerance = qc.length <= 4 ? 1 : 2;
-    final dist = FuzzyScorer.boundedEditDistance(
+    var dist = FuzzyScorer.boundedEditDistance(
       qc,
       compactQuery(repo.repoName),
       tolerance,
     );
-    if (dist > 0 && dist <= tolerance) score += 40 - dist * 12;
+    for (final token in name.split(' ')) {
+      if (token.length < 3) continue;
+      final d = FuzzyScorer.boundedEditDistance(qc, token, tolerance);
+      if (d < dist) dist = d;
+    }
+    if (dist > 0 && dist <= tolerance) score += 56 - dist * 16;
+    // 音似折叠命中（ph/f、c/k、双写字母等）：编辑距离 2 的
+    // 音似错拼也给分，不压过真距离 1。
+    if (dist > 1 &&
+        phoneticFold(qc) == phoneticFold(compactQuery(repo.repoName))) {
+      score += 24;
+    }
   }
+  // 插件/派生/主题/配置类降权：搜本体名时插件仓不刷屏，
+  // 查询本身含这些词时不降（用户就是来找插件的）。
+  const derivedWords = [
+    'plugin',
+    'extension',
+    'addon',
+    'theme',
+    'config',
+    'dotfiles',
+    'fork',
+    'mirror',
+    'releases',
+    'docs',
+    'website',
+  ];
+  final nameTokens = name.split(' ').toSet();
+  if (!derivedWords.any(q.contains) && derivedWords.any(nameTokens.contains)) {
+    score -= 35;
+  }
+  if (repo.isFork == true) score -= 25;
+  if (repo.archived == true) score -= 20;
+  if (repo.hasAndroidInstaller) score += 15;
+  // 类别词（音乐等）相关结果里高星本体须浮上来：有界
+  // 对数星标分（最高约 42），不压精确名（1000），但能
+  // 把 5 万星相关应用排到几十星同词小仓前面。旧实现
+  // fuzzyScore 完全不看星标，搜音乐按相关度全是小仓。
+  score += popularityScore(repo.stars);
+  // 桌面端降权：安卓商店搜类别词时 desktop/windows/
+  // macos-only 结果不刷屏；查询本身找桌面时不降。
+  const desktopWords = ['desktop', 'windows', 'macos', 'linux'];
+  if (!desktopWords.any(q.contains) &&
+      desktopWords.any(
+        (w) => nameTokens.contains(w) || topics.split(' ').contains(w),
+      )) {
+    score -= 25;
+  }
+  if (topics.split(' ').contains('android')) score += 10;
   return score + whitelistPinScore(query, repo);
 }
 
@@ -232,6 +307,16 @@ bool strictMatch(String query, Repo repo) {
       return true;
     }
   }
+  // 严格模式容错一字母：名称词元编辑距离 1 保留（错拼仍出
+  // 正确项目），距离 2 不放行防严格变宽松。
+  if (qc.length >= 4) {
+    for (final token in name.split(' ')) {
+      if (token.length >= 3 &&
+          FuzzyScorer.boundedEditDistance(qc, token, 1) == 1) {
+        return true;
+      }
+    }
+  }
   // 白名单精确命中不被严格模式误杀（搜 TROOT 置顶第一）。
   return whitelistPinScore(query, repo) >= 90000;
 }
@@ -265,12 +350,10 @@ List<Repo> applySearchView(
           DateTime.tryParse(r.latestDate) ?? DateTime.tryParse(r.updatedAt);
       if (date == null || date.isBefore(cutoff)) return false;
     }
-    // 有安卓安装包筛选必须真：只保留已确认有 APK 的仓库。
-    // GitHub 直连条目未知时由页面层逐个核实 Release（见 pages
-    // _verifyInstallers），核实前不冒充有安装包混进结果。
-    // 默认 APK 筛选放宽：已确认无包才隐藏，未知先显示并标注
-    // 可装核实中（页面核实回填），不把搜到的结果先藏掉。
-    if (onlyAndroidInstaller && !r.hasAndroidInstaller && !r.installerUnknown) {
+    // 仅显示有安卓安装包（用户定版）：只保留已确认有 APK
+    // 的仓库；核实中（installerUnknown）不得误放行，页面
+    // 核实确认后渐进上屏，确认无包/核实失败不显示。
+    if (onlyAndroidInstaller && !r.hasAndroidInstaller) {
       return false;
     }
     if (strict && !strictMatch(query, r)) return false;
@@ -300,7 +383,13 @@ List<Repo> applySearchView(
               });
         out = [for (final e in indexed) out[e.$1]];
       } else {
-        out = fuzzyRank(query, out);
+        // 复用已预计算的 scoreCache，不再 fuzzyRank 整表重打分。
+        final indexed = [for (var i = 0; i < out.length; i++) (i, out[i])]
+          ..sort((a, b) {
+            final c = byRelevance(a.$2, b.$2);
+            return c != 0 ? c : a.$1.compareTo(b.$1);
+          });
+        out = [for (final e in indexed) e.$2];
       }
     case SearchSort.stars:
       out.sort((a, b) {
@@ -335,17 +424,84 @@ List<Repo> applySearchView(
   return out;
 }
 
+/// 音似折叠：ph→f、ck→k、c→k（非 e/i 前）、双写字母压单、
+/// 结尾 e 去除。只作错拼召回/排序辅助，不改展示名。
+String phoneticFold(String raw) {
+  var s = compactQuery(raw)
+      .replaceAll('ph', 'f')
+      .replaceAll('ck', 'k')
+      .replaceAll(RegExp(r'c(?![ei])'), 'k')
+      .replaceAll('qu', 'kw')
+      .replaceAll('x', 'ks');
+  s = s.replaceAllMapped(RegExp(r'(.)\1+'), (m) => m.group(1)!);
+  if (s.length > 3 && s.endsWith('e')) s = s.substring(0, s.length - 1);
+  return s;
+}
+
+/// QWERTY 邻键（打错一字母多为邻键误触）：纠错候选同距时
+/// 邻键替换优先于随机替换。
+const _keyboardRows = ['qwertyuiop', 'asdfghjkl', 'zxcvbnm'];
+bool isKeyboardNeighbor(String a, String b) {
+  if (a.length != 1 || b.length != 1 || a == b) return false;
+  for (final row in _keyboardRows) {
+    final ia = row.indexOf(a), ib = row.indexOf(b);
+    if (ia >= 0 && ib >= 0) return (ia - ib).abs() == 1;
+  }
+  return false;
+}
+
+/// 错一字母的远程召回路（纯函数可测）：纠错词路（词典命中时）
+/// + 前缀词干路（去掉尾部 2 字，尾部错拼仍召回）+ 去重字母路
+/// （多打一个重复字母）。只给至多 2 路防烧搜索配额，调用方
+/// 仅在无精确命中时启用。
+List<String> typoRecallQueries(String query) {
+  final q = query.trim().toLowerCase();
+  if (!RegExp(r'^[a-z0-9][a-z0-9_.-]*$').hasMatch(q) || q.length < 5) {
+    return const [];
+  }
+  final out = <String>[];
+  void add(String s) {
+    if (s.isNotEmpty && s != q && !out.contains(s)) out.add(s);
+  }
+
+  final suggestion = typoSuggestion(q);
+  if (suggestion != null) add('$suggestion in:name');
+  // 多打重复字母：termuxx/gitappss 直接去重一路。
+  final dedup = q.replaceAllMapped(RegExp(r'(.)\1'), (m) => m.group(1)!);
+  if (dedup != q) add('$dedup in:name');
+  // 替换型错字（Maggie→magpie）：3 字前缀路优先，防换位变体占满名额。
+  if (q.length >= 5) add('${q.substring(0, 3)} in:name');
+  // 错字多变体：相邻换位（magpie→mapgie）、删一字、
+  // 截断词干，各一路 in:name 召回，融合去重。
+  for (var i = 0; i + 1 < q.length && out.length < 5; i++) {
+    final swapped = q.substring(0, i) + q[i + 1] + q[i] + q.substring(i + 2);
+    add('$swapped in:name');
+  }
+  add('${q.substring(0, q.length - 1)} in:name');
+  add('${q.substring(0, q.length - 2)} in:name');
+  return out.take(7).toList();
+}
+
+TypoSuggester? _typoSuggesterCache;
+String? _typoSuggestionCacheQuery;
+String? _typoSuggestionCacheValue;
+
 /// 纠错提示（SymSpell 对称删除）：零结果时给「你是不是想搜 X」，
 /// 词表 = 内置技术词典 + 旗下产品/开发者名，只提示不自动改查询。
+/// 词表只建一次、结果按查询记忆（旧实现每次调用重建词表，
+/// 空态页一帧调用三次）。
 String? typoSuggestion(String query) {
   final q = compactQuery(query);
   if (q.length < 4) return null;
-  final suggester = TypoSuggester()
+  if (_typoSuggestionCacheQuery == q) return _typoSuggestionCacheValue;
+  final suggester = _typoSuggesterCache ??= TypoSuggester()
     ..addTerms(TranslationExpander.dictionaryTerms)
     ..addTerms(developerProducts, frequency: 5)
     ..addTerms(const ['termux', 'magisk', 'github', 'android', 'flutter']);
   final hits = suggester.suggest(q, limit: 1);
-  return hits.isEmpty ? null : hits.first;
+  _typoSuggestionCacheQuery = q;
+  _typoSuggestionCacheValue = hits.isEmpty ? null : hits.first;
+  return _typoSuggestionCacheValue;
 }
 
 /// 热门搜索词种类：主题词点按走主题场景召回，仓库名走普通关键词。
@@ -628,6 +784,109 @@ List<Repo> topicRank(String topic, List<Repo> items) {
   return [for (final e in indexed) e.$3];
 }
 
+/// 搜索融合池无上限续载的分页映射（纯函数，可测）：
+/// 首屏融合返回至多 [searchFirstBatchSize] 条，之后每批
+/// [searchContinuationBatchSize] 条；UI offset 是已返回条数，
+/// 由它反推下一批的召回页码（后端/GitHub/网页端同页推进），
+/// 池子本身不设上限，下滑多少续载多少。
+/// GitHub Search API 官方限额：认证 30 次/分钟、未认证
+/// 10 次/分钟（按 IP）。本地预算留余量：登录 24、匿名 8。
+/// 旧实现不分登录恒 8，单次首屏至多 7 路就吃满预算，
+/// 一分钟内第二次搜索本地误报「过于频繁」（QQ 群反馈）。
+int searchBudgetPerMinute({required bool loggedIn}) => loggedIn ? 24 : 8;
+
+/// 单次搜索 GitHub API 路数上限：后端（至多 5 路）与网页端
+/// 恒在，GitHub 路按登录态收敛保召回不烧配额。登录首屏
+/// 5 路（预算 24 可连搜约 4 次/分钟）、续载 3 路；匿名
+/// 首屏 3 路、续载 2 路（预算 8）。
+int searchRouteLimit({required bool loggedIn, required bool firstPage}) =>
+    loggedIn ? (firstPage ? 5 : 3) : (firstPage ? 3 : 2);
+
+/// 按权重降序选路（同权重保原序）：路数收敛后优先留
+/// in:name/扩展/纠错等高权重路，不按添加顺序截断丢纠错路。
+List<({String q, double weight, String sort})> selectSearchRoutes(
+  List<({String q, double weight, String sort})> routes,
+  int limit,
+) {
+  final indexed = routes.indexed.toList()
+    ..sort((a, b) {
+      final by = b.$2.weight.compareTo(a.$2.weight);
+      return by != 0 ? by : a.$1.compareTo(b.$1);
+    });
+  return [for (final e in indexed.take(limit)) e.$2];
+}
+
+const searchFirstBatchSize = 100;
+const searchContinuationBatchSize = 50;
+
+int searchContinuationPage(int offset) {
+  if (offset <= 0) return 1;
+  if (offset <= searchFirstBatchSize) return 2;
+  return 2 +
+      ((offset - searchFirstBatchSize - 1) ~/ searchContinuationBatchSize) +
+      1;
+}
+
+/// GitHub 搜索接口只给前 1000 条（per_page=100 时第 10 页封顶），
+/// 触顶后换排序变体重新分页召回（best-match→stars→updated→
+/// forks 循环），配合网页端续页与后端 offset，续载不设上限；
+/// 重复条目由融合去重 + UI 追加去重兜底。
+({int apiPage, String sort}) searchApiPageVariant(int page) {
+  const sorts = ['', 'stars', 'updated', 'forks'];
+  final p = page < 1 ? 1 : page;
+  return (
+    apiPage: (p - 1) % 10 + 1,
+    sort: sorts[((p - 1) ~/ 10) % sorts.length],
+  );
+}
+
+/// 续载 total 哨兵：任一召回路表明还有更多时，total 至少比
+/// 已加载多一批，UI 的 hasMore（loaded<total）才不会在融合池
+/// 旧上限处停住；各路都枯竭时 total 收敛到已加载，正常收尾。
+int searchContinuationTotal({
+  required int offset,
+  required int returned,
+  required int reportedTotal,
+  required bool hasMore,
+}) {
+  final loaded = offset + returned;
+  if (!hasMore) return loaded;
+  final sentinel = loaded + searchContinuationBatchSize;
+  return reportedTotal > sentinel ? reportedTotal : sentinel;
+}
+
+/// 首屏融合池太小须补召回（magpie 案例：后端 android
+/// 平台池只有 5 条，GitHub 同词 5923 条）：池内去重条数
+/// 不足一屏量级时补后端无平台池 + 镜像路，不把后端
+/// 小池当全部结果。
+const searchSupplementThreshold = 30;
+bool searchPoolTooSmall(int pooledUnique) =>
+    pooledUnique < searchSupplementThreshold;
+
+/// 筛选后可见太少自动续载（1.8.0.25 熔断）：默认仅安卓包时
+/// 召回池 100 条也可能只确认几条，可见不足一屏用户滑不动、
+/// 续载永不触发。可见 <12 且还有更多就自动拉下一批扩池，
+/// 核实确认的陆续上屏；无更多/加载中不触发防空转。
+bool searchShouldAutoFill({
+  required int visibleCount,
+  required bool hasMore,
+  required bool loadingMore,
+}) => visibleCount < 12 && hasMore && !loadingMore;
+
+/// 续载判定：各路都枯竭才收尾；补召回路失败（限流/
+/// 断网）时即使后端 total 已耗尽也保 hasMore，下滑
+/// 续载换下一批页重试，不卡死在首屏几条。空结果
+/// 不保（无可下滑内容，空态给纠错/重试）。
+bool searchContinuationHasMore({
+  required bool backendMore,
+  required bool ghMore,
+  required bool supplementFailed,
+  required int mergedCount,
+  int unknownInstallerCount = 0,
+}) =>
+    mergedCount > 0 &&
+    (backendMore || ghMore || supplementFailed || unknownInstallerCount >= 12);
+
 /// RRF（Reciprocal Rank Fusion）多路融合 + 本地重排：
 /// 每路按名次给 1/(k+rank)，权重区分原词路/扩展路/topic 路；
 /// 再叠有界本地分（fuzzyScore 归一 + 星标对数封顶），
@@ -656,6 +915,17 @@ List<Repo> rrfFuse(
   double local(Repo r) {
     var v = fuzzyScore(query, r) / 1000.0;
     if (compactQuery(r.repoName) == qc && qc.isNotEmpty) v += 10;
+    // 错一字母的名称词元命中强加分，高星无关仓不埋正确项目。
+    if (qc.length >= 4 &&
+        normalizeQuery(r.repoName)
+            .split(' ')
+            .any(
+              (token) =>
+                  token.length >= 3 &&
+                  FuzzyScorer.boundedEditDistance(qc, token, 1) == 1,
+            )) {
+      v += 0.5;
+    }
     // 星标有界加分：对数封顶，高星不碾压相关度。
     var stars = r.stars;
     var log = 0.0;
@@ -663,17 +933,179 @@ List<Repo> rrfFuse(
       stars ~/= 10;
       log += 1;
     }
-    v += (log + stars / 10) * 0.002;
+    // 星标权重加大（有界对数）：同名小项目刷屏时高星本体
+    // 靠星标+可安装性浮上来，精确名仍压倒一切。
+    v += (log + stars / 10) * 0.05;
+    // 已确认有安卓包强加分（1.8.0.31）：默认仅安卓包筛选下，
+    // 确认条目被同名未知条目挤出首屏池 = 显示 0 空屏。
+    if (r.hasAndroidInstaller) v += 0.6;
+    if (r.isFork == true) v -= 0.04;
     if (r.archived == true) v -= 0.05;
     return v;
   }
 
+  // 本地分预计算：旧实现排序比较器里反复 fuzzyScore，
+  // O(n log n) 次词典/编辑距离是融合排序卡顿源。
+  final localScores = {
+    for (final r in best.values) r.fullName.toLowerCase(): local(r),
+  };
   final out = best.values.toList()
     ..sort((a, b) {
-      final sa = (scores[a.fullName.toLowerCase()] ?? 0) + local(a);
-      final sb = (scores[b.fullName.toLowerCase()] ?? 0) + local(b);
+      final sa =
+          (scores[a.fullName.toLowerCase()] ?? 0) +
+          (localScores[a.fullName.toLowerCase()] ?? 0);
+      final sb =
+          (scores[b.fullName.toLowerCase()] ?? 0) +
+          (localScores[b.fullName.toLowerCase()] ?? 0);
       final c = sb.compareTo(sa);
       return c != 0 ? c : b.stars.compareTo(a.stars);
     });
-  return out.take(limit).toList();
+  // 结果多样性：同名仓库只让最优一份占前排，其余同名
+  // 依次后移与异名结果交错，防同名小项目整屏刷屏淹没
+  // 真正想要的项目（magpie 案例）。首位不动。
+  final diversified = <Repo>[];
+  final deferred = <Repo>[];
+  final nameCount = <String, int>{};
+  for (final r in out) {
+    final key = compactQuery(r.repoName);
+    final count = nameCount[key] ?? 0;
+    nameCount[key] = count + 1;
+    if (count == 0) {
+      diversified.add(r);
+    } else {
+      deferred.add(r);
+    }
+  }
+  // 交错回填：每 3 条异名结果放 1 条同名后排结果。
+  final merged = <Repo>[];
+  var di = 0;
+  for (var i = 0; i < diversified.length; i++) {
+    merged.add(diversified[i]);
+    if ((i + 1) % 3 == 0 && di < deferred.length) {
+      merged.add(deferred[di++]);
+    }
+  }
+  merged.addAll(deferred.skip(di));
+  return ensureConfirmedInPool(merged, limit);
+}
+
+/// 首屏池保已确认条目（1.8.0.31 maggie 显示0根因环）：
+/// 融合 limit 截断时，已确认有安卓包的条目若落在池外，
+/// 换掉池尾未确认条目保进来（至多保 20 条）；否则默认
+/// 仅安卓包筛选下池内全未知、核实慢 = 空屏更少。
+List<Repo> ensureConfirmedInPool(List<Repo> merged, int limit) {
+  if (merged.length <= limit) return merged;
+  final head = merged.take(limit).toList();
+  final outsideConfirmed = merged
+      .skip(limit)
+      .where((r) => r.hasAndroidInstaller)
+      .take(20)
+      .toList();
+  if (outsideConfirmed.isEmpty) return head;
+  var replaced = 0;
+  for (var i = head.length - 1; i >= 0 && replaced < outsideConfirmed.length; i--) {
+    if (!head[i].hasAndroidInstaller) {
+      head[i] = outsideConfirmed[replaced++];
+    }
+  }
+  return head;
+}
+
+/// 核实优先序（1.8.0.31）：未知条目按安卓信号强弱核实，
+/// 有包的先确认先上屏，不按相关度逐仓慢慢查 100 条空屏。
+int installerVerifyPriority(Repo r) {
+  var score = 0;
+  final name = r.repoName.toLowerCase();
+  final desc = r.description.toLowerCase();
+  if (name.contains('android') || name.contains('apk')) score += 40;
+  if (r.topics.any((t) => t.toLowerCase().contains('android'))) score += 40;
+  if (desc.contains('android') || desc.contains('apk')) score += 20;
+  if (const {'Kotlin', 'Java', 'Dart'}.contains(r.language)) score += 15;
+  if (r.latestTag.isNotEmpty) score += 10;
+  if (r.downloadCount > 0) score += 10;
+  return score;
+}
+
+/// 网站搜索多路查询（熔断再修：旧实现网站只查原词一路
+/// 每页约 10 条，数量太少）。原词/in:name/扩展/topic/星标
+/// 排序多路并行，网站数据充分利用不烧 API 配额。
+List<({String q, double weight, bool starsSort})> webSearchQueries(
+  String query, {
+  List<String> expansionTerms = const [],
+  List<String> topics = const [],
+}) {
+  final out = <({String q, double weight, bool starsSort})>[];
+  void add(String q, double w, {bool stars = false}) {
+    final t = q.trim();
+    if (t.isNotEmpty && !out.any((r) => r.q == t && r.starsSort == stars)) {
+      out.add((q: t, weight: w, starsSort: stars));
+    }
+  }
+  add(query, 1.3);
+  add('${query.trim()} in:name', 1.4);
+  for (final t in expansionTerms.take(6)) { add(t, 1.2); }
+  for (final t in topics.take(1)) { add('topic:$t', 1.1); }
+  add(query, 1.15, stars: true);
+  return out;
+}
+
+/// 解析 GitHub 网页搜索结果页（网页端召回量大、排序质量高，
+/// 与 API 双路融合）。只认嵌入 JSON 的 hl_name 与结果锚点
+/// 两种形态，解析不出返回空，失败不卡搜索。星标/简介尽力
+/// 而为，缺失不编造（详情页再补全）。
+List<Repo> parseGitHubWebSearchRepos(String html) {
+  final out = <Repo>[];
+  final seen = <String>{};
+  void add(String fullName, {String desc = '', int stars = 0}) {
+    final clean = fullName
+        .replaceAll(RegExp(r'<[^>]+>'), '')
+        .trim()
+        .replaceAll('\\/', '/');
+    final parts = clean.split('/');
+    if (parts.length != 2 || parts.any((p) => p.isEmpty)) return;
+    const reserved = {
+      'search',
+      'topics',
+      'trending',
+      'explore',
+      'settings',
+      'login',
+      'join',
+      'features',
+      'marketplace',
+      'sponsors',
+    };
+    if (reserved.contains(parts[0].toLowerCase())) return;
+    if (!seen.add(clean.toLowerCase())) return;
+    out.add(
+      Repo(
+        name: parts[1],
+        fullName: clean,
+        ownerLogin: parts[0],
+        description: desc.replaceAll(RegExp(r'<[^>]+>'), '').trim(),
+        stars: stars,
+        installerUnknown: true,
+      ),
+    );
+  }
+
+  // 形态一：嵌入 JSON hl_name / hl_trunc_description / followers。
+  final hlRe = RegExp(
+    r'"hl_name"\s*:\s*"([^"]+)"(?:[^}]*?"hl_trunc_description"\s*:\s*"([^"]*)")?(?:[^}]*?"followers"\s*:\s*(\d+))?',
+  );
+  for (final m in hlRe.allMatches(html)) {
+    add(
+      m.group(1)!,
+      desc: m.group(2) ?? '',
+      stars: int.tryParse(m.group(3) ?? '') ?? 0,
+    );
+  }
+  if (out.isNotEmpty) return out;
+  // 形态二：结果标题锚点 href="/owner/repo"。
+  final hrefRe = RegExp(r'href="/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)"');
+  for (final m in hrefRe.allMatches(html)) {
+    add(m.group(1)!);
+    if (out.length >= 30) break;
+  }
+  return out;
 }

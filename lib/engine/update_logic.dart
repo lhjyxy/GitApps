@@ -86,8 +86,8 @@ enum DownloadPlatform {
       'Matches .hap and HarmonyOS-marked .app/archives; download only',
     ),
     DownloadPlatform.windows => tr(
-      '认 EXE/MSI/MSIX 与带 Windows 标记的压缩包，下载后按类型安装/解压',
-      'Matches EXE/MSI/MSIX and Windows-marked archives; installs or extracts after download',
+      '认 EXE/MSI/MSIX 与带 Windows 标记的压缩包，仅下载保存',
+      'Matches EXE/MSI/MSIX and Windows-marked archives; download only',
     ),
     DownloadPlatform.macos => tr(
       '认 DMG/PKG 与带 macOS 标记的压缩包，仅下载保存',
@@ -125,6 +125,11 @@ const _archTokens = <TargetArch, List<String>>{
     'arm-v7a',
     'armv7',
     'armeabi',
+    // PlainApp-4.0.18-Old-32bit.apk：32bit 是 32 位包标记，
+    // 不识别会被当无架构通用包、甚至跟随上次误选毒化。
+    '32bit',
+    '32-bit',
+    '32_bit',
   ],
   // amd64 与 x86_64 是同一架构（Linux .deb 最常见写法），
   // 漏认会让桌面挑包把 amd64 当无标记、转头挑 arm64（找茬 P1-1）。
@@ -276,6 +281,9 @@ const _moduleRoleWords = [
 ];
 const _installerRoleWords = ['installer', 'manager', 'companion'];
 const _variantWords = [
+  'old',
+  'legacy',
+  '32bit',
   'drop',
   'dropin',
   'compat',
@@ -2854,10 +2862,68 @@ InstallVerification installVerificationVerdict({
 /// 但有更新的预发布版带 APK（如 Duck Detector nightly
 /// APK 在预发布、正式版只有 zip）时选预发布版，不得把
 /// 有 APK 的应用误分到「zip 更新（无 APK 资产）」。
+/// 正则指定发布分支（clean-room 学做法）：只认 tag 或
+/// 发布名匹配正则的 Release，如 ^v.*-nightly$ 只跟夜版
+/// 分支、^stable- 只跟稳定分支。空/非法正则不筛选
+/// （非法在设置入口拦截，判定层不因坏存档误杀全部更新）。
+bool releaseMatchesTagRegex(Release release, String pattern) {
+  final p = pattern.trim();
+  if (p.isEmpty) return true;
+  try {
+    final re = RegExp(p, caseSensitive: false);
+    return re.hasMatch(release.tag) || re.hasMatch(release.name);
+  } catch (_) {
+    return true;
+  }
+}
+
+bool isValidTagRegex(String pattern) {
+  if (pattern.trim().isEmpty) return true;
+  try {
+    RegExp(pattern.trim());
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
 Release? chooseUpdateRelease(
   List<Release> releases, {
   required String installedVersion,
+  String tagRegex = '',
+  bool forcePrerelease = false,
 }) {
+  releases = [
+    for (final r in releases)
+      if (releaseMatchesTagRegex(r, tagRegex)) r,
+  ];
+  if (releases.isEmpty) return null;
+  final stablePrecheck = releases
+      .where((r) => !r.prerelease && !r.draft && !isPrereleaseVersionTag(r.tag))
+      .toList();
+  // 正则指定分支后只剩预览版：用户已指定该分支，
+  // 按预览通道选，不因无正式版返回空。
+  if (forcePrerelease ||
+      (tagRegex.trim().isNotEmpty && stablePrecheck.isEmpty)) {
+    // 强制预览版：只认预发布通道，正式版再新也不抢；
+    // 无预发布返回 null 由调用方明示，不偷偷回正式版。
+    final pre =
+        releases
+            .where(
+              (r) =>
+                  !r.draft && (r.prerelease || isPrereleaseVersionTag(r.tag)),
+            )
+            .toList()
+          ..sort((a, b) {
+            final cmp = compareVersionTags(a.tag, b.tag);
+            if (cmp != null && cmp != 0) return -cmp;
+            final byDate = b.publishedAt.compareTo(a.publishedAt);
+            return byDate != 0 ? byDate : a.tag.compareTo(b.tag);
+          });
+    if (pre.isEmpty) return null;
+    final withApk = pre.where((r) => r.apkAssets.isNotEmpty).toList();
+    return withApk.isNotEmpty ? withApk.first : pre.first;
+  }
   // 带 preview/beta 等标签的 tag 即使 GitHub 未标
   // prerelease 也按预发布处理（vpreview-7.0/Beta-4.3.20
   // 曾被当正式版推送，QQ 反馈让升旧版）。
