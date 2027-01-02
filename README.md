@@ -2,7 +2,7 @@
 
 **面向全球用户的 GitHub 开源应用商店：多语言界面、全界面自动翻译、用母语搜外语应用（例如中文搜英文应用）、下载安装更新一条龙。无论你在哪里都好用；在中国大陆也同样出色——不用魔法、不用 VPN 也能直连 GitHub，这是加分项，而不是它唯一的卖点。**
 
-> **项目发布不久，截至 2027-01-02 已获 252 星：** 本仓库于 **2026-12-24** 公开，当前正式版 **v1.8.0.17 于 2027-01-01 发布**（Latest 以 Releases 页为准）。截至 2027-01-02 已有 **252** 个 GitHub 星标；第三方榜单 Upstar 显示 Dart 本周第 1、本月第 1，Flutter 本周第 3、Android 本周第 18（Upstar 为第三方镜像，非 GitHub 官方榜单，排名为第三方来源）。项目近期更新频率高，功能以已发布版本为准，未发布功能会在下文明确标注「开发中」。
+> 本仓库于 **2026-12-24** 公开，当前正式版 **v1.8.0.17 于 2027-01-01 发布**（Latest 以 Releases 页为准）。第三方榜单 Upstar 显示 Dart 本周第 1、本月第 1，Flutter 本周第 3、Android 本周第 18（Upstar 为第三方镜像，非 GitHub 官方榜单，排名为第三方来源）。项目近期更新频率高，功能以已发布版本为准，未发布功能会在下文明确标注「开发中」。
 
 ## 多语言支持
 
@@ -54,7 +54,7 @@ GitApps 面向全球用户，多语言是核心体验的一部分，不只是给
 
 **A GitHub open-source app store for users everywhere: multilingual UI, full-interface auto-translation, native-language search (e.g. search English apps in Chinese), and download, install and update in one flow. It works great wherever you are — and in mainland China it also opens GitHub without a VPN, a bonus rather than its only selling point.**
 
-> **Recently launched and already at 252 stars as of 2027-01-02:** this repository went public on **2026-12-24** and the current stable **v1.8.0.17 was released on 2027-01-01** (see Releases for the Latest build). As of 2027-01-02 it has **252** GitHub stars; the third-party Upstar charts rank it #1 in Dart this week, #1 in Dart this month and #3 in Flutter this week and #18 in Android this week (Upstar is a third-party mirror, not an official GitHub chart). It is updated frequently; anything not yet released is marked as in development below.
+> This repository went public on **2026-12-24** and the current stable **v1.8.0.17 was released on 2027-01-01** (see Releases for the Latest build). The third-party Upstar charts rank it #1 in Dart this week, #1 in Dart this month and #3 in Flutter this week and #18 in Android this week (Upstar is a third-party mirror, not an official GitHub chart). It is updated frequently; anything not yet released is marked as in development below.
 
 ### Multilingual support
 
