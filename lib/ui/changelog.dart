@@ -36,6 +36,15 @@ class ChangelogEntry {
 /// 不写内部重构、不夸大未验证的功能。
 const changelogEntries = <ChangelogEntry>[
   ChangelogEntry(
+    version: '0.5.1',
+    versionCode: 117,
+    items: [
+      ('自 v0.4.0 以来的更新（Windows 版）', 'Since v0.4.0 (Windows)'),
+      ('侧边栏默认在左边（设置可改右）；目标架构默认自动按电脑实际架构选包，手动可覆盖',
+       'Sidebar defaults to the left (changeable in Settings); target architecture defaults to Auto, picking packages for this PC, with manual override'),
+    ],
+  ),
+  ChangelogEntry(
     version: '0.5.0',
     versionCode: 116,
     items: [

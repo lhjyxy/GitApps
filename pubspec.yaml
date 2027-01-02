@@ -5,7 +5,7 @@ publish_to: 'none'
 # v1.8.0.2 正式版（versionName=1.8.0.2 在 android/app/build.gradle.kts
 # 里定版；pubspec 版本须为三段 semver，这里写 1.8.0，build number
 # 即 versionCode，须与 Gradle versionCode 一致）
-version: 0.5.0+116
+version: 0.5.1+117
 
 environment:
   sdk: ^3.14.4

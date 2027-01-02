@@ -15,6 +15,7 @@
 /// 无 scope 缺省 ultra 是坑，必须显式）、种子色、大字号封顶、触感开关。
 library;
 
+import 'dart:ffi' show Abi;
 import 'dart:io' show Platform;
 
 import 'accelerator.dart';
@@ -190,7 +191,7 @@ class AppSettings {
     this.separateSearchSide = 'right', // 独立搜索按钮位置 left/right，默认右
     this.defaultTab = 0, // 0发现 1搜索 2已装 3收藏 4设置
     this.defaultCategory = 0, // 0推荐 1趋势 2最新 3最受欢迎
-    this.targetArch = TargetArch.arm64,
+    this.targetArch = TargetArch.auto, // 架构自动挡默认：按电脑实际架构选包，手动可覆盖
     DownloadPlatform? downloadPlatform, // Windows 版默认挑 Windows 包，安卓默认 Android
     this.appRecognition = true, // 应用识别单开关默认开（用户定版：应用库识别+本地库合并，新装/升级/引导跳过均开）
     this.autoRecognize = true, // 镜像字段（旧备份兼容），与 appRecognition 同步
@@ -291,8 +292,8 @@ class AppSettings {
         true, // 默认关一次性迁移标记，防旧存档 true 继续显示、手动开后不顶回
     this.recommendV2Enabled = true, // 推荐算法 v2.2 默认开；关走旧排序且停记录保留画像数据
     this.recoActionSide = 'right', // 推荐页侧边操作栏 left/right（左右撇子），个性化数据页可切换
-    this.landscapeDockSide =
-        'right', // 横屏标签栏位置 left/right，默认靠右（刷项目显示更多），设置可调节（测试）
+    this.landscapeDockSide = 'left', // 侧边栏位置 left/right，默认左边（用户定版），设置可调节
+    this.sidebarLeftDefaultApplied = true, // 侧栏默认左一次性迁移标记
     this.landscapeDockMode = 'side', // 横屏标签栏形态 side侧边栏/bottom底部悬浮（测试）
     this.dockStyle = 'floating', // 底栏/侧边栏 floating悬浮(默认)/flush贴边，设置可选
     Map<String, Object?>? recommendProfileV2,
@@ -471,6 +472,10 @@ class AppSettings {
   int defaultTab;
   int defaultCategory;
   TargetArch targetArch;
+
+  /// 实际挑包架构：自动挡按本机进程架构解析，手动档原样。
+  TargetArch get effectiveTargetArch =>
+      targetArch.resolve(Abi.current().toString());
   DownloadPlatform downloadPlatform; // 下载包系统，默认 Android
   /// 应用识别单开关（唯一状态源）：开=本地识别库离线
   /// 匹配 + 应用库识别一起；外发逐包查询另需
@@ -674,7 +679,8 @@ class AppSettings {
   bool floatingTopButtonsDefaultOffApplied;
   bool recommendV2Enabled;
   String recoActionSide;
-  String landscapeDockSide; // 横屏标签栏 left/right
+  String landscapeDockSide; // 侧边栏 left/right，默认左
+  bool sidebarLeftDefaultApplied;
   String landscapeDockMode; // 横屏标签栏 side/bottom
   String dockStyle; // floating悬浮/flush贴边
   Map<String, Object?> recommendProfileV2; // RecoProfile.toMap()，只存本机不外发
@@ -1008,6 +1014,7 @@ class AppSettings {
     'recommendV2Enabled': recommendV2Enabled,
     'recoActionSide': recoActionSide,
     'landscapeDockSide': landscapeDockSide,
+    'sidebarLeftDefaultApplied': sidebarLeftDefaultApplied,
     'landscapeDockMode': landscapeDockMode,
     'dockStyle': dockStyle,
     'recommendProfileV2': Map.of(recommendProfileV2),
@@ -1564,7 +1571,10 @@ class AppSettings {
           : true,
       recoActionSide: j['recoActionSide'] == 'left' ? 'left' : 'right',
       // 新键缺失（旧存档）默认左侧，不动其它已存值。
-      landscapeDockSide: j['landscapeDockSide'] == 'left' ? 'left' : 'right',
+      landscapeDockSide: j['sidebarLeftDefaultApplied'] == true
+          ? (j['landscapeDockSide'] == 'right' ? 'right' : 'left')
+          : 'left', // 旧存档默认右非用户选择，一次性迁到左；之后手动改右保留
+      sidebarLeftDefaultApplied: true,
       landscapeDockMode: j['landscapeDockMode'] == 'bottom' ? 'bottom' : 'side',
       // 新键缺失默认悬浮（用户定版），老数据不丢。
       dockStyle: j['dockStyle'] == 'flush' ? 'flush' : 'floating',

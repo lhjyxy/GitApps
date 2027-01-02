@@ -2577,7 +2577,7 @@ Future<void> downloadLatestRepoAsset(
     final pick = pickPlatformAsset(
       latest.assets,
       platform,
-      state.settings.targetArch,
+      state.settings.effectiveTargetArch,
       order: state.settings.pickOrder,
       identityHints: [repo.repoName],
     );
@@ -2762,7 +2762,7 @@ class _CardDownloadButtonState extends State<_CardDownloadButton> {
       final pick = pickPlatformAsset(
         latest.assets,
         platform,
-        widget.state.settings.targetArch,
+        widget.state.settings.effectiveTargetArch,
         order: widget.state.settings.pickOrder,
         identityHints: [widget.repo.repoName],
       );

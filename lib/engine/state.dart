@@ -6253,7 +6253,7 @@ class AppState extends ChangeNotifier {
     final identityHints = [parts[1], app.label, app.packageName];
     final pick = pickAsset(
       latest.assets,
-      settings.targetArch,
+      settings.effectiveTargetArch,
       order: settings.pickOrder,
       identityHints: identityHints,
       previousAssetName: previousAssetName,
@@ -6264,7 +6264,7 @@ class AppState extends ChangeNotifier {
     final zipPick = pick.asset == null
         ? pickZipAssetResult(
             latest.assets,
-            settings.targetArch,
+            settings.effectiveTargetArch,
             identityHints: identityHints,
             previousAssetName: previousAssetName,
           )
@@ -8412,7 +8412,7 @@ class AppState extends ChangeNotifier {
 
   /// GitApps 自身更新：查 lhjyxy/GitApps 最新 Release（匿名只读），
   /// 有新版走现有下载安装链路；仓库未创建/无 Release 如实提示暂无更新源。
-  static const selfVersion = '0.5.0';
+  static const selfVersion = '0.5.1';
 
   /// 当前构建通道：true=开发者预览版（自更新走正式版通道，
   /// 正式版 1.5.0 起为继任者）；升正式版构建时改 false。
@@ -8421,7 +8421,7 @@ class AppState extends ChangeNotifier {
   /// 与 android/app/build.gradle.kts 的 versionCode、pubspec 的
   /// build number 保持一致；升版时三处同改，启动配置页靠它与
   /// selfVersion 判定更新后是否重弹。
-  static const selfVersionCode = 116;
+  static const selfVersionCode = 117;
   static const selfRepo = 'lhjyxy/GitApps';
 
   void _saveSelfUpdate() => _writeJson('self_update.json', {
@@ -8435,10 +8435,10 @@ class AppState extends ChangeNotifier {
       ? pickPlatformAsset(
           assets,
           DownloadPlatform.windows,
-          settings.targetArch,
+          settings.effectiveTargetArch,
           order: settings.pickOrder,
         )
-      : pickAsset(assets, settings.targetArch, order: settings.pickOrder);
+      : pickAsset(assets, settings.effectiveTargetArch, order: settings.pickOrder);
 
   /// 拉自身 Release 并更新新版提示状态；失败返回 null 不动旧提示。
   Future<(Release?, String?)> _fetchLatestSelfRelease() async {
@@ -8793,7 +8793,7 @@ class AppState extends ChangeNotifier {
   }) async {
     final pick = pickAsset(
       latest.assets,
-      settings.targetArch,
+      settings.effectiveTargetArch,
       order: settings.pickOrder,
     );
     if (pick.asset == null) {

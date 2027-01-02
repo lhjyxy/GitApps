@@ -1684,7 +1684,7 @@ class _DetailPageState extends State<DetailPage> {
   /// 下载区（中间偏上）：版本/资源选择 + 主操作 + 已装操作。
   Widget _downloadCard(BuildContext context, Release release) {
     final scheme = context.colorScheme;
-    final arch = widget.state.settings.targetArch;
+    final arch = widget.state.settings.effectiveTargetArch;
     final platform = _platform;
     final pick = pickPlatformAsset(
       release.assets,
@@ -2273,7 +2273,7 @@ class _DetailPageState extends State<DetailPage> {
                 pickPlatformAsset(
                   release.assets,
                   _platform,
-                  widget.state.settings.targetArch,
+                  widget.state.settings.effectiveTargetArch,
                   order: widget.state.settings.pickOrder,
                   identityHints: [repo.repoName],
                 ).asset?.name),

@@ -8,6 +8,7 @@ import 'models.dart';
 
 /// 目标架构（设置单选，默认 arm64-v8a）。
 enum TargetArch {
+  auto('auto'),
   arm64('arm64-v8a'),
   arm32('armeabi-v7a'),
   x86_64('x86_64'),
@@ -17,6 +18,7 @@ enum TargetArch {
   final String id;
 
   String get label => switch (this) {
+    TargetArch.auto => tr('自动（按本机架构）', 'Auto (this PC)'),
     TargetArch.arm64 => tr('arm64-v8a（64 位 ARM）', 'arm64-v8a (64-bit ARM)'),
     TargetArch.arm32 => tr('armeabi-v7a（32 位 ARM）', 'armeabi-v7a (32-bit ARM)'),
     TargetArch.x86_64 => 'x86_64',
@@ -24,7 +26,18 @@ enum TargetArch {
   };
 
   static TargetArch fromId(String? id) =>
-      values.firstWhere((a) => a.id == id, orElse: () => TargetArch.arm64);
+      values.firstWhere((a) => a.id == id, orElse: () => TargetArch.auto);
+
+  /// 自动挡解析：按本机进程实际架构（Abi 名，如 windows_x64 /
+  /// windows_arm64）。x64 版跑在 ARM64 电脑仿真下进程为 x64，
+  /// 默认挑 x64 包保证能装能跑；手动可覆盖选 arm64 原生包。
+  TargetArch resolve(String abiName) {
+    if (this != TargetArch.auto) return this;
+    final a = abiName.toLowerCase();
+    if (a.contains('arm64') || a.contains('aarch64')) return TargetArch.arm64;
+    if (a.contains('arm')) return TargetArch.arm32;
+    return TargetArch.x86_64;
+  }
 }
 
 /// 下载包系统（设置单选，默认 Android）：详情页最新版/资源/
