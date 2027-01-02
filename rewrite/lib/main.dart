@@ -45,6 +45,7 @@ class _DesktopShellState extends State<DesktopShell> {
     Icons.info,
   ];
   int _tab = 0;
+  bool _railExpanded = true;
   final _history = DesktopNavHistory(0);
 
   void _go(int tab) {
@@ -64,6 +65,10 @@ class _DesktopShellState extends State<DesktopShell> {
           ): () => _go(i),
         const SingleActivator(LogicalKeyboardKey.keyK, control: true): () =>
             _go(1),
+        const SingleActivator(LogicalKeyboardKey.keyF, control: true): () =>
+            _go(1),
+        const SingleActivator(LogicalKeyboardKey.keyB, control: true): () =>
+            setState(() => _railExpanded = !_railExpanded),
         const SingleActivator(LogicalKeyboardKey.comma, control: true): () =>
             _go(4),
         const SingleActivator(LogicalKeyboardKey.arrowLeft, alt: true): () {
@@ -83,7 +88,10 @@ class _DesktopShellState extends State<DesktopShell> {
               NavigationRail(
                 selectedIndex: _tab,
                 onDestinationSelected: _go,
-                labelType: NavigationRailLabelType.all,
+                labelType: _railExpanded
+                    ? NavigationRailLabelType.all
+                    : NavigationRailLabelType.none,
+                extended: _railExpanded,
                 destinations: [
                   for (var i = 0; i < _titles.length; i++)
                     NavigationRailDestination(
