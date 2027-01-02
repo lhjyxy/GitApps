@@ -200,6 +200,8 @@ class _DesktopShellState extends State<DesktopShell> {
   final _auth = GithubAuthService();
   late final _data = GithubData(tokenProvider: _auth.activeToken);
   int _swipeIndex = 0;
+  final _tasks = <({String name, double progress, String state})>[];
+  final _translated = <String, String>{};
   List<RepoItem> _repos = const [];
   String _status = '加载中…';
   final _searchCtl = TextEditingController();
@@ -573,6 +575,20 @@ class _DesktopShellState extends State<DesktopShell> {
                   onPressed: () => _openDetail(repo.fullName, newTab: true),
                 ),
                 PopupMenuItem(
+                  label: '翻译简介',
+                  onPressed: () async {
+                    try {
+                      final out = await TranslateEngineChain()
+                          .translate(repo.description, 'zh-CN');
+                      if (mounted) {
+                        setState(() => _translated[repo.fullName] = out.text);
+                      }
+                    } catch (e) {
+                      if (mounted) setState(() => _status = '翻译失败：$e');
+                    }
+                  },
+                ),
+                PopupMenuItem(
                   label: '复制链接',
                   onPressed: () =>
                       Clipboard.setData(ClipboardData(text: repo.fullName)),
@@ -601,7 +617,7 @@ class _DesktopShellState extends State<DesktopShell> {
                           owner: repo.owner, avatarUrl: repo.avatarUrl),
                       title: Text(repo.fullName),
                       subtitle: Text(
-                        '${repo.description}\n★${repo.stars} ${repo.language}',
+                        '${_translated[repo.fullName] ?? repo.description}\n★${repo.stars} ${repo.language}',
                         maxLines: 2,
                         overflow: TextOverflow.ellipsis,
                       ),
@@ -684,8 +700,18 @@ class _DesktopShellState extends State<DesktopShell> {
     );
   }
 
-  Widget _downloadsPage() =>
-      const Center(child: Text('下载任务在状态栏与任务栏进度显示，完成后拉起安装程序'));
+  Widget _downloadsPage() {
+    if (_tasks.isEmpty) {
+      return const Center(child: Text('暂无下载任务，详情页点下载安装后在此显示进度'));
+    }
+    return ListView(children: [
+      for (final t in _tasks.reversed)
+        ListRow(
+          title: Text(t.name),
+          subtitle: Text('${t.state} ${(t.progress * 100).toStringAsFixed(0)}%'),
+        ),
+    ]);
+  }
 
   RepoItem _repoOf(String name) {
     for (final r in _repos) {
@@ -782,7 +808,7 @@ class _DesktopShellState extends State<DesktopShell> {
             return Column(children: [
               for (final rel in releases.take(5)) ...[
                 ListRow(title: Text(rel.tag)),
-                for (final a in filterAssetsByPattern(rel.assets, appSettings.value.assetPattern, (a) => a.name))
+                for (final a in filterAssetsByPattern(rel.assets, appSettings.value.ledger.updateRules[name] ?? appSettings.value.assetPattern, (a) => a.name))
                   ListRow(
                     title: Text(a.name),
                     subtitle:
@@ -803,6 +829,21 @@ class _DesktopShellState extends State<DesktopShell> {
             ),
           ),
           child: const Text('在内置浏览器打开'),
+        ),
+        TextButton(
+          onPressed: () {
+            final pattern = _patternCtl.text.trim();
+            if (pattern.isEmpty) {
+              appSettings.value.ledger.updateRules.remove(name);
+            } else {
+              appSettings.value.ledger.updateRules[name] = pattern;
+            }
+            saveSettings();
+            setState(() => _status = pattern.isEmpty
+                ? '已清除 $name 更新规则'
+                : '已设 $name 更新规则：$pattern');
+          },
+          child: const Text('把当前变体过滤设为本应用更新规则'),
         ),
         const SizedBox(height: 16),
         const Text('问题（Issues）', style: TextStyle(fontSize: 16)),
@@ -920,7 +961,10 @@ class _DesktopShellState extends State<DesktopShell> {
   }
 
   Future<void> _downloadAsset(dynamic a) async {
-    setState(() => _status = '下载 ${a.name}…');
+    setState(() {
+      _status = '下载 ${a.name}…';
+      _tasks.add((name: a.name, progress: 0, state: '下载中'));
+    });
     try {
       final dirPath = await PlatformBridge.instance.downloadDir();
       final dir = Directory(dirPath ?? Directory.systemTemp.path);
@@ -930,7 +974,13 @@ class _DesktopShellState extends State<DesktopShell> {
         onProgress: (v) {
           PlatformBridge.instance.taskbarProgress(v);
           if (mounted) {
-            setState(() => _status = '下载 ${(v * 100).toStringAsFixed(0)}%');
+            setState(() {
+              _status = '下载 ${(v * 100).toStringAsFixed(0)}%';
+              if (_tasks.isNotEmpty) {
+                _tasks[_tasks.length - 1] =
+                    (name: a.name, progress: v, state: '下载中');
+              }
+            });
           }
         },
       );
