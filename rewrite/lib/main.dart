@@ -12,6 +12,10 @@ import 'package:prism_ui/icons/icons.dart';
 import 'package:prism_ui/prism_ui.dart';
 
 import 'engine/app_settings.dart';
+import 'engine/backup_codec.dart';
+import 'engine/feed_logic.dart';
+import 'engine/github_auth_service.dart';
+import 'engine/translate_recommend_auth/auth_logic.dart';
 import 'engine/github_data.dart';
 import 'engine/search/search_pipeline.dart';
 import 'engine/translate_recommend_auth/recommend_logic.dart';
@@ -20,7 +24,9 @@ import 'engine/motion.dart';
 import 'engine/open_interface_logic.dart';
 import 'engine/platform_bridge.dart';
 import 'engine/self_update.dart';
+import 'ui/browser_embed.dart';
 import 'ui/glyphs.dart';
+import 'ui/repo_avatar.dart';
 import 'ui/ui_localizations.dart';
 
 void _logCrash(Object error, StackTrace? stack) {
@@ -162,12 +168,13 @@ class GitAppsWindowsApp extends StatelessWidget {
   );
 }
 
-const _sections = ['发现', '搜索', '应用库', '收藏', '下载', '设置', '关于'];
+const _sections = ['发现', '搜索', '应用库', '收藏', '刷项目', '下载', '设置', '关于'];
 const _glyphs = [
   AppGlyphs.compass,
   Glyphs.search,
   AppGlyphs.phone,
   AppGlyphs.star,
+  AppGlyphs.play,
   AppGlyphs.download,
   AppGlyphs.settings,
   AppGlyphs.info,
@@ -190,7 +197,9 @@ class _DesktopShellState extends State<DesktopShell> {
         MediaQuery.maybeDisableAnimationsOf(context) ?? false,
   );
   String? _preview;
-  final _data = GithubData();
+  final _auth = GithubAuthService();
+  late final _data = GithubData(tokenProvider: _auth.activeToken);
+  int _swipeIndex = 0;
   List<RepoItem> _repos = const [];
   String _status = '加载中…';
   final _searchCtl = TextEditingController();
@@ -323,7 +332,7 @@ class _DesktopShellState extends State<DesktopShell> {
         const SingleActivator(LogicalKeyboardKey.keyB, control: true): () =>
             setState(() => _railExpanded = !_railExpanded),
         const SingleActivator(LogicalKeyboardKey.comma, control: true): () =>
-            _goSection(5),
+            _goSection(6),
         const SingleActivator(LogicalKeyboardKey.keyT, control: true): () =>
             setState(() => _tabs.open(_route)),
         const SingleActivator(LogicalKeyboardKey.keyW, control: true): () =>
@@ -334,6 +343,8 @@ class _DesktopShellState extends State<DesktopShell> {
             setState(() => _tabs.current.history.back()),
         SingleActivator(LogicalKeyboardKey.arrowRight, alt: true): () =>
             setState(() => _tabs.current.history.forward()),
+        const SingleActivator(LogicalKeyboardKey.keyR, control: true):
+            _loadDiscover,
         const SingleActivator(LogicalKeyboardKey.escape): _esc,
       },
       child: Focus(
@@ -494,10 +505,11 @@ class _DesktopShellState extends State<DesktopShell> {
 
   Widget _sectionPage(WindowTier tier) {
     if (_section == 3) return _favoritesPage();
-    if (_section == 4) return _downloadsPage();
-    if (_section == 5) return _settingsPage();
+    if (_section == 4) return _swipePage();
+    if (_section == 5) return _downloadsPage();
+    if (_section == 6) return _settingsPage();
     if (_section == 2) return _libraryPage();
-    if (_section == 6) return _aboutPage();
+    if (_section == 7) return _aboutPage();
     final list = ListView(
       children: [
         if (_section == 1)
@@ -554,6 +566,8 @@ class _DesktopShellState extends State<DesktopShell> {
                         ? context.colorScheme.surfaceContainerHighest
                         : const Color(0x00000000),
                     child: ListRow(
+                      leading: RepoAvatar(
+                          owner: repo.owner, avatarUrl: repo.avatarUrl),
                       title: Text(repo.fullName),
                       subtitle: Text(
                         '${repo.description}\n★${repo.stars} ${repo.language}',
@@ -610,6 +624,7 @@ class _DesktopShellState extends State<DesktopShell> {
             behavior: HitTestBehavior.opaque,
             onTap: () => _openDetail(name),
             child: ListRow(
+              leading: RepoAvatar(owner: name.split('/').first),
               title: Text(name),
               trailing: TextButton(
                 onPressed: () {
@@ -628,15 +643,29 @@ class _DesktopShellState extends State<DesktopShell> {
   Widget _downloadsPage() =>
       const Center(child: Text('下载任务在状态栏与任务栏进度显示，完成后拉起安装程序'));
 
-  Widget _detailPage(String name) => FutureBuilder(
-    future: _data.releaseAssets(name),
-    builder: (ctx, snap) => ListView(
+  RepoItem _repoOf(String name) {
+    for (final r in _repos) {
+      if (r.fullName == name) return r;
+    }
+    return RepoItem(name, '', 0, '', owner: name.split('/').first);
+  }
+
+  Widget _detailPage(String name) {
+    final repo = _repoOf(name);
+    return ListView(
       padding: const EdgeInsets.all(12),
       children: [
-        Hero(
-          tag: 'repo-$name',
-          child: Text(name, style: const TextStyle(fontSize: 22)),
-        ),
+        Row(children: [
+          RepoAvatar(owner: repo.owner, avatarUrl: repo.avatarUrl, size: 56),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Hero(
+              tag: 'repo-$name',
+              child: Text(name, style: const TextStyle(fontSize: 22)),
+            ),
+          ),
+        ]),
+        if (repo.description.isNotEmpty) Text(repo.description),
         Row(
           children: [
             TextButton(
@@ -659,11 +688,10 @@ class _DesktopShellState extends State<DesktopShell> {
             ),
             TextButton(
               onPressed: () async {
-                final repo = _repos.where((r) => r.fullName == name);
-                if (repo.isEmpty) return;
+                if (repo.description.isEmpty) return;
                 try {
                   final out = await TranslateEngineChain().translate(
-                    repo.first.description,
+                    repo.description,
                     'zh-CN',
                   );
                   if (mounted) {
@@ -678,22 +706,38 @@ class _DesktopShellState extends State<DesktopShell> {
           ],
         ),
         const SizedBox(height: 8),
-        if (snap.connectionState != ConnectionState.done)
-          const LoadingBar(active: true)
-        else if (snap.hasError)
-          Text('获取发行版失败：${snap.error}')
-        else if ((snap.data ?? const []).isEmpty)
-          const Text('该软件最新发行版没有 Windows 包（不会拿安卓包冒充）')
-        else
-          for (final a in snap.data!)
-            ListRow(
-              title: Text(a.name),
-              subtitle: Text('${(a.size / 1048576).toStringAsFixed(1)} MB'),
-              trailing: FilledButton(
-                onPressed: () => _downloadAsset(a),
-                child: const Text('下载安装'),
-              ),
-            ),
+        const Text('发行版（可选任意版本，只列 Windows 包）',
+            style: TextStyle(fontSize: 16)),
+        FutureBuilder(
+          future: _data.releases(name),
+          builder: (ctx, snap) {
+            if (snap.connectionState != ConnectionState.done) {
+              return const LoadingBar(active: true);
+            }
+            if (snap.hasError) return Text('获取发行版失败：${snap.error}');
+            final releases = (snap.data ?? const [])
+                .where((r) => r.assets.isNotEmpty)
+                .toList();
+            if (releases.isEmpty) {
+              return const Text('没有带 Windows 包的发行版（不会拿安卓包冒充）');
+            }
+            return Column(children: [
+              for (final rel in releases.take(5)) ...[
+                ListRow(title: Text(rel.tag)),
+                for (final a in rel.assets)
+                  ListRow(
+                    title: Text(a.name),
+                    subtitle:
+                        Text('${(a.size / 1048576).toStringAsFixed(1)} MB'),
+                    trailing: FilledButton(
+                      onPressed: () => _downloadAsset(a),
+                      child: const Text('下载安装'),
+                    ),
+                  ),
+              ],
+            ]);
+          },
+        ),
         TextButton(
           onPressed: () => setState(
             () => _tabs.current.history.visit(
@@ -702,9 +746,103 @@ class _DesktopShellState extends State<DesktopShell> {
           ),
           child: const Text('在内置浏览器打开'),
         ),
+        const SizedBox(height: 16),
+        const Text('相关推荐', style: TextStyle(fontSize: 16)),
+        FutureBuilder(
+          future: _data.relatedCandidates(repo),
+          builder: (ctx, snap) {
+            if (snap.connectionState != ConnectionState.done) {
+              return const LoadingBar(active: true);
+            }
+            final related = rankRelated(repo, snap.data ?? const [],
+                boostFor: appSettings.value.ledger.boostFor);
+            if (related.isEmpty) return const Text('暂无相关推荐');
+            return Column(children: [
+              for (final r in related)
+                GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: () => _openDetail(r.fullName),
+                  child: ListRow(
+                    leading:
+                        RepoAvatar(owner: r.owner, avatarUrl: r.avatarUrl),
+                    title: Text(r.fullName),
+                    subtitle: Text('★${r.stars} ${r.language}',
+                        maxLines: 1, overflow: TextOverflow.ellipsis),
+                  ),
+                ),
+            ]);
+          },
+        ),
       ],
-    ),
-  );
+    );
+  }
+
+  Widget _swipePage() {
+    final feed = orderSwipeFeed(_repos,
+        seen: appSettings.value.ledger.seen,
+        boostFor: appSettings.value.ledger.boostFor);
+    if (feed.isEmpty) {
+      return const Center(child: Text('加载中…（Ctrl+R 刷新）'));
+    }
+    final idx = _swipeIndex.clamp(0, feed.length - 1);
+    final repo = feed[idx];
+    void next(RecoSignal signal) {
+      appSettings.value.ledger.seen.add(repo.fullName);
+      appSettings.value.ledger.record(repo.fullName, signal);
+      saveSettings();
+      setState(() => _swipeIndex = idx + 1);
+    }
+
+    return Focus(
+      autofocus: true,
+      onKeyEvent: (node, event) {
+        if (event is KeyDownEvent &&
+            (event.logicalKey == LogicalKeyboardKey.arrowDown ||
+                event.logicalKey == LogicalKeyboardKey.pageDown ||
+                event.logicalKey == LogicalKeyboardKey.space)) {
+          next(RecoSignal.skip);
+          return KeyEventResult.handled;
+        }
+        return KeyEventResult.ignored;
+      },
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text('刷项目 ${idx + 1}/${feed.length}（↓/空格下一张）'),
+            const SizedBox(height: 16),
+            Row(children: [
+              RepoAvatar(owner: repo.owner, avatarUrl: repo.avatarUrl, size: 72),
+              const SizedBox(width: 16),
+              Expanded(
+                  child: Text(repo.fullName,
+                      style: const TextStyle(fontSize: 26))),
+            ]),
+            const SizedBox(height: 12),
+            Text(repo.description, style: const TextStyle(fontSize: 16)),
+            Text('★${repo.stars} ${repo.language} ${repo.topics.join(' ')}'),
+            const Spacer(),
+            Row(children: [
+              FilledButton(
+                onPressed: () => _openDetail(repo.fullName),
+                child: const Text('查看详情/下载'),
+              ),
+              const SizedBox(width: 12),
+              TextButton(
+                onPressed: () => next(RecoSignal.favorite),
+                child: const Text('收藏'),
+              ),
+              TextButton(
+                onPressed: () => next(RecoSignal.skip),
+                child: const Text('跳过'),
+              ),
+            ]),
+          ],
+        ),
+      ),
+    );
+  }
 
   Future<void> _downloadAsset(dynamic a) async {
     setState(() => _status = '下载 ${a.name}…');
@@ -797,55 +935,8 @@ class _DesktopShellState extends State<DesktopShell> {
     ],
   );
 
-  Widget _browserPage(String repo) => FutureBuilder(
-    future: PlatformBridge.instance.webViewVersion(),
-    builder: (ctx, snap) {
-      final v = snap.data ?? '';
-      final url = 'https://github.com/$repo';
-      return Column(
-        children: [
-          Row(
-            children: [
-              IconButton(
-                icon: const GlyphIcon(Glyphs.arrowBack),
-                onPressed: null,
-              ),
-              IconButton(
-                icon: const GlyphIcon(Glyphs.chevronForward),
-                onPressed: null,
-              ),
-              Expanded(child: Text(url)),
-              TextButton(
-                onPressed: () => Clipboard.setData(ClipboardData(text: url)),
-                child: const Text('复制链接'),
-              ),
-            ],
-          ),
-          Expanded(
-            child: Center(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(
-                    v.isEmpty
-                        ? '内置浏览器不可用（WebView2 运行时缺失或图形捕获不支持）'
-                        : 'WebView2 $v',
-                  ),
-                  const SizedBox(height: 8),
-                  Text(url),
-                  const SizedBox(height: 12),
-                  FilledButton(
-                    onPressed: () => PlatformBridge.instance.openUrl(url),
-                    child: const Text('在系统浏览器打开'),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ],
-      );
-    },
-  );
+  Widget _browserPage(String repo) =>
+      EmbeddedBrowser(url: 'https://github.com/$repo');
 
   Widget _settingsPage() {
     final settings = appSettings.value;
@@ -930,10 +1021,129 @@ class _DesktopShellState extends State<DesktopShell> {
             subtitle: Text('默认关，密钥只存本机'),
           ),
         ),
+        const SizedBox(height: 16),
+        const Text('账号（多账号）', style: TextStyle(fontSize: 18)),
+        ..._accountRows(),
+        const SizedBox(height: 16),
+        const Text('备份', style: TextStyle(fontSize: 18)),
+        Row(children: [
+          TextButton(onPressed: _exportBackup, child: const Text('导出备份')),
+          TextButton(onPressed: () => _importBackup(merge: true), child: const Text('导入合并')),
+          TextButton(onPressed: () => _importBackup(merge: false), child: const Text('导入替换')),
+        ]),
         const ListRow(title: Text('架构'), subtitle: Text('自动（按本机架构）')),
         const ListRow(title: Text('侧边栏'), subtitle: Text('左侧（默认），Ctrl+B 折叠')),
       ],
     );
+  }
+
+  List<Widget> _accountRows() {
+    final index = _auth.loadIndex();
+    return [
+      if (index.accounts.isEmpty)
+        const ListRow(title: Text('未登录'), subtitle: Text('登录后配额更高、可星标收藏同步')),
+      for (final a in index.accounts)
+        ListRow(
+          leading: RepoAvatar(owner: a.login, size: 32),
+          title: Text(a.login),
+          subtitle: Text(a.login == index.active ? '当前账号' : ''),
+          trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+            if (a.login != index.active)
+              TextButton(
+                onPressed: () {
+                  _auth.saveIndex(a.login, index.accounts);
+                  setState(() => _status = '已切换账号 ${a.login}');
+                },
+                child: const Text('切换'),
+              ),
+            TextButton(
+              onPressed: () async {
+                await _auth.deleteCredential(a.login);
+                final rest = index.accounts
+                    .where((x) => x.login != a.login)
+                    .toList();
+                _auth.saveIndex(
+                    rest.isEmpty ? '' : rest.first.login, rest);
+                setState(() => _status = '已移除账号 ${a.login}');
+              },
+              child: const Text('移除'),
+            ),
+          ]),
+        ),
+      TextButton(onPressed: _loginDeviceFlow, child: const Text('添加账号（设备码登录）')),
+    ];
+  }
+
+  Future<void> _loginDeviceFlow() async {
+    try {
+      final start = await _auth.startDeviceFlow();
+      await Clipboard.setData(ClipboardData(text: start.userCode));
+      setState(() => _status =
+          '授权码 ${start.userCode} 已复制，浏览器打开授权页确认…');
+      await PlatformBridge.instance.openUrl(start.verificationUrl);
+      final deadline = DateTime.now()
+          .add(Duration(seconds: start.expiresInSeconds));
+      var interval = start.intervalSeconds;
+      while (DateTime.now().isBefore(deadline)) {
+        await Future<void>.delayed(Duration(seconds: interval));
+        final cred = await _auth.pollOnce(start.deviceCode);
+        if (cred != null) {
+          final user = await _auth.fetchUser(cred.accessToken);
+          await _auth.storeCredential(user.login, cred);
+          final index = _auth.loadIndex();
+          _auth.saveIndex(user.login,
+              upsertGithubAccount(index.accounts, GithubAccountRef(user.login)));
+          if (mounted) {
+            setState(() => _status = '已登录 ${user.login}');
+          }
+          return;
+        }
+        interval = deviceFlowSlowDownInterval(
+            current: interval, responseInterval: null);
+      }
+      if (mounted) setState(() => _status = '授权码已过期，请重新登录');
+    } catch (e) {
+      if (mounted) setState(() => _status = '登录失败：$e');
+    }
+  }
+
+  File get _backupFile {
+    final base = Platform.environment['USERPROFILE'] ??
+        Platform.environment['APPDATA'] ??
+        Directory.systemTemp.path;
+    return File('$base\\Downloads\\GitApps-backup.json');
+  }
+
+  Future<void> _exportBackup() async {
+    try {
+      await _backupFile.parent.create(recursive: true);
+      await _backupFile.writeAsString(encodeBackup(appSettings.value,
+          activeAccount: _auth.loadIndex().active));
+      setState(() => _status = '备份已导出到 ${_backupFile.path}（不含令牌）');
+    } catch (e) {
+      setState(() => _status = '导出失败：$e');
+    }
+  }
+
+  Future<void> _importBackup({required bool merge}) async {
+    try {
+      if (!await _backupFile.exists()) {
+        setState(() => _status = '未找到备份文件 ${_backupFile.path}');
+        return;
+      }
+      final data = decodeBackup(await _backupFile.readAsString());
+      if (data == null) {
+        setState(() => _status = '备份文件无效，已拒绝导入');
+        return;
+      }
+      appSettings.value = merge
+          ? mergeBackup(appSettings.value, data.settings)
+          : data.settings;
+      saveSettings();
+      setState(() => _status = merge ? '备份已合并导入' : '备份已替换导入');
+    } catch (e) {
+      setState(() => _status = '导入失败：$e');
+    }
   }
 
   Widget _statusBar() {

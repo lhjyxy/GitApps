@@ -42,11 +42,13 @@ bool isRtlLanguage(String code) => const {'ar', 'fa', 'ur'}.contains(code);
 /// 画像台账：每仓库累计信号分 + 收藏集，本地持久化不外发。
 /// 下载后星标最强（6.5），停留弱探针——权重全走 signalBaseScore。
 class ProfileLedger {
-  ProfileLedger({Map<String, double>? scores, Set<String>? favorites})
+  ProfileLedger({Map<String, double>? scores, Set<String>? favorites, Set<String>? seen})
     : scores = scores ?? {},
-      favorites = favorites ?? {};
+      favorites = favorites ?? {},
+      seen = seen ?? {};
   final Map<String, double> scores;
   final Set<String> favorites;
+  final Set<String> seen;
 
   void record(String repo, RecoSignal signal) {
     scores[repo] = (scores[repo] ?? 0) + signalBaseScore(signal);
@@ -66,6 +68,7 @@ class ProfileLedger {
   Map<String, Object?> toJson() => {
     'scores': scores,
     'favorites': favorites.toList()..sort(),
+    'seen': seen.toList()..sort(),
   };
 
   static ProfileLedger fromJson(Object? j) {
@@ -81,6 +84,10 @@ class ProfileLedger {
       favorites: {
         if (f is List)
           for (final e in f) '$e',
+      },
+      seen: {
+        if (j['seen'] is List)
+          for (final e in j['seen'] as List) '$e',
       },
     );
   }
