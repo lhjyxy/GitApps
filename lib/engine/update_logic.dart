@@ -1145,6 +1145,24 @@ PickResult pickPlatformAsset(
   }
   int kindRank(ReleaseAsset a) {
     final lower = a.name.toLowerCase();
+    // Windows 自更新/更新优先 Setup 安装程序，其次 msi/msix，
+    // 再普通 exe，最后 windows 压缩包；apk 永不入候选
+    // （platformAssets 已按扩展名过滤）。
+    if (platform == DownloadPlatform.windows) {
+      if (lower.endsWith('.exe') &&
+          (lower.contains('setup') || lower.contains('installer'))) {
+        return 0;
+      }
+      if (lower.endsWith('.msi') ||
+          lower.endsWith('.msix') ||
+          lower.endsWith('.appx') ||
+          lower.endsWith('.msixbundle') ||
+          lower.endsWith('.appxbundle')) {
+        return 1;
+      }
+      if (lower.endsWith('.exe')) return 2;
+      return 3;
+    }
     if (_isArchiveName(lower)) return 2;
     // 鸿蒙 .hap 是单包、.app 是整包，后者排后。
     if (platform == DownloadPlatform.harmonyNext && lower.endsWith('.app')) {
@@ -1276,6 +1294,40 @@ PickResult pickPlatformAsset(
     asset: chosen,
     reason: reason,
     candidates: candidates.length,
+  );
+}
+
+/// Windows 自更新挑包：只认 Windows 包（Setup exe 优先，
+/// 其次 msi/msix，再 exe、windows zip），绝不选 apk；
+/// 无 Windows 包返回 asset=null，调用方明示无 Windows 更新。
+PickResult pickWindowsSelfUpdateAsset(
+  List<ReleaseAsset> assets,
+  TargetArch target, {
+  List<String> order = defaultPickOrder,
+}) {
+  final win = platformAssets(assets, DownloadPlatform.windows);
+  int tier(ReleaseAsset a) {
+    final l = a.name.toLowerCase();
+    final arm = l.contains('arm64') || l.contains('aarch64');
+    if (l.endsWith('.exe') && (l.contains('setup') || l.contains('installer'))) {
+      return arm ? 4 : 0;
+    }
+    if (l.endsWith('.msi') || l.contains('.msix') || l.contains('.appx')) {
+      return arm ? 5 : 1;
+    }
+    if (l.endsWith('.exe')) return arm ? 6 : 2;
+    return arm ? 7 : 3;
+  }
+
+  if (win.isEmpty) {
+    return pickPlatformAsset(win, DownloadPlatform.windows, target, order: order);
+  }
+  final best = win.map(tier).reduce((a, b) => a < b ? a : b);
+  return pickPlatformAsset(
+    win.where((a) => tier(a) == best).toList(),
+    DownloadPlatform.windows,
+    target,
+    order: order,
   );
 }
 

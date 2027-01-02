@@ -29,6 +29,7 @@ import 'perf.dart';
 import 'platform.dart';
 import 'progressive_loading.dart'
     show shouldNotifyThrottled, updateCheckNotifyInterval;
+import 'desktop_logic.dart';
 import 'recognition_db.dart';
 import 'recognition_logic.dart';
 import 'recommendation.dart';
@@ -3864,6 +3865,11 @@ class AppState extends ChangeNotifier {
           record?.status == 'auto') {
         continue;
       }
+      // Windows 隔离：安卓包名识别库/闭源名单不得作为
+      // Windows 已装判定依据（packageName 是注册表/快捷方式
+      // 身份，包名库永不命中且会误导）；只作仓库关联参考时
+      // 须走名称/发布者搜索召回（recognizeInstalled）。
+      if (Platform.isWindows) continue;
       // 第 1 步：开源库精确命中（单开关开才用库匹配）。
       if (settings.appRecognition && _recognitionDb.hasHit(app.packageName)) {
         final result = recognitionDbVerdict(_recognitionDb, app);
@@ -4700,7 +4706,39 @@ class AppState extends ChangeNotifier {
 
   Future<void> refreshInstalled() async {
     final previousInstalled = installedApps;
-    installedApps = await PlatformBridge.instance.installedApps();
+    final nativeApps = await PlatformBridge.instance.installedApps();
+    // Windows 便携补漏：zip 便携/exe/msi/msix 下载安装记录
+    // 合并进应用库（注册表/快捷方式原生优先去重），
+    // 安卓包名记录不冒充 Windows 已装。
+    installedApps = Platform.isWindows
+        ? mergeWindowsInstalled(nativeApps, [
+            for (final r in installRecords.values)
+              if (r.packageName.startsWith('portable|') ||
+                  r.packageName.startsWith('windows-'))
+                InstalledApp(
+                  label: r.fullName.split('/').last,
+                  packageName: r.packageName,
+                  versionName: r.versionName,
+                  installerKind: 'windows-portable',
+                  manifestHint: r.fullName,
+                  lastUpdateTime: r.time,
+                ),
+            for (final e in downloadedPackages.entries)
+              if (RegExp(r'\.(exe|msi|msix|appx|zip)$', caseSensitive: false)
+                      .hasMatch(e.key) &&
+                  '${e.value['repo'] ?? ''}'.contains('/'))
+                InstalledApp(
+                  label: '${e.value['repo']}'.split('/').last,
+                  packageName: 'portable|${e.value['repo']}',
+                  versionName: '${e.value['tag'] ?? ''}',
+                  installerKind: 'windows-portable',
+                  manifestHint: '${e.value['repo']}',
+                  lastUpdateTime: e.value['time'] is num
+                      ? (e.value['time'] as num).toInt()
+                      : 0,
+                ),
+          ])
+        : nativeApps;
     _detectUninstalls(previousInstalled, installedApps);
     installedLoaded = true;
     // 列表到手立即通知上屏（渐进加载）：识别库加载/关联/
@@ -4808,6 +4846,13 @@ class AppState extends ChangeNotifier {
         final batch = targets.skip(i).take(25).toList();
         var batchFailed = false;
         var result = <String, List<MatchCandidate>>{};
+        // Windows 不走安卓包名后端识别（packageName 是注册表
+        // 身份，后端按安卓包名匹配必然漏报/误报）：直接进
+        // 名称/发布者搜索召回二轮。
+        if (Platform.isWindows) {
+          fallbackTargets.addAll(batch);
+          continue;
+        }
         try {
           try {
             result = await Api.instance.externalMatch(batch);
@@ -6275,13 +6320,24 @@ class AppState extends ChangeNotifier {
       }
     }
     final identityHints = [parts[1], app.label, app.packageName];
-    final pick = pickAsset(
-      latest.assets,
-      settings.effectiveTargetArch,
-      order: settings.pickOrder,
-      identityHints: identityHints,
-      previousAssetName: previousAssetName,
-    );
+    // Windows 应用库更新判定只认 Windows 资产，绝不拿
+    // apk 判定/下载更新（与自更新同口径）。
+    final pick = Platform.isWindows
+        ? pickPlatformAsset(
+            latest.assets,
+            DownloadPlatform.windows,
+            settings.effectiveTargetArch,
+            order: settings.pickOrder,
+            identityHints: identityHints,
+            previousAssetName: previousAssetName,
+          )
+        : pickAsset(
+            latest.assets,
+            settings.effectiveTargetArch,
+            order: settings.pickOrder,
+            identityHints: identityHints,
+            previousAssetName: previousAssetName,
+          );
     // 无可安装 APK（zip 安装的模块类应用）：记 zip 兜底资产供
     // 应用库单独一栏下载；这类不算可更新提示（见 hasNonApkUpdate）。
     // 多个 zip 变体身份无法判定时不乱选，原因明示手动选择。
@@ -8763,7 +8819,7 @@ class AppState extends ChangeNotifier {
 
   /// GitApps 自身更新：查 lhjyxy/GitApps 最新 Release（匿名只读），
   /// 有新版走现有下载安装链路；仓库未创建/无 Release 如实提示暂无更新源。
-  static const selfVersion = '0.5.1';
+  static const selfVersion = '0.6.1';
 
   /// 当前构建通道：true=开发者预览版（自更新走正式版通道，
   /// 正式版 1.5.0 起为继任者）；升正式版构建时改 false。
@@ -8772,7 +8828,7 @@ class AppState extends ChangeNotifier {
   /// 与 android/app/build.gradle.kts 的 versionCode、pubspec 的
   /// build number 保持一致；升版时三处同改，启动配置页靠它与
   /// selfVersion 判定更新后是否重弹。
-  static const selfVersionCode = 117;
+  static const selfVersionCode = 119;
   static const selfRepo = 'lhjyxy/GitApps';
 
   void _saveSelfUpdate() => _writeJson('self_update.json', {
@@ -8783,9 +8839,8 @@ class AppState extends ChangeNotifier {
   /// 自更新挑包按本机平台：Windows 挑 Windows 包，绝不下 APK
   /// 冒充更新（鸿蒙自更新认错平台教训）。
   PickResult _pickSelfAsset(List<ReleaseAsset> assets) => Platform.isWindows
-      ? pickPlatformAsset(
+      ? pickWindowsSelfUpdateAsset(
           assets,
-          DownloadPlatform.windows,
           settings.effectiveTargetArch,
           order: settings.pickOrder,
         )
@@ -8881,6 +8936,9 @@ class AppState extends ChangeNotifier {
     var newerSameTagHotfix = false;
     for (final r in candidates) {
       final candidatePick = _pickSelfAsset(r.assets);
+      // Windows：无 Windows 包的 Release（如安卓 v1.8.0.17）
+      // 不是 Windows 更新，绝不亮红点/报新版。
+      if (Platform.isWindows && candidatePick.asset == null) continue;
       final knownVc = candidatePick.asset == null
           ? 0
           : knownAssetVersionCode(
@@ -9146,16 +9204,14 @@ class AppState extends ChangeNotifier {
     Release latest, {
     String line = 'auto',
   }) async {
-    final pick = pickAsset(
-      latest.assets,
-      settings.effectiveTargetArch,
-      order: settings.pickOrder,
-    );
+    // 根因修复：此前这里误用安卓 pickAsset（只挑 apk），
+    // 与检查链 _pickSelfAsset 不一致，Windows 自更新下到 apk。
+    final pick = _pickSelfAsset(latest.assets);
     if (pick.asset == null) {
       throw ApiException(
         tr(
-          '发现新版 ${latest.tag}，但没有适合 ${settings.targetArch.id} 的安装包，可到仓库页手动选择',
-          'A new version ${latest.tag} was found, but there is no APK package suitable for ${settings.targetArch.id}. You can go to the repository page to select it manually.',
+          '发现新版 ${latest.tag}，但该版本没有 Windows 更新包（Setup/msi/windows zip），不会下载安卓包冒充更新',
+          'A new version ${latest.tag} was found, but it has no Windows update package (Setup/msi/windows zip); an Android package will not be downloaded as an update.',
         ),
       );
     }

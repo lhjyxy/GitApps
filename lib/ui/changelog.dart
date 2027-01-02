@@ -36,6 +36,17 @@ class ChangelogEntry {
 /// 不写内部重构、不夸大未验证的功能。
 const changelogEntries = <ChangelogEntry>[
   ChangelogEntry(
+    version: '0.6.1',
+    versionCode: 119,
+    items: [
+      ('自 v0.4.0 以来的更新（Windows 版）', 'Since v0.4.0 (Windows)'),
+      ('自更新只认 Windows 包（Setup 优先，其次 msi/msix、windows zip），绝不下载安卓包冒充更新；无 Windows 包明示', 'Self-update only uses Windows packages (Setup first, then msi/msix, windows zip) and never downloads an Android package as an update; missing Windows package is stated explicitly'),
+      ('应用库按 Windows 识别：注册表卸载项、开始菜单/桌面快捷方式、便携记录合并去重，更新判定只认 Windows 资产', 'Library recognition is Windows-based: registry uninstall entries, Start Menu/Desktop shortcuts and portable records merged and de-duplicated; update checks only consider Windows assets'),
+      ('桌面操作：Alt+左右前进后退、右键菜单为主路径、快捷键与多选逻辑', 'Desktop operation: Alt+Left/Right back/forward, context menus as the primary path, shortcuts and multi-select logic'),
+      ('内容页桌面化、任务栏跳转列表、内置浏览器、真并行下载、AI 翻译设置入口', 'Desktop content pages, taskbar Jump List, built-in browser, true parallel downloads, AI translation settings'),
+    ],
+  ),
+  ChangelogEntry(
     version: '0.5.1',
     versionCode: 117,
     items: [

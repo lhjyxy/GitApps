@@ -60,6 +60,7 @@ class WindowsWebview {
   bool _canBack = false;
   bool _canForward = false;
   bool _disposed = false;
+  bool _retriedSoftwareRender = false;
 
   String _findQuery = '';
   int _findActive = 0;
@@ -111,11 +112,35 @@ class WindowsWebview {
       isReady = true;
       onReadyChanged();
     } catch (e) {
-      // Runtime 缺失/图形捕获不可用等：如实失败，外壳显示
-      // 占位并引导系统浏览器，不假装已加载。
       if (_disposed) return;
+      final raw = '$e';
+      final captureUnsupported =
+          raw.contains('GraphicsCapture') ||
+          raw.contains('unsupported_platform') ||
+          raw.contains('0x8007041D');
+      // 图形捕获不支持（模拟机/远程桌面常见）：降级软件渲染
+      // 参数重试一次；仍失败人话明示，不裸露原始异常。
+      if (captureUnsupported && !_retriedSoftwareRender) {
+        _retriedSoftwareRender = true;
+        try {
+          await WebviewController.initializeEnvironment(
+            additionalArguments:
+                '--disable-gpu --disable-gpu-compositing --use-angle=swiftshader',
+          );
+          await controller.initialize();
+          await controller.loadUrl(initialUrl);
+          if (_disposed) return;
+          isReady = true;
+          onReadyChanged();
+          return;
+        } catch (_) {
+          // 落入下方人话失败。
+        }
+      }
       failed = true;
-      failure = '$e';
+      failure = captureUnsupported
+          ? '当前设备/模拟机不支持图形捕获，内置浏览器无法渲染（已尝试软件渲染降级）'
+          : 'WebView2 启动失败（可能缺少 WebView2 Runtime）';
       onReadyChanged();
     }
   }

@@ -46,7 +46,7 @@ void main() {
     });
 
     test('UA 为 Windows 版号且探针 UA 与 Api 同值', () {
-      expect(Api.userAgent, 'GitApps/0.5.1 (Windows)');
+      expect(Api.userAgent, 'GitApps/0.6.1 (Windows)');
       expect(routeProbeUserAgent, Api.userAgent);
     });
   });

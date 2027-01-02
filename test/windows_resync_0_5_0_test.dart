@@ -107,8 +107,8 @@ void main() {
     expect(plan.scale, greaterThanOrEqualTo(0.30));
   });
 
-  test('changelog 最新条目为 Windows 0.5.1/117', () {
-    expect(changelogEntries.first.version, '0.5.1');
-    expect(changelogEntries.first.versionCode, 117);
+  test('changelog 最新条目为 Windows 0.6.1/119', () {
+    expect(changelogEntries.first.version, '0.6.1');
+    expect(changelogEntries.first.versionCode, 119);
   });
 }

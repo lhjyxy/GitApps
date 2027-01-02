@@ -2527,20 +2527,24 @@ class _BrowserPageState extends State<BrowserPage> {
                               ? Center(
                                   child: Padding(
                                     padding: const EdgeInsets.all(24),
-                                    child: Text(
-                                      tr(
-                                        '内置浏览器启动失败（可能缺少 '
-                                            'WebView2 Runtime），请用上方'
-                                            '按钮在系统浏览器打开：\n$_url\n'
-                                            '${_win?.failure ?? ''}',
-                                        'Built-in browser failed to start '
-                                            '(WebView2 Runtime may be '
-                                            'missing). Open in the system '
-                                            'browser with the button '
-                                            'above:\n$_url\n'
-                                            '${_win?.failure ?? ''}',
-                                      ),
-                                      textAlign: TextAlign.center,
+                                    child: Column(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Text(
+                                          '${_win?.failure ?? ''}\n$_url',
+                                          textAlign: TextAlign.center,
+                                        ),
+                                        const SizedBox(height: 16),
+                                        AppTonalButton(
+                                          label: tr(
+                                            '用系统浏览器打开',
+                                            'Open in system browser',
+                                          ),
+                                          onPressed: () => PlatformBridge
+                                              .instance
+                                              .openUrlChooser(_url),
+                                        ),
+                                      ],
                                     ),
                                   ),
                                 )

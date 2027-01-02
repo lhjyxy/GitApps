@@ -23,6 +23,7 @@
 #include <cstdint>
 #include <fstream>
 #include <string>
+#include <set>
 #include <vector>
 
 namespace {
@@ -233,6 +234,7 @@ EncodableList InstalledApps() {
        KEY_READ},
   };
   EncodableList out;
+  std::set<std::wstring> seen;
   for (const Hive& hive : hives) {
     HKEY root = nullptr;
     if (::RegOpenKeyExW(hive.root, hive.path, 0, hive.access, &root) !=
@@ -253,7 +255,11 @@ EncodableList InstalledApps() {
       std::wstring label = RegString(key, L"DisplayName");
       DWORD system_component = RegDword(key, L"SystemComponent");
       std::wstring uninstall = RegString(key, L"UninstallString");
-      if (!label.empty() && system_component == 0 && !uninstall.empty()) {
+      std::wstring dedupe = label + L"|" + RegString(key, L"DisplayVersion") +
+                            L"|" + uninstall;
+      std::transform(dedupe.begin(), dedupe.end(), dedupe.begin(), ::towlower);
+      if (!label.empty() && system_component == 0 && !uninstall.empty() &&
+          seen.insert(dedupe).second) {
         std::wstring version = RegString(key, L"DisplayVersion");
         std::wstring publisher = RegString(key, L"Publisher");
         std::wstring install_date = RegString(key, L"InstallDate");
@@ -291,6 +297,106 @@ EncodableList InstalledApps() {
       ::RegCloseKey(key);
     }
     ::RegCloseKey(root);
+  }
+  // Start Menu + Desktop shortcuts (.lnk): portable / per-user
+  // apps often have no Uninstall entry. Resolve target exe via
+  // IShellLink; dedupe against registry labels and each other.
+  {
+    std::set<std::wstring> seen_labels;
+    for (const auto& v : out) {
+      const auto* m = std::get_if<EncodableMap>(&v);
+      if (!m) continue;
+      auto it = m->find(EncodableValue(std::string("label")));
+      if (it != m->end()) {
+        if (const auto* s = std::get_if<std::string>(&it->second)) {
+          std::wstring w = Utf8ToWide(*s);
+          std::transform(w.begin(), w.end(), w.begin(), ::towlower);
+          seen_labels.insert(w);
+        }
+      }
+    }
+    const REFKNOWNFOLDERID folders[] = {FOLDERID_Programs,
+                                        FOLDERID_CommonPrograms,
+                                        FOLDERID_Desktop,
+                                        FOLDERID_PublicDesktop};
+    std::vector<std::wstring> stack;
+    for (auto id : folders) {
+      std::wstring dir = KnownFolder(id);
+      if (!dir.empty()) stack.push_back(dir);
+    }
+    int scanned = 0;
+    while (!stack.empty() && scanned < 4000) {
+      std::wstring dir = stack.back();
+      stack.pop_back();
+      WIN32_FIND_DATAW fd{};
+      HANDLE h = ::FindFirstFileW((dir + L"\\*").c_str(), &fd);
+      if (h == INVALID_HANDLE_VALUE) continue;
+      do {
+        std::wstring name = fd.cFileName;
+        if (name == L"." || name == L"..") continue;
+        std::wstring path = dir + L"\\" + name;
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+          stack.push_back(path);
+          continue;
+        }
+        scanned++;
+        std::wstring lower = name;
+        std::transform(lower.begin(), lower.end(), lower.begin(), ::towlower);
+        if (lower.size() < 4 ||
+            lower.compare(lower.size() - 4, 4, L".lnk") != 0) {
+          continue;
+        }
+        std::wstring label = name.substr(0, name.size() - 4);
+        std::wstring label_key = label;
+        std::transform(label_key.begin(), label_key.end(), label_key.begin(),
+                       ::towlower);
+        if (label_key.find(L"uninstall") != std::wstring::npos ||
+            !seen_labels.insert(label_key).second) {
+          continue;
+        }
+        std::wstring target;
+        Microsoft::WRL::ComPtr<IShellLinkW> link;
+        if (SUCCEEDED(::CoCreateInstance(CLSID_ShellLink, nullptr,
+                                         CLSCTX_INPROC_SERVER,
+                                         IID_PPV_ARGS(&link)))) {
+          Microsoft::WRL::ComPtr<IPersistFile> file;
+          if (SUCCEEDED(link.As(&file)) &&
+              SUCCEEDED(file->Load(path.c_str(), STGM_READ))) {
+            wchar_t buf[MAX_PATH] = {};
+            WIN32_FIND_DATAW tfd{};
+            if (SUCCEEDED(link->GetPath(buf, MAX_PATH, &tfd, 0))) {
+              target = buf;
+            }
+          }
+        }
+        std::wstring target_lower = target;
+        std::transform(target_lower.begin(), target_lower.end(),
+                       target_lower.begin(), ::towlower);
+        if (target_lower.size() < 4 ||
+            target_lower.compare(target_lower.size() - 4, 4, L".exe") != 0) {
+          continue;
+        }
+        EncodableMap app;
+        app[EncodableValue("label")] = EncodableValue(WideToUtf8(label));
+        app[EncodableValue("packageName")] =
+            EncodableValue(std::string("shortcut|") + WideToUtf8(path));
+        app[EncodableValue("versionName")] = EncodableValue(std::string());
+        app[EncodableValue("versionCode")] = EncodableValue(0);
+        app[EncodableValue("signingFingerprint")] =
+            EncodableValue(std::string());
+        app[EncodableValue("signingFingerprints")] =
+            EncodableValue(EncodableList{});
+        app[EncodableValue("installerKind")] =
+            EncodableValue(std::string("windows-shortcut"));
+        app[EncodableValue("manifestHint")] =
+            EncodableValue(WideToUtf8(target));
+        app[EncodableValue("manifestHints")] = EncodableValue(EncodableList{});
+        app[EncodableValue("lastUpdateTime")] = EncodableValue(int64_t{0});
+        app[EncodableValue("isSystemApp")] = EncodableValue(false);
+        out.push_back(EncodableValue(app));
+      } while (::FindNextFileW(h, &fd));
+      ::FindClose(h);
+    }
   }
   return out;
 }

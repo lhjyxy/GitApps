@@ -4,7 +4,7 @@
 ; 不签名（用户定版）：首次运行 SmartScreen 点「仍要运行」。
 
 #ifndef AppVersion
-  #define AppVersion "0.6.0"
+  #define AppVersion "0.6.1"
 #endif
 #ifndef SourceDir
   #define SourceDir "..\build\windows\x64\runner\Release"

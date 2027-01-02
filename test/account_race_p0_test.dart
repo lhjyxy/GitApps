@@ -15,9 +15,9 @@ void main() {
   setUp(() => L10n.setting = 'zh');
   tearDown(() => L10n.setting = 'system');
 
-  test('版本口径 v0.5.1 / 117（Windows 正式版）', () {
-    expect(AppState.selfVersion, '0.5.1');
-    expect(AppState.selfVersionCode, 117);
+  test('版本口径 v0.6.1 / 119（Windows 正式版）', () {
+    expect(AppState.selfVersion, '0.6.1');
+    expect(AppState.selfVersionCode, 119);
     expect(AppState.selfIsPreview, isFalse);
   });
 

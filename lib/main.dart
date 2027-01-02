@@ -16,6 +16,7 @@ import 'package:prism_ui/prism_ui.dart';
 
 import 'engine/authorship.dart';
 import 'engine/crash_log.dart';
+import 'engine/desktop_logic.dart';
 import 'engine/link_parse.dart';
 import 'engine/platform.dart';
 import 'engine/settings.dart';
@@ -652,6 +653,7 @@ class _Home extends StatefulWidget {
 
 class _HomeState extends State<_Home> {
   double _lastTaskbarProgress = -2;
+  DesktopNavHistory? _navHistory;
 
   @override
   void initState() {
@@ -941,6 +943,10 @@ class _HomeState extends State<_Home> {
       return w is EditableText;
     }
 
+    _navHistory ??= DesktopNavHistory(effectiveTab);
+    if (_navHistory!.current != effectiveTab) {
+      _navHistory!.visit(effectiveTab);
+    }
     void go(int i) {
       if (!typing()) onTabChanged(i);
     }
@@ -975,6 +981,21 @@ class _HomeState extends State<_Home> {
           shift: true,
         ): () =>
             go((effectiveTab + 6) % 7),
+        const SingleActivator(LogicalKeyboardKey.arrowLeft, alt: true): () {
+          if (!typing()) {
+            final t = _navHistory?.back();
+            if (t != null) onTabChanged(t);
+          }
+        },
+        const SingleActivator(LogicalKeyboardKey.arrowRight, alt: true): () {
+          if (!typing()) {
+            final t = _navHistory?.forward();
+            if (t != null) onTabChanged(t);
+          }
+        },
+        const SingleActivator(LogicalKeyboardKey.f5): () {
+          if (!typing() && effectiveTab == 2) state.refreshInstalled();
+        },
         const SingleActivator(LogicalKeyboardKey.escape): () {
           if (!typing() && effectiveTab == 1) {
             onExitSearch();
