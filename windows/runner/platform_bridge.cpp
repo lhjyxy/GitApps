@@ -315,13 +315,13 @@ EncodableList InstalledApps() {
         }
       }
     }
-    const REFKNOWNFOLDERID folders[] = {FOLDERID_Programs,
-                                        FOLDERID_CommonPrograms,
-                                        FOLDERID_Desktop,
-                                        FOLDERID_PublicDesktop};
+    const KNOWNFOLDERID* folders[] = {&FOLDERID_Programs,
+                                       &FOLDERID_CommonPrograms,
+                                       &FOLDERID_Desktop,
+                                       &FOLDERID_PublicDesktop};
     std::vector<std::wstring> stack;
-    for (auto id : folders) {
-      std::wstring dir = KnownFolder(id);
+    for (const KNOWNFOLDERID* id : folders) {
+      std::wstring dir = KnownFolder(*id);
       if (!dir.empty()) stack.push_back(dir);
     }
     int scanned = 0;
